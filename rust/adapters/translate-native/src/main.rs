@@ -1,12 +1,21 @@
-//! `translate-native`: the translation half of `larp translate --list`, as a program that builds
-//! and runs on a Linux host (`larp` itself is a Windows program, and under Wine its allocations
-//! serialize on the process heap). It prints the lines `translate-ab` reads: per program a
-//! `time` line and, when it emitted, a `dxil` line with the hash of what it emitted, the reasons
-//! programs stopped, and the `programs` summary. It does not replace shaders, validate, or
-//! create host pipelines, and it translates as `larp translate` does with
-//! `LARP_SHADER_REPLACE=0`, except that it translates every container where larp translates one
-//! of those with the same DXIL code (see `winners`). Keep it in step with
+//! `translate-native`: larp's shader translation as a program that builds and runs on a Linux
+//! host (`larp` itself is a Windows program, and under Wine its allocations serialize on the
+//! process heap). It prints the lines `translate-ab` reads: per program a `time` line and, when
+//! it emitted, a `dxil` line with the hash of what it emitted, the reasons programs stopped, and
+//! the `programs` summary. It does not replace shaders, validate, or create host pipelines.
+//!
+//! By default it translates as the game does (`Route::Game`): `emit::translate` on each
+//! container, as `larp-gpu`'s shader cache calls it, with every retry that function makes (on
+//! a 64-lane host, the 32-lane forms for a program the 64-lane ones refuse). `--direct`
+//! translates as `larp translate --list` does with `LARP_SHADER_REPLACE=0` (`Route::Direct`):
+//! each program's stages one by one, which names the stage a program stopped at, but without
+//! the game's retries. Either way it translates every container where larp translates one of
+//! those with the same DXIL code (see `winners`). Keep `Route::Direct` in step with
 //! `apps/larp/src/translate.rs`.
+//!
+//! `emit::translate` has had this signature since larp's first commit, so the game's route
+//! builds on every revision; on one whose `emit::translate` lacks a retry, the route gives what
+//! that revision's game gives.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -144,22 +153,60 @@ fn read(file: &Path) -> Vec<u8> {
     std::fs::read(file).unwrap_or_else(|e| fatal(&at(file)(e)))
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mut paths, mut jobs, mut only) = (Vec::new(), None, None);
+/// How a container is translated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// As the game does: `emit::translate`, with its retries, on the program it picks.
+    Game,
+    /// As `larp translate --list` does: each program, stage by stage, without the game's retries.
+    Direct,
+}
+
+/// The command line.
+#[derive(Debug, PartialEq)]
+struct Args {
+    paths: Vec<PathBuf>,
+    jobs: Option<usize>,
+    /// A file of container hashes: only those are translated.
+    only: Option<String>,
+    route: Route,
+}
+
+const USAGE: &str =
+    "usage: translate-native [--list] [--direct] [--jobs <n>] [--only <file>] <path>...";
+
+fn parse_args(args: &[String]) -> Result<Args, String> {
+    let mut a = Args {
+        paths: Vec::new(),
+        jobs: None,
+        only: None,
+        route: Route::Game,
+    };
     let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
             "--list" => {}
-            "--jobs" => jobs = it.next().and_then(|v| v.parse::<usize>().ok()),
-            "--only" => only = it.next().cloned(),
-            p if p.starts_with("--") => fatal(&format!("unknown option {p}")),
-            p => paths.push(PathBuf::from(p)),
+            "--direct" => a.route = Route::Direct,
+            "--jobs" => a.jobs = it.next().and_then(|v| v.parse::<usize>().ok()),
+            "--only" => a.only = it.next().cloned(),
+            p if p.starts_with("--") => return Err(format!("unknown option {p}")),
+            p => a.paths.push(PathBuf::from(p)),
         }
     }
-    if paths.is_empty() {
-        fatal("usage: translate-native [--list] [--jobs <n>] [--only <file>] <path>...");
+    if a.paths.is_empty() {
+        return Err(USAGE.to_owned());
     }
+    Ok(a)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Args {
+        paths,
+        jobs,
+        only,
+        route,
+    } = parse_args(&args).unwrap_or_else(|e| fatal(&e));
     if std::env::var_os("LARP_VIEW_LIMIT").is_some() {
         fatal("LARP_VIEW_LIMIT is not supported: use larp translate");
     }
@@ -206,7 +253,7 @@ fn main() {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(job) = jobs.get(i) else { break };
-                        translate(job, file, keep[i], only.as_ref(), &mut t);
+                        translate(job, file, keep[i], only.as_ref(), route, &mut t);
                     }
                     lock(&total).merge(t);
                 });
@@ -218,9 +265,14 @@ fn main() {
         "containers   {} ({} duplicates skipped)",
         t.containers, t.duplicates
     );
+    // The game's route sees no IR: `emit::translate` builds it inside.
+    let instructions = match route {
+        Route::Game => "the game's route".to_owned(),
+        Route::Direct => format!("{} IR instructions", t.instructions),
+    };
     println!(
-        "programs     {} translated of {} ({} IR instructions)",
-        t.translated, t.programs, t.instructions
+        "programs     {} translated of {} ({instructions})",
+        t.translated, t.programs
     );
     let mut lines = t.lines;
     lines.sort();
@@ -285,6 +337,7 @@ fn translate(
     path: &Path,
     keep: bool,
     only: Option<&HashSet<String>>,
+    route: Route,
     t: &mut Tally,
 ) {
     let example = || format!("{}{}", path.display(), source.label());
@@ -315,7 +368,49 @@ fn translate(
         Ok(p) => p,
         Err(e) => return t.fail(e.to_string(), example),
     };
-    translate_programs(&container, programs, &example, t);
+    match route {
+        Route::Game => translate_as_game(&container, &programs, &example, t),
+        Route::Direct => translate_programs(&container, programs, &example, t),
+    }
+}
+
+/// The program of a container the game translates (`emit::translate` picks it): the first
+/// vertex, pixel, compute or mesh program.
+fn game_program(stages: &[HwStage]) -> Option<usize> {
+    stages
+        .iter()
+        .position(|s| matches!(s, HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms))
+}
+
+/// The container as the game translates it: `emit::translate`, timed, listed under the label
+/// of the program it picks (`game_program`), named as `translate_programs` names it. Only that
+/// program counts; `translated` counts those that emitted.
+fn translate_as_game(
+    container: &Container,
+    programs: &[NativeProgram],
+    example: &dyn Fn() -> String,
+    t: &mut Tally,
+) {
+    t.programs += 1;
+    let stages: Vec<HwStage> = programs.iter().map(|p| p.stage).collect();
+    let Some(i) = game_program(&stages) else {
+        return t.fail("no vertex, pixel, compute or mesh program".into(), example);
+    };
+    let stage = &stage_labels(&stages)[i];
+    let label = format!("{} {stage}", example());
+    let started = Instant::now();
+    let result = emit::translate(container.raw);
+    t.lines.push(time_line(&label, started.elapsed()));
+    match result {
+        Ok(shader) => {
+            t.translated += 1;
+            t.lines.push(dxil_line(&label, &shader.dxil));
+        }
+        Err(ShaderError::Unsupported { offset, what }) => {
+            t.fail(what.to_owned(), || format!("{label} at {offset:#x}"))
+        }
+        Err(e) => t.fail(e.to_string(), || label),
+    }
 }
 
 fn translate_programs(
@@ -504,6 +599,33 @@ mod tests {
         );
         assert_eq!(stage_labels(&[Cs]), ["Cs"]);
         assert!(stage_labels(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_games_route_is_the_default() {
+        let args = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() };
+        let game = parse_args(&args("--list --jobs 4 a.bin")).unwrap();
+        assert_eq!(game.route, Route::Game);
+        assert_eq!(
+            (game.jobs, game.paths),
+            (Some(4), vec![PathBuf::from("a.bin")])
+        );
+        assert_eq!(
+            parse_args(&args("--list --direct a.bin")).unwrap().route,
+            Route::Direct
+        );
+        assert!(parse_args(&args("--list")).is_err());
+        assert!(parse_args(&args("--bogus a.bin")).is_err());
+    }
+
+    #[test]
+    fn the_game_translates_a_containers_first_drawing_or_compute_program() {
+        use HwStage::{Cs, Es, Gs, Ls, Ms, Ps, Vs};
+        assert_eq!(game_program(&[Es, Gs, Vs, Ps]), Some(2));
+        assert_eq!(game_program(&[Ps, Vs]), Some(0));
+        assert_eq!(game_program(&[Ls, Cs]), Some(1));
+        assert_eq!(game_program(&[Ms]), Some(0));
+        assert_eq!(game_program(&[Ls, Es, Gs]), None);
     }
 
     #[test]
