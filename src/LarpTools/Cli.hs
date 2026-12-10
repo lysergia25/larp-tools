@@ -1,8 +1,8 @@
-{-# LANGUAGE DeriveDataTypeable #-}
-
-{- | The command line, parsed purely with cmdargs' Annotate interface into
-an 'Invocation'. cmdargs needs a record-per-mode type ('Args'); it stays
-in this module, and the rest of the tool sees only 'Invocation'.
+{- | The command line, parsed purely with cmdargs' Explicit interface into
+an 'Invocation'. Each command is defined once, beside its mode: its flags
+and arguments parse into their types as they are read, and its required
+values are checked in one place when the line ends, giving the typed
+'Command'.
 -}
 module LarpTools.Cli
     ( Invocation (..)
@@ -24,30 +24,42 @@ module LarpTools.Cli
     ) where
 
 import Control.Applicative ((<|>))
-import Data.Data (Data)
+import Control.Monad (guard)
+import Data.Bifunctor (first)
+import Data.Char (isDigit)
+import Data.List (isPrefixOf)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (isJust)
+import Data.Text (Text)
 import Data.Time (UTCTime, zonedTimeToUTC)
 import Data.Time.Format.ISO8601 (iso8601ParseM)
 import Data.Version (showVersion)
 import Numeric.Natural (Natural)
-import System.Console.CmdArgs.Annotate (Annotate ((:=)), record, (+=))
 import System.Console.CmdArgs.Explicit
-    ( HelpFormat (HelpFormatDefault)
+    ( Arg (..)
+    , Flag (..)
+    , FlagHelp
+    , Group (..)
+    , Help
+    , HelpFormat (..)
     , Mode (..)
-    , flagHelpSimple
+    , Name
+    , Update
+    , flagArg
+    , flagBool
+    , flagHelpFormat
+    , flagNumericVersion
+    , flagReq
     , flagVersion
     , helpText
+    , modeEmpty
     , process
+    , remap2
     , toGroup
     )
-import System.Console.CmdArgs.Implicit (Ann, CmdArgs (..), cmdArgsMode_)
+import System.Console.CmdArgs.Text (showText)
 import Text.Read (readMaybe)
 
 import Data.Text qualified as T
-import System.Console.CmdArgs.Implicit qualified as CmdArgs
-
-import Data.Text (Text)
 
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
@@ -242,276 +254,10 @@ data Parsed
     deriving stock (Eq, Show)
 
 
--- | Parse the arguments; 'Left' carries cmdargs' message for a usage error.
+-- | Parse the arguments; 'Left' carries the message for a usage error,
+-- which names the command and the flag or argument at fault.
 parseArgs :: [String] -> Either String Parsed
-parseArgs argv = process argsMode argv >>= toParsed
-  where
-    toParsed parsed = case (cmdArgsHelp parsed, cmdArgsVersion parsed) of
-        (Just help, _) -> Right $ ShowText help
-        (_, Just v) -> Right $ ShowText v
-        _ -> Run <$> toInvocation (cmdArgsValue parsed)
-
-
--- | cmdargs' view: one record per command.
-data Args
-    = DoctorArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , all_hosts :: Bool
-        }
-    | WatchArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , wait :: Maybe Int
-        , watchlist :: Maybe FilePath
-        , since :: Maybe String
-        , numbers :: [String]
-        }
-    | ReviewPostArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , seen_after :: Maybe String
-        , dry_run :: Bool
-        , allow_term :: Maybe String
-        , positional :: [String]
-        }
-    | FetchBaseArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , into_dir :: Maybe FilePath
-        , only_kind :: Maybe String
-        , upstream_guard :: Maybe String
-        , positional :: [String]
-        }
-    | ReleaseArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , action :: String
-        , release_tag :: Maybe String
-        , release_title :: Maybe String
-        , body_file :: Maybe FilePath
-        , zip_file :: Maybe FilePath
-        , commit_sha :: Maybe String
-        , target_branch :: Maybe String
-        , repo_dir :: Maybe FilePath
-        , release_id :: Maybe Int
-        , fork_guard :: Maybe String
-        }
-    | PullArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , action :: String
-        , pr_head :: Maybe String
-        , pr_base :: Maybe String
-        , pr_title :: Maybe String
-        , body_file :: Maybe FilePath
-        , commit_sha :: Maybe String
-        , pr_draft :: Bool
-        , dry_run :: Bool
-        , positional :: [String]
-        }
-    | CommentArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , body_file :: Maybe FilePath
-        , seen_after :: Maybe String
-        , dry_run :: Bool
-        , positional :: [String]
-        }
-    | ReviewRequestArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , dismissed_by_push :: Bool
-        , dry_run :: Bool
-        , positional :: [String]
-        }
-    | ReviewDismissArgs
-        { config :: Maybe FilePath
-        , host :: Maybe String
-        , verbose :: Bool
-        , message_file :: Maybe FilePath
-        , dry_run :: Bool
-        , positional :: [String]
-        }
-    deriving stock (Data, Show)
-
-
--- | The checks cmdargs cannot express: options that exclude each other.
-toInvocation :: Args -> Either String Invocation
-toInvocation = \case
-    DoctorArgs {config, host, verbose, all_hosts}
-        | all_hosts && isJust host -> Left "doctor: give --host or --all-hosts, not both"
-        | otherwise ->
-            Right $
-                common config host verbose $
-                    Doctor $
-                        if all_hosts then AllHosts else SelectedHost
-    WatchArgs {config, host, verbose, wait, watchlist, since, numbers} -> do
-        waitSeconds <- traverse positive wait
-        sinceTime <- traverse (\t -> maybe (Left $ "watch: --since: not a time: " <> t) Right $ parseTime t) since
-        extra <- traverse threadNumber numbers
-        pure $ common config host verbose $ Watch WatchOptions {waitSeconds, watchlistFile = watchlist, sinceTime, extra}
-    ReviewPostArgs {config, host, verbose, seen_after, dry_run, allow_term, positional} -> do
-        (prText, eventText, headText, bodyFile, commentsFile) <- case positional of
-            [a, b, c, d] -> Right (a, b, c, d, Nothing)
-            [a, b, c, d, e] -> Right (a, b, c, d, Just e)
-            _ -> Left reviewUsage
-        number <- maybe (Left $ "review post: not a pull request number: " <> prText) (Right . ForgeNumber) $ readMaybe prText
-        event <- case eventText of
-            "APPROVE" -> Right Approve
-            "REQUEST_CHANGES" -> Right RequestChanges
-            "COMMENT" -> Right Comment
-            other -> Left $ "review post: the event is APPROVE, REQUEST_CHANGES or COMMENT, not " <> other
-        expectedHead <- either (Left . ("review post: " <>) . T.unpack) Right $ mkShaPrefix $ T.pack headText
-        seenAfter <- traverse (\t -> maybe (Left $ "review post: --seen-after: not a time: " <> t) Right $ parseTime t) seen_after
-        pure $
-            common config host verbose $
-                ReviewPost
-                    ReviewPostOptions
-                        { number
-                        , event
-                        , expectedHead
-                        , bodyFile
-                        , commentsFile
-                        , seenAfter
-                        , dryRun = dry_run
-                        , allow = T.pack <$> allow_term
-                        }
-    FetchBaseArgs {config, host, verbose, into_dir, only_kind, upstream_guard, positional} -> do
-        tagText <- case positional of
-            [t] -> Right t
-            _ -> Left fetchUsage
-        into <- maybe (Left $ "fetch-base: give --into DIR; " <> fetchUsage) Right into_dir
-        kinds <- case only_kind of
-            Nothing -> Right $ FullZip :| [UpdateZip]
-            Just "full" -> Right $ FullZip :| []
-            Just "update" -> Right $ UpdateZip :| []
-            Just other -> Left $ "fetch-base: --only is full or update, not " <> other
-        upstreamGuard <- traverse (repoArg "fetch-base: --upstream") upstream_guard
-        pure $ common config host verbose $ FetchBase FetchBaseOptions {tag = Tag $ T.pack tagText, into, kinds, upstreamGuard}
-    ReleaseArgs {config, host, verbose, action, release_tag, release_title, body_file, zip_file, commit_sha, target_branch, repo_dir, release_id, fork_guard} -> do
-        let need flag = maybe (Left $ "release " <> action <> ": give " <> flag) Right
-        tagText <- need "--tag" release_tag
-        title <- need "--title" release_title
-        bodyFile <- need "--body" body_file
-        zipFile <- need "--zip" zip_file
-        commitText <- need "--commit" commit_sha
-        commit <- either (Left . (("release " <> action <> ": --commit: ") <>) . T.unpack) Right $ mkSha $ T.pack commitText
-        forkGuard <- traverse (repoArg $ "release " <> action <> ": --fork") fork_guard
-        let only flags = case [f | (f, True) <- flags] of
-                [] -> Right ()
-                extra -> Left $ "release " <> action <> ": " <> unwords extra <> " is not for " <> action
-            branchOf = BranchName . T.pack
-        releaseAction <- case action of
-            "create" -> do
-                only [("--repo", isJust repo_dir), ("--release-id", isJust release_id)]
-                CreateAction . branchOf <$> need "--target" target_branch
-            "update" -> do
-                branch <- branchOf <$> need "--target" target_branch
-                repo <- need "--repo" repo_dir
-                rid <- traverse (\n -> if n > 0 then Right $ ReleaseId $ fromIntegral n else Left "release update: --release-id: a positive number") release_id
-                pure $ UpdateAction branch repo rid
-            "verify" -> do
-                only [("--target", isJust target_branch), ("--repo", isJust repo_dir), ("--release-id", isJust release_id)]
-                pure VerifyAction
-            other -> Left $ "release: create, update or verify, not " <> other
-        pure $
-            common config host verbose $
-                Release
-                    releaseAction
-                    ReleaseOptions {tag = Tag $ T.pack tagText, title = T.pack title, bodyFile, zipFile, commit, forkGuard}
-    PullArgs {config, host, verbose, action, pr_head, pr_base, pr_title, body_file, commit_sha, pr_draft, dry_run, positional} -> do
-        let prefix = "pr " <> action <> ": "
-            need flag = maybe (Left $ prefix <> "give " <> flag) Right
-            only flags = case [f | (f, True) <- flags] of
-                [] -> Right ()
-                extra -> Left $ prefix <> unwords extra <> " is not for " <> action
-        command <- case action of
-            "open" -> do
-                only [("PR", not $ null positional)]
-                headText <- need "--head" pr_head
-                baseText <- need "--base" pr_base
-                title <- T.pack <$> need "--title" pr_title
-                bodyFile <- need "--body" body_file
-                commitText <- need "--commit" commit_sha
-                commit <- either (Left . ((prefix <> "--commit: ") <>) . T.unpack) Right $ mkSha $ T.pack commitText
-                pure $
-                    PullOpen
-                        PullOpenOptions
-                            { headBranch = BranchName $ T.pack headText
-                            , commit
-                            , base = BranchName $ T.pack baseText
-                            , title
-                            , bodyFile
-                            , draft = pr_draft
-                            , dryRun = dry_run
-                            }
-            "ready" -> do
-                only
-                    [ ("--head", isJust pr_head)
-                    , ("--base", isJust pr_base)
-                    , ("--title", isJust pr_title)
-                    , ("--body", isJust body_file)
-                    , ("--commit", isJust commit_sha)
-                    , ("--draft", pr_draft)
-                    ]
-                number <- case positional of
-                    [n] -> pullNumber prefix n
-                    _ -> Left "usage: larp-tools pr ready [--dry-run] PR"
-                pure $ PullReady PullReadyOptions {number, dryRun = dry_run}
-            other -> Left $ "pr: open or ready, not " <> other
-        pure $ common config host verbose command
-    CommentArgs {config, host, verbose, body_file, seen_after, dry_run, positional} -> do
-        let usage = "usage: larp-tools comment --body FILE [--seen-after TIME] [--dry-run] N"
-        number <- case positional of
-            [n] -> pullNumber "comment: " n
-            _ -> Left usage
-        bodyFile <- maybe (Left $ "comment: give --body FILE; " <> usage) Right body_file
-        seenAfter <- traverse (\t -> maybe (Left $ "comment: --seen-after: not a time: " <> t) Right $ parseTime t) seen_after
-        pure $ common config host verbose $ CommentPost CommentOptions {number, bodyFile, seenAfter, dryRun = dry_run}
-    ReviewRequestArgs {config, host, verbose, dismissed_by_push, dry_run, positional} -> do
-        (n, names) <- case positional of
-            n : first : rest -> Right (n, first :| rest)
-            _ -> Left "usage: larp-tools review request [--dismissed-by-push] [--dry-run] PR USER..."
-        number <- pullNumber "review request: " n
-        pure $
-            common config host verbose $
-                ReviewRequest
-                    ReviewRequestOptions
-                        { number
-                        , users = Login . T.pack <$> names
-                        , dismissedByPush = dismissed_by_push
-                        , dryRun = dry_run
-                        }
-    ReviewDismissArgs {config, host, verbose, message_file, dry_run, positional} -> do
-        let usage = "usage: larp-tools review dismiss --message FILE [--dry-run] PR REVIEW-ID"
-        (number, review) <- case positional of
-            [n, r] -> do
-                number <- pullNumber "review dismiss: " n
-                rid <- maybe (Left $ "review dismiss: not a review id: " <> r) Right $ readMaybe r
-                pure (number, ReviewId rid)
-            _ -> Left usage
-        messageFile <- maybe (Left $ "review dismiss: give --message FILE; " <> usage) Right message_file
-        pure $ common config host verbose $ ReviewDismiss ReviewDismissOptions {number, review, messageFile, dryRun = dry_run}
-  where
-    pullNumber prefix raw = maybe (Left $ prefix <> "not a number: " <> raw) (Right . ForgeNumber) $ readMaybe raw
-    fetchUsage = "usage: larp-tools fetch-base --into DIR [--only full|update] [--upstream OWNER/NAME] TAG"
-    repoArg what raw = either (Left . ((what <> ": ") <>) . T.unpack) Right $ parseRepoRef $ T.pack raw
-    reviewUsage =
-        "usage: larp-tools review post [--seen-after TIME] [--dry-run] [--allow TERM]"
-            <> " PR APPROVE|REQUEST_CHANGES|COMMENT HEAD-PREFIX BODY-FILE [COMMENTS-FILE]"
-    positive n
-        | n > 0 = Right $ fromIntegral n
-        | otherwise = Left $ "watch: --wait: give a number of seconds above 0, not " <> show n
-    threadNumber raw = maybe (Left $ "watch: not a thread number: " <> raw) (Right . ForgeNumber) $ readMaybe raw
+parseArgs = program.parse []
 
 
 -- | An ISO 8601 time with a zone (@2026-12-08T10:05:00Z@ or
@@ -520,384 +266,678 @@ parseTime :: String -> Maybe UTCTime
 parseTime raw = iso8601ParseM raw <|> (zonedTimeToUTC <$> iso8601ParseM raw)
 
 
--- | The options every command shares, around its command.
-common :: Maybe FilePath -> Maybe String -> Bool -> Command -> Invocation
-common config host verbose command =
-    Invocation
-        { configFile = config
-        , selectedHost = HostId . T.pack <$> host
-        , verbosity = if verbose then Verbose else Quiet
-        , command
-        }
+-- | @larp-tools COMMAND ...@: every command, in the order help lists them.
+program :: Node
+program =
+    group
+        "larp-tools"
+        "A Forgejo client for working on larp."
+        "give a command (doctor, watch, review, pr, comment, fetch-base, release); --help lists them"
+        [ doctor
+        , watch
+        , group
+            "review"
+            "Reviews: post, request, dismiss"
+            "give a review command (post, request, dismiss)"
+            [reviewPost, reviewRequest, reviewDismiss]
+        , group "pr" "Our pull requests: open, ready" "give a pr command (open, ready)" [pullOpen, pullReady]
+        , comment
+        , fetchBase
+        , group
+            "release"
+            "Our release on the fork: create, update, verify"
+            "give a release command (create, update, verify)"
+            [release "create" createHelp createFlags createAction, release "update" updateHelp updateFlags updateAction, release "verify" verifyHelp ([], ()) verifyAction]
+        ]
 
 
--- | @larp-tools COMMAND ...@. cmdargs treats a one-element 'modes_' as a
--- program without commands, so the commands, each built from its
--- annotation, sit under an explicit parent mode that has only help and
--- version flags and refuses to run without a command.
-argsMode :: Mode (CmdArgs Args)
-argsMode = parent
-  where
-    parent =
-        doctorMode
-            { modeNames = ["larp-tools"]
-            , modeHelp = "A Forgejo client for working on larp."
-            , modeHelpSuffix = []
-            , modeGroupModes = toGroup [doctorMode, watchMode, reviewMode, pullMode, commentMode, fetchBaseMode, releaseMode]
-            , modeGroupFlags =
-                toGroup
-                    [ flagHelpSimple $ \v -> v {cmdArgsHelp = Just $ show $ helpText [] HelpFormatDefault parent}
-                    , flagVersion $ \v -> v {cmdArgsVersion = Just $ "larp-tools " <> showVersion version <> "\n"}
+------------------------------------------------------------------------
+-- The commands
+
+doctor :: Node
+doctor =
+    leaf
+        Spec
+            { name = "doctor"
+            , help = "Check the config, the token, git and the API; report a Cloudflare challenge"
+            , start = SelectedHost
+            , flags = [flagBool ["all-hosts", "a"] (\on _ -> if on then AllHosts else SelectedHost) "Check every configured host, not only one"]
+            , args = ([], Nothing)
+            , finish = \shared scope -> case (scope, shared.sharedHost) of
+                (AllHosts, Just _) -> Left "give --host or --all-hosts, not both"
+                _ -> Right $ Doctor scope
+            }
+
+
+watch :: Node
+watch =
+    leaf
+        Spec
+            { name = "watch"
+            , help = "Print what is new on our pull requests, the watchlist's threads and N...: comments, reviews, pushes, state changes, a head past our review, conflicts"
+            , start = WatchOptions {waitSeconds = Nothing, watchlistFile = Nothing, sinceTime = Nothing, extra = []}
+            , flags =
+                [ valued ["wait"] "SECS" "Check every SECS seconds until there is news, then print it and exit" seconds $
+                    \v o -> o {waitSeconds = Just v}
+                , valued ["watchlist"] "FILE" "Others' threads to follow: a number first on each line, then a note" filePath $
+                    \v o -> o {watchlistFile = Just v}
+                , valued ["since", "s"] "TIME" "Look back to this ISO 8601 time instead of the last check" time $
+                    \v o -> o {sinceTime = Just v}
+                ]
+            , args = ([], Just $ positional "[N]" "a thread number above 0" forgeNumber $ \v o -> o {extra = o.extra <> [v]})
+            , finish = \_ -> Right . Watch
+            }
+
+
+-- | @review post@ on its way: post-review.sh's arguments arrive in order.
+data PostDraft = PostDraft
+    { postNumber :: Maybe ForgeNumber
+    , postEvent :: Maybe ReviewEvent
+    , postHead :: Maybe ShaPrefix
+    , postBody :: Maybe FilePath
+    , postComments :: Maybe FilePath
+    , postSeenAfter :: Maybe UTCTime
+    , postDryRun :: Bool
+    , postAllow :: Maybe Text
+    }
+
+
+reviewPost :: Node
+reviewPost =
+    leaf
+        Spec
+            { name = "post"
+            , help = "Post a review on upstream: check the pull request, the comments' lines, newer activity and privacy, post it pending, read it back, submit, read back. EVENT is APPROVE, REQUEST_CHANGES or COMMENT; HEAD is the head's first 7+ hex digits; COMMENTS is a JSON array of {path, line, side, body[, start_line]}. Exits: 2 usage, 3 closed, locked or moved, 4 privacy, 5 read-back, 6 not in the diff, 7 newer activity"
+            , start = PostDraft Nothing Nothing Nothing Nothing Nothing Nothing False Nothing
+            , flags =
+                [ seenAfterFlag $ \v d -> d {postSeenAfter = Just v}
+                , dryRunFlag ["d"] $ \v d -> d {postDryRun = v}
+                , valued ["allow"] "TERM" "Let one configured privacy term through, spelled as in the config" nonEmptyText $
+                    \v d -> d {postAllow = Just v}
+                ]
+            , args =
+                (
+                    [ positional "PR" "a pull request number above 0" forgeNumber $ \v d -> d {postNumber = Just v}
+                    , positional "EVENT" "APPROVE, REQUEST_CHANGES or COMMENT" reviewEvent $ \v d -> d {postEvent = Just v}
+                    , positional "HEAD" "the head's first 7 to 64 lowercase hex digits" shaPrefix $ \v d -> d {postHead = Just v}
+                    , positional "BODY" "a file" filePath $ \v d -> d {postBody = Just v}
+                    , positional "[COMMENTS]" "a file" filePath $ \v d -> d {postComments = Just v}
                     ]
-            , modeArgs = ([], Nothing)
-            , modeCheck = \v ->
-                if isJust (cmdArgsHelp v) || isJust (cmdArgsVersion v)
-                    then Right v
-                    else Left "give a command (doctor, watch, review, pr, comment, fetch-base, release); --help lists them"
+                , Nothing
+                )
+            , finish = \_ d -> do
+                let usage =
+                        "usage: larp-tools review post [--seen-after TIME] [--dry-run] [--allow TERM]"
+                            <> " PR APPROVE|REQUEST_CHANGES|COMMENT HEAD-PREFIX BODY-FILE [COMMENTS-FILE]"
+                number <- need usage d.postNumber
+                event <- need usage d.postEvent
+                expectedHead <- need usage d.postHead
+                bodyFile <- need usage d.postBody
+                pure $
+                    ReviewPost
+                        ReviewPostOptions
+                            { number
+                            , event
+                            , expectedHead
+                            , bodyFile
+                            , commentsFile = d.postComments
+                            , seenAfter = d.postSeenAfter
+                            , dryRun = d.postDryRun
+                            , allow = d.postAllow
+                            }
             }
-    -- @release@ is a group of three commands with the same flags.
-    releaseMode =
-        (releaseSub "create")
-            { modeNames = ["release"]
-            , modeHelp = "Our release on the fork: create, update, verify"
-            , modeGroupModes = toGroup $ map releaseSub ["create", "update", "verify"]
-            , modeGroupFlags = toGroup []
-            , modeArgs = ([], Nothing)
-            , modeCheck = const $ Left "give a release command (create, update, verify)"
-            }
-    releaseSub name = (commandMode $ releaseAnnotation name) {modeNames = [name]}
-    fetchBaseMode = (commandMode fetchBaseAnnotation) {modeNames = ["fetch-base"]}
-    -- @review@ is a group: post, request, dismiss.
-    reviewMode =
-        postMode
-            { modeNames = ["review"]
-            , modeHelp = "Reviews: post, request, dismiss"
-            , modeGroupModes = toGroup [postMode, requestMode, dismissMode]
-            , modeGroupFlags = toGroup []
-            , modeArgs = ([], Nothing)
-            , modeCheck = const $ Left "give a review command (post, request, dismiss)"
-            }
-    postMode = (commandMode reviewPostAnnotation) {modeNames = ["post"]}
-    requestMode = (commandMode reviewRequestAnnotation) {modeNames = ["request"]}
-    dismissMode = (commandMode reviewDismissAnnotation) {modeNames = ["dismiss"]}
-    -- @pr@ is a group of two commands with the same flags.
-    pullMode =
-        (pullSub "open")
-            { modeNames = ["pr"]
-            , modeHelp = "Our pull requests: open, ready"
-            , modeGroupModes = toGroup $ map pullSub ["open", "ready"]
-            , modeGroupFlags = toGroup []
-            , modeArgs = ([], Nothing)
-            , modeCheck = const $ Left "give a pr command (open, ready)"
-            }
-    pullSub name = (commandMode $ pullAnnotation name) {modeNames = [name]}
-    commentMode = (commandMode commentAnnotation) {modeNames = ["comment"]}
-    doctorMode = (commandMode doctorAnnotation) {modeNames = ["doctor"]}
-    watchMode = (commandMode watchAnnotation) {modeNames = ["watch"]}
 
 
--- | A command's mode, from its annotation.
-commandMode :: Annotate Ann -> Mode (CmdArgs Args)
-commandMode = cmdArgsMode_
+-- | @review request@ on its way.
+data RequestDraft = RequestDraft
+    { requestNumber :: Maybe ForgeNumber
+    , requestUsers :: [Login]
+    , requestByPush :: Bool
+    , requestDryRun :: Bool
+    }
 
 
-doctorAnnotation :: Annotate Ann
-doctorAnnotation =
-    record
-        DoctorArgs {config = Nothing, host = Nothing, verbose = False, all_hosts = False}
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , all_hosts := False += CmdArgs.help "Check every configured host, not only one"
+reviewRequest :: Node
+reviewRequest =
+    leaf
+        Spec
+            { name = "request"
+            , help = "Ask users to review pull request PR on the host's upstream; never one whose approval stands (asking again would void it). Read back. Prints REQUESTED USER... URL. Exits: 1 a read failed, 2 usage, 3 refused (nothing sent; a 403 is not permitted for this account), 5 sent but not as asked (check by hand)"
+            , start = RequestDraft Nothing [] False False
+            , flags =
+                [ flagBool
+                    ["dismissed-by-push"]
+                    (\v d -> d {requestByPush = v})
+                    "Re-ask reviewers our push dismissed: each one's latest approval or change request must be stale or dismissed"
+                , dryRunFlag [] $ \v d -> d {requestDryRun = v}
+                ]
+            , args =
+                ( [positional "PR" "a pull request number above 0" forgeNumber $ \v d -> d {requestNumber = Just v}]
+                , Just $ positional "USER..." "a login" (fmap Login . nonEmptyText) $ \v d -> d {requestUsers = d.requestUsers <> [v]}
+                )
+            , finish = \_ d -> do
+                let usage = "usage: larp-tools review request [--dismissed-by-push] [--dry-run] PR USER..."
+                number <- need usage d.requestNumber
+                users <- case d.requestUsers of
+                    u : us -> Right $ u :| us
+                    [] -> Left usage
+                pure $ ReviewRequest ReviewRequestOptions {number, users, dismissedByPush = d.requestByPush, dryRun = d.requestDryRun}
+            }
+
+
+-- | @review dismiss@ on its way.
+data DismissDraft = DismissDraft
+    { dismissNumber :: Maybe ForgeNumber
+    , dismissReview :: Maybe ReviewId
+    , dismissMessage :: Maybe FilePath
+    , dismissDryRun :: Bool
+    }
+
+
+reviewDismiss :: Node
+reviewDismiss =
+    leaf
+        Spec
+            { name = "dismiss"
+            , help = "Dismiss an approval or change request on one of our open pull requests on the host's upstream, with a message; read back. Prints DISMISSED ID URL. Exits: 1 a read failed, 2 usage or a bad message, 3 refused (nothing sent; a 403 is not permitted for this account), 4 privacy, 5 sent but not dismissed (check by hand)"
+            , start = DismissDraft Nothing Nothing Nothing False
+            , flags =
+                [ valued ["message"] "FILE" "Why: what the reviewer misread and the evidence (UTF-8, one line per paragraph)" filePath $
+                    \v d -> d {dismissMessage = Just v}
+                , dryRunFlag ["d"] $ \v d -> d {dismissDryRun = v}
+                ]
+            , args =
+                (
+                    [ positional "PR" "a pull request number above 0" forgeNumber $ \v d -> d {dismissNumber = Just v}
+                    , positional "REVIEW-ID" "a review id above 0" (fmap ReviewId . positiveNumber) $ \v d -> d {dismissReview = Just v}
+                    ]
+                , Nothing
+                )
+            , finish = \_ d -> do
+                let usage = "usage: larp-tools review dismiss --message FILE [--dry-run] PR REVIEW-ID"
+                number <- need usage d.dismissNumber
+                review <- need usage d.dismissReview
+                messageFile <- need ("give --message FILE; " <> usage) d.dismissMessage
+                pure $ ReviewDismiss ReviewDismissOptions {number, review, messageFile, dryRun = d.dismissDryRun}
+            }
+
+
+-- | @pr open@ on its way.
+data OpenDraft = OpenDraft
+    { openHead :: Maybe BranchName
+    , openBase :: Maybe BranchName
+    , openTitle :: Maybe Text
+    , openBody :: Maybe FilePath
+    , openCommit :: Maybe Sha
+    , openDraft :: Bool
+    , openDryRun :: Bool
+    }
+
+
+pullOpen :: Node
+pullOpen =
+    leaf
+        Spec
+            { name = "open"
+            , help = "Open a pull request from a branch of the host's fork into its upstream: title and body pass the privacy scan and have one line per paragraph, the branch is at the commit, the base exists, no open pull request comes from the branch; open it (a draft with --draft), read back. Prints PR #N draft|ready SHA BASE URL. Exits: 1 a read failed (nothing written), 2 usage or a bad title or body, 3 refused (nothing written; a 403 is not permitted for this account), 4 privacy, 5 written but not as planned (fix by hand)"
+            , start = OpenDraft Nothing Nothing Nothing Nothing Nothing False False
+            , flags =
+                [ valued ["head"] "BRANCH" "open: a branch of the host's fork" branch $ \v d -> d {openHead = Just v}
+                , valued ["base"] "BRANCH" "open: a branch of the host's upstream" branch $ \v d -> d {openBase = Just v}
+                , valued ["title"] "TEXT" "open: the title, without a draft prefix" nonEmptyText $ \v d -> d {openTitle = Just v}
+                , valued ["body"] "FILE" "open: the description (UTF-8, one line per paragraph)" filePath $ \v d -> d {openBody = Just v}
+                , valued ["commit"] "SHA" "open: the branch must be at this commit" sha $ \v d -> d {openCommit = Just v}
+                , flagBool ["draft"] (\v d -> d {openDraft = v}) "open: as a draft (the title gets \"WIP: \" before it)"
+                , dryRunFlag ["d"] $ \v d -> d {openDryRun = v}
+                ]
+            , args = ([], Nothing)
+            , finish = \_ d -> do
+                headBranch <- need "give --head" d.openHead
+                base <- need "give --base" d.openBase
+                title <- need "give --title" d.openTitle
+                bodyFile <- need "give --body" d.openBody
+                commit <- need "give --commit" d.openCommit
+                pure $ PullOpen PullOpenOptions {headBranch, commit, base, title, bodyFile, draft = d.openDraft, dryRun = d.openDryRun}
+            }
+
+
+-- | @pr ready@ on its way.
+data ReadyDraft = ReadyDraft
+    { readyNumber :: Maybe ForgeNumber
+    , readyDryRun :: Bool
+    }
+
+
+pullReady :: Node
+pullReady =
+    leaf
+        Spec
+            { name = "ready"
+            , help = "Turn a draft of ours into a ready pull request: open, ours, a draft by a WIP: or [WIP] prefix; send the title without it, read back. Exits as open"
+            , start = ReadyDraft Nothing False
+            , flags = [dryRunFlag ["d"] $ \v d -> d {readyDryRun = v}]
+            , args = ([positional "PR" "a pull request number above 0" forgeNumber $ \v d -> d {readyNumber = Just v}], Nothing)
+            , finish = \_ d -> do
+                number <- need "usage: larp-tools pr ready [--dry-run] PR" d.readyNumber
+                pure $ PullReady PullReadyOptions {number, dryRun = d.readyDryRun}
+            }
+
+
+-- | @comment@ on its way.
+data CommentDraft = CommentDraft
+    { commentNumber :: Maybe ForgeNumber
+    , commentBody :: Maybe FilePath
+    , commentSeenAfter :: Maybe UTCTime
+    , commentDryRun :: Bool
+    }
+
+
+comment :: Node
+comment =
+    leaf
+        Spec
+            { name = "comment"
+            , help = "Comment on issue or pull request N on the host's upstream: privacy scan, one line per paragraph, the thread not locked, no newer activity; post, read back. Prints COMMENT ID URL. Exits: 1 the thread could not be read, 2 usage or a wrapped body, 3 locked or refused (nothing posted; a 403 is not permitted for this account), 4 privacy, 5 posted but not as written (fix by hand), 7 newer activity"
+            , start = CommentDraft Nothing Nothing Nothing False
+            , flags =
+                [ valued ["body"] "FILE" "The comment (UTF-8, one line per paragraph); others' activity after its mtime must have been read" filePath $
+                    \v d -> d {commentBody = Just v}
+                , seenAfterFlag $ \v d -> d {commentSeenAfter = Just v}
+                , dryRunFlag ["d"] $ \v d -> d {commentDryRun = v}
+                ]
+            , args = ([positional "N" "an issue or pull request number above 0" forgeNumber $ \v d -> d {commentNumber = Just v}], Nothing)
+            , finish = \_ d -> do
+                let usage = "usage: larp-tools comment --body FILE [--seen-after TIME] [--dry-run] N"
+                number <- need usage d.commentNumber
+                bodyFile <- need ("give --body FILE; " <> usage) d.commentBody
+                pure $ CommentPost CommentOptions {number, bodyFile, seenAfter = d.commentSeenAfter, dryRun = d.commentDryRun}
+            }
+
+
+-- | @fetch-base@ on its way.
+data FetchDraft = FetchDraft
+    { fetchInto :: Maybe FilePath
+    , fetchTag :: Maybe Tag
+    , fetchKinds :: NonEmpty AssetKind
+    , fetchUpstream :: Maybe RepoRef
+    }
+
+
+fetchBase :: Node
+fetchBase =
+    leaf
+        Spec
+            { name = "fetch-base"
+            , help = "Download upstream's official Linux FULL and UPDATE zips of release TAG from the host, without the token, and keep each only if its checksums (the release's SHA256SUMS.txt, the notes' NAME  HEX lines) name it, agree and match. Prints one line per zip: KIND PATH SHA256 SOURCES. Exits: 1 a forge, download or disk failure, 2 usage or the folder, 3 the release lacks a zip or a checksum, 4 a checksum refused a zip"
+            , start = FetchDraft Nothing Nothing (FullZip :| [UpdateZip]) Nothing
+            , flags =
+                [ valued ["into"] "DIR" "An existing folder; each zip lands here under its own name" filePath $ \v d -> d {fetchInto = Just v}
+                , valued ["only"] "full|update" "Fetch only the full or the update zip" assetKind $ \v d -> d {fetchKinds = v :| []}
+                , valued ["upstream"] "OWNER/NAME" "Refuse unless the host's upstream is this repository" repoRef $
+                    \v d -> d {fetchUpstream = Just v}
+                ]
+            , args = ([positional "TAG" "a tag" (fmap Tag . nonEmptyText) $ \v d -> d {fetchTag = Just v}], Nothing)
+            , finish = \_ d -> do
+                let usage = "usage: larp-tools fetch-base --into DIR [--only full|update] [--upstream OWNER/NAME] TAG"
+                tag <- need usage d.fetchTag
+                into <- need ("give --into DIR; " <> usage) d.fetchInto
+                pure $ FetchBase FetchBaseOptions {tag, into, kinds = d.fetchKinds, upstreamGuard = d.fetchUpstream}
+            }
+
+
+-- | A @release@ command on its way: the flags all three take, and what
+-- only this one takes.
+data ReleaseDraft only = ReleaseDraft
+    { releaseTag :: Maybe Tag
+    , releaseTitle :: Maybe Text
+    , releaseBody :: Maybe FilePath
+    , releaseZip :: Maybe FilePath
+    , releaseCommit :: Maybe Sha
+    , releaseFork :: Maybe RepoRef
+    , releaseOnly :: only
+    }
+
+
+-- | @release update@'s own flags on their way.
+data UpdateDraft = UpdateDraft
+    { updateTarget :: Maybe BranchName
+    , updateRepo :: Maybe FilePath
+    , updateReleaseId :: Maybe ReleaseId
+    }
+
+
+-- | A @release@ command: its help, its own flags over what only it takes
+-- (starting from the flags' first value), and the action they make.
+release :: Name -> Help -> ([Flag only], only) -> (only -> Either String ReleaseAction) -> Node
+release name help (ownFlags, startOnly) action =
+    leaf
+        Spec
+            { name
+            , help
+            , start = ReleaseDraft Nothing Nothing Nothing Nothing Nothing Nothing startOnly
+            , flags =
+                [ valued ["tag"] "TAG" "The release's tag" (fmap Tag . nonEmptyText) $ \v d -> d {releaseTag = Just v}
+                , valued ["title"] "TEXT" "The release's title" nonEmptyText $ \v d -> d {releaseTitle = Just v}
+                , valued ["body"] "FILE" "The release's notes (UTF-8)" filePath $ \v d -> d {releaseBody = Just v}
+                , valued ["zip"] "FILE" "The release's one asset, uploaded under its file name" filePath $ \v d -> d {releaseZip = Just v}
+                , valued
+                    ["commit"]
+                    "SHA"
+                    "create: the inputs commit (branch and new tag); update: the new inputs commit (branch); verify: the tag's commit"
+                    sha
+                    $ \v d -> d {releaseCommit = Just v}
+                ]
+                    <> map (onPart (.releaseOnly) (\v d -> d {releaseOnly = v})) ownFlags
+                    <> [ valued ["fork"] "OWNER/NAME" "Refuse unless the host's fork is this repository" repoRef $
+                            \v d -> d {releaseFork = Just v}
+                       ]
+            , args = ([], Nothing)
+            , finish = \_ d -> do
+                tag <- need "give --tag" d.releaseTag
+                title <- need "give --title" d.releaseTitle
+                bodyFile <- need "give --body" d.releaseBody
+                zipFile <- need "give --zip" d.releaseZip
+                commit <- need "give --commit" d.releaseCommit
+                releaseAction <- action d.releaseOnly
+                pure $ Release releaseAction ReleaseOptions {tag, title, bodyFile, zipFile, commit, forkGuard = d.releaseFork}
+            }
+
+
+createHelp, updateHelp, verifyHelp :: Help
+createHelp =
+    "Create our release on the fork: no release or tag of TAG yet, the branch at the commit; create it (published, not a pre-release), upload the zip, read back. Exits: 1 a read failed (nothing written), 2 usage, 3 refused (nothing written), 5 written but not as planned (fix by hand)"
+updateHelp =
+    "Update our release of TAG: the tag's commit an ancestor of the new commit, play's tree unchanged outside the inputs folder, the branch at the new commit; upload the new zip, delete the other assets, replace title and body, read back. Exits as create"
+verifyHelp =
+    "Read our release of TAG back and compare it with the title, notes, zip and the tag's commit. Exits: 0 as expected, 1 different or unreadable, 2 usage"
+
+
+createFlags :: ([Flag (Maybe BranchName)], Maybe BranchName)
+createFlags = ([targetFlag const], Nothing)
+
+
+createAction :: Maybe BranchName -> Either String ReleaseAction
+createAction target = CreateAction <$> need "give --target" target
+
+
+updateFlags :: ([Flag UpdateDraft], UpdateDraft)
+updateFlags =
+    (
+        [ targetFlag $ \v d -> d {updateTarget = v}
+        , valued ["repo"] "DIR" "update: a local repository holding both commits" filePath $ \v d -> d {updateRepo = Just v}
+        , valued ["release-id"] "N" "update: the release must still be this one" (fmap ReleaseId . positiveNumber) $
+            \v d -> d {updateReleaseId = Just v}
         ]
-        += CmdArgs.help "Check the config, the token, git and the API; report a Cloudflare challenge"
-        += CmdArgs.program "larp-tools doctor"
-        += CmdArgs.summary ("larp-tools " <> showVersion version)
+    , UpdateDraft Nothing Nothing Nothing
+    )
 
 
-watchAnnotation :: Annotate Ann
-watchAnnotation =
-    record
-        WatchArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , wait = Nothing
-            , watchlist = Nothing
-            , since = Nothing
-            , numbers = []
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , wait := Nothing
-            += CmdArgs.help "Check every SECS seconds until there is news, then print it and exit"
-            += CmdArgs.typ "SECS"
-        , watchlist := Nothing
-            += CmdArgs.help "Others' threads to follow: a number first on each line, then a note"
-            += CmdArgs.typFile
-        , since := Nothing
-            += CmdArgs.help "Look back to this ISO 8601 time instead of the last check"
-            += CmdArgs.typ "TIME"
-        , numbers := [] += CmdArgs.args += CmdArgs.typ "N"
-        ]
-        += CmdArgs.help
-            "Print what is new on our pull requests, the watchlist's threads and N...: comments, reviews, pushes, state changes, a head past our review, conflicts"
-        += CmdArgs.program "larp-tools watch"
+updateAction :: UpdateDraft -> Either String ReleaseAction
+updateAction d = do
+    target <- need "give --target" d.updateTarget
+    repo <- need "give --repo" d.updateRepo
+    pure $ UpdateAction target repo d.updateReleaseId
 
 
-reviewPostAnnotation :: Annotate Ann
-reviewPostAnnotation =
-    record
-        ReviewPostArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , seen_after = Nothing
-            , dry_run = False
-            , allow_term = Nothing
-            , positional = []
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , seen_after := Nothing
-            += CmdArgs.help "Others' comments and reviews up to this ISO 8601 time have been read"
-            += CmdArgs.typ "TIME"
-        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
-        , allow_term := Nothing
-            += CmdArgs.name "allow"
-            += CmdArgs.explicit
-            += CmdArgs.help "Let one configured privacy term through, spelled as in the config"
-            += CmdArgs.typ "TERM"
-        , positional := [] += CmdArgs.args += CmdArgs.typ "PR EVENT HEAD BODY [COMMENTS]"
-        ]
-        += CmdArgs.help
-            "Post a review on upstream: check the pull request, the comments' lines, newer activity and privacy, post it pending, read it back, submit, read back. EVENT is APPROVE, REQUEST_CHANGES or COMMENT; HEAD is the head's first 7+ hex digits; COMMENTS is a JSON array of {path, line, side, body[, start_line]}. Exits: 2 usage, 3 closed, locked or moved, 4 privacy, 5 read-back, 6 not in the diff, 7 newer activity"
-        += CmdArgs.program "larp-tools review post"
+verifyAction :: () -> Either String ReleaseAction
+verifyAction () = Right VerifyAction
 
 
-fetchBaseAnnotation :: Annotate Ann
-fetchBaseAnnotation =
-    record
-        FetchBaseArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , into_dir = Nothing
-            , only_kind = Nothing
-            , upstream_guard = Nothing
-            , positional = []
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , into_dir := Nothing
-            += CmdArgs.name "into"
-            += CmdArgs.explicit
-            += CmdArgs.help "An existing folder; each zip lands here under its own name"
-            += CmdArgs.typDir
-        , only_kind := Nothing
-            += CmdArgs.name "only"
-            += CmdArgs.explicit
-            += CmdArgs.help "Fetch only the full or the update zip"
-            += CmdArgs.typ "full|update"
-        , upstream_guard := Nothing
-            += CmdArgs.name "upstream"
-            += CmdArgs.explicit
-            += CmdArgs.help "Refuse unless the host's upstream is this repository"
-            += CmdArgs.typ "OWNER/NAME"
-        , positional := [] += CmdArgs.args += CmdArgs.typ "TAG"
-        ]
-        += CmdArgs.help
-            "Download upstream's official Linux FULL and UPDATE zips of release TAG from the host, without the token, and keep each only if its checksums (the release's SHA256SUMS.txt, the notes' NAME  HEX lines) name it, agree and match. Prints one line per zip: KIND PATH SHA256 SOURCES. Exits: 1 a forge, download or disk failure, 2 usage or the folder, 3 the release lacks a zip or a checksum, 4 a checksum refused a zip"
-        += CmdArgs.program "larp-tools fetch-base"
+-- | @--target@, for @create@ and @update@.
+targetFlag :: (Maybe BranchName -> a -> a) -> Flag a
+targetFlag set = valued ["target"] "BRANCH" "create, update: the snapshot branch" branch $ set . Just
 
 
-releaseAnnotation :: String -> Annotate Ann
-releaseAnnotation name =
-    record
-        ReleaseArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , action = name
-            , release_tag = Nothing
-            , release_title = Nothing
-            , body_file = Nothing
-            , zip_file = Nothing
-            , commit_sha = Nothing
-            , target_branch = Nothing
-            , repo_dir = Nothing
-            , release_id = Nothing
-            , fork_guard = Nothing
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , action := name += CmdArgs.ignore
-        , release_tag := Nothing += CmdArgs.name "tag" += CmdArgs.explicit += CmdArgs.help "The release's tag" += CmdArgs.typ "TAG"
-        , release_title := Nothing += CmdArgs.name "title" += CmdArgs.explicit += CmdArgs.help "The release's title" += CmdArgs.typ "TEXT"
-        , body_file := Nothing += CmdArgs.name "body" += CmdArgs.explicit += CmdArgs.help "The release's notes (UTF-8)" += CmdArgs.typFile
-        , zip_file := Nothing += CmdArgs.name "zip" += CmdArgs.explicit += CmdArgs.help "The release's one asset, uploaded under its file name" += CmdArgs.typFile
-        , commit_sha := Nothing
-            += CmdArgs.name "commit"
-            += CmdArgs.explicit
-            += CmdArgs.help "create: the inputs commit (branch and new tag); update: the new inputs commit (branch); verify: the tag's commit"
-            += CmdArgs.typ "SHA"
-        , target_branch := Nothing += CmdArgs.name "target" += CmdArgs.explicit += CmdArgs.help "create, update: the snapshot branch" += CmdArgs.typ "BRANCH"
-        , repo_dir := Nothing += CmdArgs.name "repo" += CmdArgs.explicit += CmdArgs.help "update: a local repository holding both commits" += CmdArgs.typDir
-        , release_id := Nothing += CmdArgs.name "release-id" += CmdArgs.explicit += CmdArgs.help "update: the release must still be this one" += CmdArgs.typ "N"
-        , fork_guard := Nothing
-            += CmdArgs.name "fork"
-            += CmdArgs.explicit
-            += CmdArgs.help "Refuse unless the host's fork is this repository"
-            += CmdArgs.typ "OWNER/NAME"
-        ]
-        += CmdArgs.help (releaseHelp name)
-        += CmdArgs.program ("larp-tools release " <> name)
+-- | @--seen-after@, for @review post@ and @comment@.
+seenAfterFlag :: (UTCTime -> a -> a) -> Flag a
+seenAfterFlag = valued ["seen-after", "s"] "TIME" "Others' comments and reviews up to this ISO 8601 time have been read" time
+
+
+-- | @--dry-run@, with the short names given.
+dryRunFlag :: [Name] -> (Bool -> a -> a) -> Flag a
+dryRunFlag shorts set = flagBool ("dry-run" : shorts) set "Run every check, then print what would be sent instead of sending"
+
+
+------------------------------------------------------------------------
+-- The values flags and arguments take
+
+-- | A value's parser; 'Left' says what was wanted.
+type Parse a = String -> Either String a
+
+
+-- | A whole number above 0, digits only.
+positiveNumber :: Parse Natural
+positiveNumber raw = maybe (Left "a number above 0") Right $ do
+    guard $ not (null raw) && all isDigit raw
+    n <- readMaybe raw
+    n <$ guard (n > 0)
+
+
+forgeNumber :: Parse ForgeNumber
+forgeNumber = fmap ForgeNumber . positiveNumber
+
+
+seconds :: Parse Natural
+seconds raw = first (const $ "give a number of seconds above 0, not " <> raw) $ positiveNumber raw
+
+
+time :: Parse UTCTime
+time raw = maybe (Left $ "not a time: " <> raw) Right $ parseTime raw
+
+
+nonEmptyText :: Parse Text
+nonEmptyText = \case
+    "" -> Left "give a value, not an empty one"
+    raw -> Right $ T.pack raw
+
+
+filePath :: Parse FilePath
+filePath = fmap T.unpack . nonEmptyText
+
+
+branch :: Parse BranchName
+branch = fmap BranchName . nonEmptyText
+
+
+sha :: Parse Sha
+sha = first T.unpack . mkSha . T.pack
+
+
+shaPrefix :: Parse ShaPrefix
+shaPrefix = first T.unpack . mkShaPrefix . T.pack
+
+
+repoRef :: Parse RepoRef
+repoRef = first T.unpack . parseRepoRef . T.pack
+
+
+reviewEvent :: Parse ReviewEvent
+reviewEvent = \case
+    "APPROVE" -> Right Approve
+    "REQUEST_CHANGES" -> Right RequestChanges
+    "COMMENT" -> Right Comment
+    other -> Left $ "the event is APPROVE, REQUEST_CHANGES or COMMENT, not " <> other
+
+
+assetKind :: Parse AssetKind
+assetKind = \case
+    "full" -> Right FullZip
+    "update" -> Right UpdateZip
+    other -> Left $ "full or update, not " <> other
+
+
+-- | A flag taking a value (names: the long one first), parsed into its
+-- type as it is read; an error names the flag.
+valued :: [Name] -> FlagHelp -> Help -> Parse v -> (v -> a -> a) -> Flag a
+valued names typ help parse set = flagReq names update typ help
   where
-    releaseHelp = \case
-        "create" ->
-            "Create our release on the fork: no release or tag of TAG yet, the branch at the commit; create it (published, not a pre-release), upload the zip, read back. Exits: 1 a read failed (nothing written), 2 usage, 3 refused (nothing written), 5 written but not as planned (fix by hand)"
-        "update" ->
-            "Update our release of TAG: the tag's commit an ancestor of the new commit, play's tree unchanged outside the inputs folder, the branch at the new commit; upload the new zip, delete the other assets, replace title and body, read back. Exits as create"
-        _ ->
-            "Read our release of TAG back and compare it with the title, notes, zip and the tag's commit. Exits: 0 as expected, 1 different or unreadable, 2 usage"
+    update raw a = first (("--" <> concat (take 1 names) <> ": ") <>) $ (`set` a) <$> parse raw
 
 
-pullAnnotation :: String -> Annotate Ann
-pullAnnotation name =
-    record
-        PullArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , action = name
-            , pr_head = Nothing
-            , pr_base = Nothing
-            , pr_title = Nothing
-            , body_file = Nothing
-            , commit_sha = Nothing
-            , pr_draft = False
-            , dry_run = False
-            , positional = []
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , action := name += CmdArgs.ignore
-        , pr_head := Nothing += CmdArgs.name "head" += CmdArgs.explicit += CmdArgs.help "open: a branch of the host's fork" += CmdArgs.typ "BRANCH"
-        , pr_base := Nothing += CmdArgs.name "base" += CmdArgs.explicit += CmdArgs.help "open: a branch of the host's upstream" += CmdArgs.typ "BRANCH"
-        , pr_title := Nothing
-            += CmdArgs.name "title"
-            += CmdArgs.explicit
-            += CmdArgs.help "open: the title, without a draft prefix"
-            += CmdArgs.typ "TEXT"
-        , body_file := Nothing
-            += CmdArgs.name "body"
-            += CmdArgs.explicit
-            += CmdArgs.help "open: the description (UTF-8, one line per paragraph)"
-            += CmdArgs.typFile
-        , commit_sha := Nothing += CmdArgs.name "commit" += CmdArgs.explicit += CmdArgs.help "open: the branch must be at this commit" += CmdArgs.typ "SHA"
-        , pr_draft := False += CmdArgs.name "draft" += CmdArgs.explicit += CmdArgs.help "open: as a draft (the title gets \"WIP: \" before it)"
-        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
-        , positional := [] += CmdArgs.args += CmdArgs.typ (if name == "ready" then "PR" else "")
-        ]
-        += CmdArgs.help (pullHelp name)
-        += CmdArgs.program ("larp-tools pr " <> name)
+-- | A positional argument, parsed into its type as it is read. cmdargs
+-- words the error as @Unhandled argument, TYP must be WANTED: VALUE@.
+-- Every positional argument is optional to cmdargs, so that @--help@ works
+-- without them; the command's 'finish' requires them.
+positional :: FlagHelp -> String -> Parse v -> (v -> a -> a) -> Arg a
+positional typ wanted parse set = flagArg update typ
   where
-    pullHelp = \case
-        "open" ->
-            "Open a pull request from a branch of the host's fork into its upstream: title and body pass the privacy scan and have one line per paragraph, the branch is at the commit, the base exists, no open pull request comes from the branch; open it (a draft with --draft), read back. Prints PR #N draft|ready SHA BASE URL. Exits: 1 a read failed (nothing written), 2 usage or a bad title or body, 3 refused (nothing written; a 403 is not permitted for this account), 4 privacy, 5 written but not as planned (fix by hand)"
-        _ ->
-            "Turn a draft of ours into a ready pull request: open, ours, a draft by a WIP: or [WIP] prefix; send the title without it, read back. Exits as open"
+    update raw a = case parse raw of
+        Right v -> Right $ set v a
+        Left _ -> Left $ filter (`notElem` ("[]" :: String)) typ <> " must be " <> wanted
 
 
-commentAnnotation :: Annotate Ann
-commentAnnotation =
-    record
-        CommentArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , body_file = Nothing
-            , seen_after = Nothing
-            , dry_run = False
-            , positional = []
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , body_file := Nothing
-            += CmdArgs.name "body"
-            += CmdArgs.explicit
-            += CmdArgs.help "The comment (UTF-8, one line per paragraph); others' activity after its mtime must have been read"
-            += CmdArgs.typFile
-        , seen_after := Nothing
-            += CmdArgs.help "Others' comments and reviews up to this ISO 8601 time have been read"
-            += CmdArgs.typ "TIME"
-        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
-        , positional := [] += CmdArgs.args += CmdArgs.typ "N"
-        ]
-        += CmdArgs.help
-            "Comment on issue or pull request N on the host's upstream: privacy scan, one line per paragraph, the thread not locked, no newer activity; post, read back. Prints COMMENT ID URL. Exits: 1 the thread could not be read, 2 usage or a wrapped body, 3 locked or refused (nothing posted; a 403 is not permitted for this account), 4 privacy, 5 posted but not as written (fix by hand), 7 newer activity"
-        += CmdArgs.program "larp-tools comment"
+-- | A required value, or the message for its absence.
+need :: String -> Maybe a -> Either String a
+need missing = maybe (Left missing) Right
 
 
-reviewRequestAnnotation :: Annotate Ann
-reviewRequestAnnotation =
-    record
-        ReviewRequestArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , dismissed_by_push = False
-            , dry_run = False
-            , positional = []
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , dismissed_by_push := False
-            += CmdArgs.help "Re-ask reviewers our push dismissed: each one's latest approval or change request must be stale or dismissed"
-        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
-        , positional := [] += CmdArgs.args += CmdArgs.typ "PR USER..."
-        ]
-        += CmdArgs.help
-            "Ask users to review pull request PR on the host's upstream; never one whose approval stands (asking again would void it). Read back. Prints REQUESTED USER... URL. Exits: 1 a read failed, 2 usage, 3 refused (nothing sent; a 403 is not permitted for this account), 5 sent but not as asked (check by hand)"
-        += CmdArgs.program "larp-tools review request"
+------------------------------------------------------------------------
+-- The machinery: commands, groups, and the options they share
+
+-- | A command or a group of commands. 'shape' is its mode for listings
+-- and help (named by its own word); 'parse' reads the arguments after its
+-- word, given the words before it.
+data Node = Node
+    { shape :: Mode ()
+    , parse :: [String] -> [String] -> Either String Parsed
+    }
 
 
-reviewDismissAnnotation :: Annotate Ann
-reviewDismissAnnotation =
-    record
-        ReviewDismissArgs
-            { config = Nothing
-            , host = Nothing
-            , verbose = False
-            , message_file = Nothing
-            , dry_run = False
-            , positional = []
-            }
-        [ config := Nothing += configHelp += CmdArgs.typFile
-        , host := Nothing += hostHelp += CmdArgs.typ "ID"
-        , verbose := False += verboseHelp
-        , message_file := Nothing
-            += CmdArgs.name "message"
-            += CmdArgs.explicit
-            += CmdArgs.help "Why: what the reviewer misread and the evidence (UTF-8, one line per paragraph)"
-            += CmdArgs.typFile
-        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
-        , positional := [] += CmdArgs.args += CmdArgs.typ "PR REVIEW-ID"
-        ]
-        += CmdArgs.help
-            "Dismiss an approval or change request on one of our open pull requests on the host's upstream, with a message; read back. Prints DISMISSED ID URL. Exits: 1 a read failed, 2 usage or a bad message, 3 refused (nothing sent; a 403 is not permitted for this account), 4 privacy, 5 sent but not dismissed (check by hand)"
-        += CmdArgs.program "larp-tools review dismiss"
+-- | One command, defined once: its word and help, the value its flags
+-- and arguments build, and how that value becomes the command.
+data Spec b = Spec
+    { name :: Name
+    , help :: Help
+    , start :: b
+    -- ^ Before any flag or argument.
+    , flags :: [Flag b]
+    -- ^ Its own flags, after the shared ones in help.
+    , args :: ([Arg b], Maybe (Arg b))
+    -- ^ Its positional arguments in order, and what takes the rest.
+    , finish :: Shared -> b -> Either String Command
+    -- ^ At the line's end: the required values, and the rules across
+    -- flags, checked in one place.
+    }
 
 
--- | The shared options' help.
-configHelp, hostHelp, verboseHelp :: Ann
-configHelp = CmdArgs.help "Config file (default: $XDG_CONFIG_HOME/larp-tools/config.toml)"
-hostHelp = CmdArgs.help "The configured host to use (default: the config's default-host)"
-verboseHelp = CmdArgs.help "Log each request to stderr"
+-- | The options every command takes.
+data Shared = Shared
+    { sharedConfig :: Maybe FilePath
+    , sharedHost :: Maybe HostId
+    , sharedVerbosity :: Verbosity
+    }
+
+
+-- | A command's line so far: the shared options, its own value, and the
+-- text to print instead of running (help, the version).
+data Draft b = Draft
+    { shared :: Shared
+    , own :: b
+    , shown :: Maybe String
+    }
+
+
+-- | A group's line: a command picked, text to print, or neither.
+data Pick
+    = Picked Node
+    | Shown String
+    | NoCommand
+
+
+-- | A command's node. Every error is prefixed with the command's words;
+-- @--help@ wins over a missing value because nothing is required until
+-- 'finish'.
+leaf :: Spec b -> Node
+leaf spec = Node {shape = remap2 (const ()) (const startDraft) $ commandMode [spec.name], parse}
+  where
+    startDraft = Draft {shared = Shared Nothing Nothing Quiet, own = spec.start, shown = Nothing}
+    parse before argv = first ((unwords (drop 1 before <> [spec.name]) <> ": ") <>) $ do
+        line <- process (commandMode $ before <> [spec.name]) argv
+        case line.shown of
+            Just text -> Right $ ShowText text
+            Nothing -> Run . invocation line.shared <$> spec.finish line.shared line.own
+    invocation shared command' =
+        Invocation {configFile = shared.sharedConfig, selectedHost = shared.sharedHost, verbosity = shared.sharedVerbosity, command = command'}
+    commandMode words' = self
+      where
+        self =
+            (modeEmpty startDraft)
+                { modeNames = [unwords words']
+                , modeHelp = spec.help
+                , modeArgs = (map ownArg $ fst spec.args, ownArg <$> snd spec.args)
+                , modeGroupFlags =
+                    Group
+                        { groupUnnamed = []
+                        , groupHidden = []
+                        , groupNamed =
+                            [
+                                ( "Common flags"
+                                , map (onPart (.shared) (\v d -> d {shared = v})) sharedFlags
+                                    <> map (onPart (.own) (\v d -> d {own = v})) spec.flags
+                                    <> textFlags (\v d -> d {shown = Just v}) ["larp-tools " <> showVersion version] self id
+                                )
+                            ]
+                        }
+                }
+    ownArg a = a {argValue = onUpdate (.own) (\v d -> d {own = v}) a.argValue}
+
+
+-- | A group: its word, help, the message when no command follows, and
+-- its commands. The first argument picks a command when it is not a flag
+-- (cmdargs' own lookup: a unique prefix will do); otherwise the group's
+-- own flags are read.
+group :: Name -> Help -> String -> [Node] -> Node
+group name help refusal children = Node {shape = remap2 (const ()) (const NoCommand) $ groupMode [name], parse}
+  where
+    parse before argv =
+        first (prefix <>) (process (groupMode words') picking) >>= \case
+            Picked child -> child.parse words' rest
+            Shown text -> Right $ ShowText text
+            NoCommand -> Left refusal
+      where
+        words' = before <> [name]
+        prefix = concatMap (<> ": ") $ take 1 $ filter (not . null) [unwords $ drop 1 words']
+        (picking, rest) = case argv of
+            word : more | not ("-" `isPrefixOf` word) -> ([word], more)
+            _ -> (argv, [])
+    groupMode words' = self
+      where
+        self =
+            (modeEmpty NoCommand)
+                { modeNames = [unwords words']
+                , modeHelp = help
+                , modeGroupModes = toGroup [remap2 (const $ Picked child) (const ()) child.shape | child <- children]
+                , modeGroupFlags = toGroup $ textFlags (const . Shown) [] self oneMode
+                }
+    oneMode = \case
+        HelpFormatDefault -> HelpFormatOne
+        other -> other
+
+
+-- | @--help@ (with cmdargs' formats), @--version@ and @--numeric-version@,
+-- each setting the text to print; help has the header lines given.
+textFlags :: (String -> a -> a) -> [String] -> Mode a -> (HelpFormat -> HelpFormat) -> [Flag a]
+textFlags set header self format =
+    [ flagHelpFormat $ \helpFormat textFormat -> set $ showText textFormat $ helpText header (format helpFormat) self
+    , flagVersion $ set $ "larp-tools " <> showVersion version <> "\n"
+    , flagNumericVersion $ set $ showVersion version <> "\n"
+    ]
+
+
+sharedFlags :: [Flag Shared]
+sharedFlags =
+    [ valued ["config", "c"] "FILE" "Config file (default: $XDG_CONFIG_HOME/larp-tools/config.toml)" filePath $
+        \v s -> s {sharedConfig = Just v}
+    , valued ["host", "h"] "ID" "The configured host to use (default: the config's default-host)" (fmap HostId . nonEmptyText) $
+        \v s -> s {sharedHost = Just v}
+    , flagBool ["verbose", "v"] (\on s -> s {sharedVerbosity = if on then Verbose else Quiet}) "Log each request to stderr"
+    ]
+
+
+-- | A flag over a part of a larger value.
+onPart :: (whole -> part) -> (part -> whole -> whole) -> Flag part -> Flag whole
+onPart get set f = f {flagValue = onUpdate get set f.flagValue}
+
+
+onUpdate :: (whole -> part) -> (part -> whole -> whole) -> Update part -> Update whole
+onUpdate get set update raw whole = (`set` whole) <$> update raw (get whole)

@@ -42,8 +42,10 @@ token.
   --repo DIR`: same tag, the tag's commit an ancestor of the new commit,
   play unchanged), or read it back only. Every run ends with a read-back
   of the title, notes, asset, download, Latest and the tag's commit.
-- `larp-tools --help` and `larp-tools COMMAND --help` list every option.
-  `--host ID` picks a configured host for one run.
+- `larp-tools --help`, `larp-tools COMMAND --help` and, for the groups,
+  `larp-tools review|pr|release --help` list the commands and every
+  option; `--version` works at every level. `--host ID` picks a
+  configured host for one run.
 
 ## Install and upgrade
 

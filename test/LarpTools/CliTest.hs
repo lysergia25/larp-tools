@@ -1,18 +1,30 @@
--- | The command line.
+{- | The command line: a table of argument lists and the commands they
+parse to, help and version at every level, the refusals of each validated
+flag and argument, and a round trip from generated commands to arguments
+and back.
+-}
 module LarpTools.CliTest
     ( tests
     ) where
 
-import Control.Monad (void)
-import Data.Maybe (isJust)
+import Control.Monad (forM_)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (fromMaybe, isJust)
+import Data.Text (Text)
+import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
+import Data.Time.Format.ISO8601 (iso8601Show)
+import GHC.Stack (HasCallStack)
+import Hedgehog (Gen, forAll, property, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
+import Test.Tasty.Hedgehog (testProperty)
 
-import Data.List.NonEmpty (NonEmpty (..))
-import LarpTools.Assert (assertLeft, assertRight)
-
+import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
+import Hedgehog.Gen qualified as Gen
+import Hedgehog.Range qualified as Range
 
+import LarpTools.Assert (assertContains, assertLeft)
 import LarpTools.Cli
     ( Command (..)
     , CommentOptions (..)
@@ -33,7 +45,22 @@ import LarpTools.Cli
     )
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
-import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Tag (..), renderRepoRef, renderSha, renderShaPrefix)
+import LarpTools.Forge.Types
+    ( BranchName (..)
+    , ForgeNumber (..)
+    , HostId (..)
+    , Login (..)
+    , RepoRef
+    , Sha
+    , ShaPrefix
+    , Tag (..)
+    , mkSha
+    , mkShaPrefix
+    , parseRepoRef
+    , renderRepoRef
+    , renderSha
+    , renderShaPrefix
+    )
 import LarpTools.Log (Verbosity (..))
 import LarpTools.Release.Spec (AssetKind (..))
 
@@ -42,182 +69,431 @@ tests :: TestTree
 tests =
     testGroup
         "Cli"
-        [ testCase "doctor with its options" $ do
-            parsed <- assertRight $ parseArgs ["doctor", "--config", "x.toml", "--verbose", "--host", "k"]
-            parsed
-                @?= Run
-                    Invocation
-                        { configFile = Just "x.toml"
-                        , selectedHost = Just $ HostId "k"
-                        , verbosity = Verbose
-                        , command = Doctor SelectedHost
-                        }
-        , testCase "doctor with defaults" $ do
-            parsed <- assertRight $ parseArgs ["doctor"]
-            parsed
-                @?= Run
-                    Invocation
-                        { configFile = Nothing
-                        , selectedHost = Nothing
-                        , verbosity = Quiet
-                        , command = Doctor SelectedHost
-                        }
-        , testCase "doctor --all-hosts; with --host it is a usage error" $ do
-            parsed <- assertRight $ parseArgs ["doctor", "--all-hosts"]
-            (.command) <$> invocationOf parsed @?= Just (Doctor AllHosts)
-            void (assertLeft (parseArgs ["doctor", "--all-hosts", "--host", "k"]))
-        , testCase "watch with its options and thread numbers" $ do
-            parsed <- assertRight $ parseArgs ["watch", "--wait", "300", "--watchlist", "w.txt", "--since", "2026-12-08T11:05:00+01:00", "1783", "12"]
-            (.command) <$> invocationOf parsed
-                @?= Just
-                    ( Watch
-                        WatchOptions
-                            { waitSeconds = Just 300
-                            , watchlistFile = Just "w.txt"
-                            , sinceTime = parseTime "2026-12-08T10:05:00Z"
-                            , extra = [ForgeNumber 1783, ForgeNumber 12]
-                            }
-                    )
-            bare <- assertRight $ parseArgs ["watch"]
-            (.command) <$> invocationOf bare @?= Just (Watch $ WatchOptions Nothing Nothing Nothing [])
-        , testCase "watch refuses a zero wait, a bad time and a thread that is not a number" $ do
-            _ <- assertLeft $ parseArgs ["watch", "--wait", "0"]
-            _ <- assertLeft $ parseArgs ["watch", "--since", "yesterday"]
-            void (assertLeft (parseArgs ["watch", "12x"]))
+        [ testGroup "parse table" $ map parsesTo table
+        , testGroup "help and version" helpTests
+        , testGroup "refusals" refusals
+        , testProperty "a command rendered as arguments parses back to itself" $ property $ do
+            invocation <- forAll invocations
+            parseArgs (render invocation) === Right (Run invocation)
         , testCase "times with Z and with an offset" $ do
             parseTime "2026-12-08T11:05:00+01:00" @?= parseTime "2026-12-08T10:05:00Z"
             isJust (parseTime "2026-12-08T10:05:00Z") @?= True
             parseTime "2026-12-08" @?= Nothing
-        , testCase "review post: post-review.sh's arguments, in its order" $ do
-            parsed <- assertRight $ parseArgs ["review", "post", "--seen-after", "2026-12-08T10:05:00Z", "--dry-run", "--allow", "a.log", "7", "APPROVE", "abcdef1", "body.md", "c.json"]
-            case (.command) <$> invocationOf parsed of
-                Just (ReviewPost o) -> do
-                    (o.number, o.event, o.bodyFile, o.commentsFile, o.dryRun, o.allow)
-                        @?= (ForgeNumber 7, Approve, "body.md", Just "c.json", True, Just "a.log")
-                    o.seenAfter @?= parseTime "2026-12-08T10:05:00Z"
-                    renderShaPrefix o.expectedHead @?= "abcdef1"
-                other -> assertFailure $ "expected review post, got " <> show other
-            bare <- assertRight $ parseArgs ["review", "post", "7", "COMMENT", "abcdef1", "body.md"]
-            case (.command) <$> invocationOf bare of
-                Just (ReviewPost o) -> (o.commentsFile, o.seenAfter, o.dryRun) @?= (Nothing, Nothing, False)
-                other -> assertFailure $ "expected review post, got " <> show other
-        , testCase "post-review-bad-args (the arguments' part)" $
-            mapM_
-                (assertLeft . parseArgs . (["review", "post"] <>))
-                [ ["7", "SHOUT", "abcdef1", "body.md"]
-                , ["7", "COMMENT", "abcdef", "body.md"]
-                , ["7", "COMMENT"]
-                , ["x7", "COMMENT", "abcdef1", "body.md"]
-                , ["7", "COMMENT", "abcdef1", "body.md", "c.json", "extra"]
-                , ["--seen-after", "not-a-time", "7", "COMMENT", "abcdef1", "body.md"]
-                , ["--seen-after"]
-                , []
+        , testCase "no command, an unknown one and an ambiguous one are usage errors" $
+            mapM_ (assertLeft . parseArgs) [[], ["bogus"], ["re"], ["--verbose", "doctor"]]
+        ]
+
+
+-- | One row: the arguments parse to exactly this invocation.
+parsesTo :: ([String], Invocation) -> TestTree
+parsesTo (argv, expected) =
+    testCase (unwords argv) $ parseArgs argv @?= Right (Run expected)
+
+
+-- | Every command with representative arguments, written from the
+-- behaviour of the Annotate parser this module replaced: long and short
+-- flags, @--flag=value@, unique prefixes of flags and command names,
+-- boolean flags given a value, and positional arguments in their order.
+table :: [([String], Invocation)]
+table =
+    [ (["doctor"], plain $ Doctor SelectedHost)
+    , (["doctor", "--all-hosts"], plain $ Doctor AllHosts)
+    , (["doctor", "--config", "x.toml", "--verbose", "--host", "k"], shared $ Doctor SelectedHost)
+    , (["doctor", "-c", "x.toml", "-v", "-h", "k"], shared $ Doctor SelectedHost)
+    , (["doctor", "--config=x.toml", "--host=k", "--verbose"], shared $ Doctor SelectedHost)
+    , (["doctor", "-a", "--all-hosts=no"], plain $ Doctor SelectedHost)
+    , (["doctor", "--verb", "--all"], (plain $ Doctor AllHosts) {verbosity = Verbose})
+    , (["doc", "--verbose=false"], plain $ Doctor SelectedHost)
+    , (["watch"], plain $ Watch $ WatchOptions Nothing Nothing Nothing [])
+    ,
+        ( ["watch", "--wait", "300", "--watchlist", "w.txt", "--since", "2026-12-08T11:05:00+01:00", "1783", "12"]
+        , plain $ Watch $ WatchOptions (Just 300) (Just "w.txt") (Just $ at "2026-12-08T10:05:00Z") [ForgeNumber 1783, ForgeNumber 12]
+        )
+    , (["watch", "-s", "2026-12-08T10:05:00Z", "--wait=1", "7"], plain $ Watch $ WatchOptions (Just 1) Nothing (Just $ at "2026-12-08T10:05:00Z") [ForgeNumber 7])
+    , (["watch", "-v", "--", "5"], (plain $ Watch $ WatchOptions Nothing Nothing Nothing [ForgeNumber 5]) {verbosity = Verbose})
+    ,
+        ( ["review", "post", "--seen-after", "2026-12-08T10:05:00Z", "--dry-run", "--allow", "a.log", "7", "APPROVE", "abcdef1", "body.md", "c.json"]
+        , plain $ ReviewPost $ ReviewPostOptions (ForgeNumber 7) Approve (prefix "abcdef1") "body.md" (Just "c.json") (Just $ at "2026-12-08T10:05:00Z") True (Just "a.log")
+        )
+    , (["review", "post", "7", "COMMENT", "abcdef1", "body.md"], plain $ ReviewPost $ ReviewPostOptions (ForgeNumber 7) Comment (prefix "abcdef1") "body.md" Nothing Nothing False Nothing)
+    ,
+        ( ["review", "post", "-s", "2026-12-08T11:05:00+01:00", "-d", "12", "REQUEST_CHANGES", sha, "b.md", "c.json", "--host", "k"]
+        , (plain $ ReviewPost $ ReviewPostOptions (ForgeNumber 12) RequestChanges (prefix sha) "b.md" (Just "c.json") (Just $ at "2026-12-08T10:05:00Z") True Nothing) {selectedHost = Just $ HostId "k"}
+        )
+    , (["rev", "po", "--dry-run=no", "7", "COMMENT", "abcdef1", "body.md"], plain $ ReviewPost $ ReviewPostOptions (ForgeNumber 7) Comment (prefix "abcdef1") "body.md" Nothing Nothing False Nothing)
+    ,
+        ( ["fetch-base", "--into", "/tmp/x", "--only", "update", "--upstream", "o/u", "--host", "k", "v1.3.1-linux-rc.3"]
+        , (plain $ FetchBase $ FetchBaseOptions (Tag "v1.3.1-linux-rc.3") "/tmp/x" (UpdateZip :| []) (Just $ repo "o/u")) {selectedHost = Just $ HostId "k"}
+        )
+    , (["fetch-base", "--into", "d", "v1"], plain $ FetchBase $ FetchBaseOptions (Tag "v1") "d" (FullZip :| [UpdateZip]) Nothing)
+    , (["fetch-base", "v1", "--only=full", "--into=d"], plain $ FetchBase $ FetchBaseOptions (Tag "v1") "d" (FullZip :| []) Nothing)
+    ,
+        ( ["release", "create", "--target", "play-1", "--fork", "o/f"] <> releaseFlags
+        , plain $ Release (CreateAction $ BranchName "play-1") releaseOptions {forkGuard = Just $ repo "o/f"}
+        )
+    ,
+        ( ["release", "update", "--target", "play-1", "--repo", "/r", "--release-id", "482"] <> releaseFlags
+        , plain $ Release (UpdateAction (BranchName "play-1") "/r" (Just $ ReleaseId 482)) releaseOptions
+        )
+    , (["release", "update", "--repo=/r", "--target=p"] <> releaseFlags, plain $ Release (UpdateAction (BranchName "p") "/r" Nothing) releaseOptions)
+    , (["release", "verify"] <> releaseFlags, plain $ Release VerifyAction releaseOptions)
+    , (["rel", "ver", "--fork", "o/f", "-v"] <> releaseFlags, (plain $ Release VerifyAction releaseOptions {forkGuard = Just $ repo "o/f"}) {verbosity = Verbose})
+    ,
+        ( ["pr", "open", "--head", "me/topic", "--base", "main", "--title", "Fix it", "--body", "b.md", "--commit", sha, "--draft", "--dry-run"]
+        , plain $ PullOpen $ PullOpenOptions (BranchName "me/topic") (full sha) (BranchName "main") "Fix it" "b.md" True True
+        )
+    , (["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", sha], plain $ PullOpen $ PullOpenOptions (BranchName "h") (full sha) (BranchName "main") "T" "b.md" False False)
+    , (["pr", "open", "--commit=" <> sha, "--title=-x", "--body=b", "--base=m", "--head=h", "-d"], plain $ PullOpen $ PullOpenOptions (BranchName "h") (full sha) (BranchName "m") "-x" "b" False True)
+    , (["pr", "ready", "4887", "--dry-run"], plain $ PullReady $ PullReadyOptions (ForgeNumber 4887) True)
+    , (["pr", "ready", "-d", "12"], plain $ PullReady $ PullReadyOptions (ForgeNumber 12) True)
+    , (["pr", "ready", "12"], plain $ PullReady $ PullReadyOptions (ForgeNumber 12) False)
+    ,
+        ( ["comment", "--body", "c.md", "--seen-after", "2026-12-08T10:05:00Z", "--dry-run", "4021"]
+        , plain $ CommentPost $ CommentOptions (ForgeNumber 4021) "c.md" (Just $ at "2026-12-08T10:05:00Z") True
+        )
+    , (["comment", "--body", "c.md", "4021"], plain $ CommentPost $ CommentOptions (ForgeNumber 4021) "c.md" Nothing False)
+    , (["comment", "9", "-s", "2026-12-08T10:05:00Z", "-d", "--body=c"], plain $ CommentPost $ CommentOptions (ForgeNumber 9) "c" (Just $ at "2026-12-08T10:05:00Z") True)
+    ,
+        ( ["review", "request", "--dismissed-by-push", "12", "alice", "bob"]
+        , plain $ ReviewRequest $ ReviewRequestOptions (ForgeNumber 12) (Login "alice" :| [Login "bob"]) True False
+        )
+    , (["review", "request", "12", "alice"], plain $ ReviewRequest $ ReviewRequestOptions (ForgeNumber 12) (Login "alice" :| []) False False)
+    , (["review", "request", "--dry-run", "3", "a", "b", "c"], plain $ ReviewRequest $ ReviewRequestOptions (ForgeNumber 3) (Login "a" :| [Login "b", Login "c"]) False True)
+    ,
+        ( ["review", "dismiss", "--message", "m.md", "12", "6495", "--dry-run"]
+        , plain $ ReviewDismiss $ ReviewDismissOptions (ForgeNumber 12) (ReviewId 6495) "m.md" True
+        )
+    , (["review", "dismiss", "-d", "--message=m", "3", "4", "-c", "x.toml"], (plain $ ReviewDismiss $ ReviewDismissOptions (ForgeNumber 3) (ReviewId 4) "m" True) {configFile = Just "x.toml"})
+    ]
+  where
+    plain = Invocation Nothing Nothing Quiet
+    shared = Invocation (Just "x.toml") (Just $ HostId "k") Verbose
+    releaseFlags = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
+    releaseOptions = ReleaseOptions (Tag "t") "T" "n.md" "z.zip" (full sha) Nothing
+
+
+-- | Every mode, groups included: @--help@ and @-?@ print help and
+-- @--version@ prints the version, never a usage error.
+helpTests :: [TestTree]
+helpTests =
+    [ testCase (unwords $ path <> [flag]) $ case parseArgs (path <> [flag]) of
+        Right (ShowText _) -> pure ()
+        other -> assertFailure $ "expected text to print, got " <> show other
+    | path <- modePaths
+    , flag <- ["--help", "-?", "--version"]
+    ]
+        <> [ testCase "a group's help lists its commands; a command's help its flags" $ do
+                forM_ [(["review"], ["post", "request", "dismiss"]), (["pr"], ["open", "ready"]), (["release"], ["create", "update", "verify"]), ([], ["doctor", "fetch-base"])] $
+                    \(path, words') -> do
+                        text <- shown $ path <> ["--help"]
+                        mapM_ (`assertContains` text) words'
+                text <- shown ["release", "update", "--help"]
+                mapM_ (`assertContains` text) ["--repo=DIR", "--release-id=N", "--commit=SHA"]
+           , testCase "--version is the tool's name and version at every level" $
+                forM_ modePaths $ \path -> do
+                    text <- shown $ path <> ["--version"]
+                    assertContains "larp-tools 0.1.0" text
+           , testCase "help wins over a missing argument" $
+                mapM_ shown [["review", "post", "--help"], ["release", "create", "--help"], ["comment", "--help"]]
+           ]
+  where
+    shown argv = case parseArgs argv of
+        Right (ShowText text) -> pure $ T.pack text
+        other -> assertFailure $ unwords argv <> ": expected text to print, got " <> show other
+
+
+-- | The words that lead to each mode.
+modePaths :: [[String]]
+modePaths =
+    [ []
+    , ["doctor"]
+    , ["watch"]
+    , ["review"]
+    , ["review", "post"]
+    , ["review", "request"]
+    , ["review", "dismiss"]
+    , ["pr"]
+    , ["pr", "open"]
+    , ["pr", "ready"]
+    , ["comment"]
+    , ["fetch-base"]
+    , ["release"]
+    , ["release", "create"]
+    , ["release", "update"]
+    , ["release", "verify"]
+    ]
+
+
+-- | Each validated flag and argument refuses a bad value, naming it;
+-- each row's positive control is in the table above.
+refusals :: [TestTree]
+refusals =
+    [ refused "--wait above 0" "--wait" ["watch", "--wait", "0"]
+    , refused "--wait a number" "--wait" ["watch", "--wait", "abc"]
+    , refused "--wait not negative" "--wait" ["watch", "--wait", "-3"]
+    , refused "--since a time" "--since" ["watch", "--since", "yesterday"]
+    , refused "--since with a zone" "--since" ["watch", "--since", "2026-12-08T10:05:00"]
+    , refused "watch N a number" "12x" ["watch", "12x"]
+    , refused "watch N above 0" "0" ["watch", "0"]
+    , refused "--host not empty" "--host" ["doctor", "--host", ""]
+    , refused "--host with --all-hosts" "--all-hosts" ["doctor", "--all-hosts", "--host", "k"]
+    , refused "a boolean flag's value" "boolean" ["doctor", "--all-hosts=maybe"]
+    , refused "--config not empty" "--config" ["doctor", "--config="]
+    , refused "--seen-after a time" "--seen-after" (post ["--seen-after", "not-a-time"])
+    , refused "--seen-after needs a value" "--seen-after" ["review", "post", "--seen-after"]
+    , refused "review post PR a number" "x7" ["review", "post", "x7", "COMMENT", "abcdef1", "body.md"]
+    , refused "review post EVENT" "SHOUT" ["review", "post", "7", "SHOUT", "abcdef1", "body.md"]
+    , refused "review post HEAD 7+ digits" "abcdef" ["review", "post", "7", "COMMENT", "abcdef", "body.md"]
+    , refused "review post HEAD lowercase hex" "ABCDEF1" ["review", "post", "7", "COMMENT", "ABCDEF1", "body.md"]
+    , refused "review post: no BODY" "usage" ["review", "post", "7", "COMMENT"]
+    , refused "review post: nothing" "usage" ["review", "post"]
+    , refused "review post: one argument too many" "extra" (post ["c.json", "extra"])
+    , refused "--allow not empty" "--allow" (post ["--allow", ""])
+    , refused "--only full or update" "--only" (fetch ["--only", "both"])
+    , refused "--upstream owner/name" "--upstream" (fetch ["--upstream", "nope"])
+    , refused "--into is needed" "--into" ["fetch-base", "v1"]
+    , refused "fetch-base TAG is needed" "usage" ["fetch-base", "--into", "d"]
+    , refused "fetch-base takes one TAG" "v2" (fetch ["v2"])
+    , refused "--commit a full id (release)" "--commit" (release "verify" ["--commit", "abcdef1"])
+    , refused "--commit lowercase (release)" "--commit" (release "verify" ["--commit", map succ' sha])
+    , refused "--release-id above 0" "--release-id" (release "update" ["--target", "p", "--repo", "/r", "--release-id", "0"])
+    , refused "--release-id a number" "--release-id" (release "update" ["--target", "p", "--repo", "/r", "--release-id", "x"])
+    , refused "--fork owner/name" "--fork" (release "verify" ["--fork", "a/b/c"])
+    , refused "--target is needed (create)" "--target" (release "create" [])
+    , refused "--repo is needed (update)" "--repo" (release "update" ["--target", "p"])
+    , refused "--target is needed (update)" "--target" (release "update" ["--repo", "/r"])
+    , refused "--repo is not for create" "--repo" (release "create" ["--target", "p", "--repo", "/r"])
+    , refused "--target is not for verify" "--target" (release "verify" ["--target", "p"])
+    , refused "--tag is needed" "--tag" ["release", "verify", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
+    , refused "--tag not empty" "--tag" (release "verify" ["--tag", ""])
+    , refused "--commit a full id (pr open)" "--commit" (pullOpen ["--commit", "4b250ee"])
+    , refused "--head is needed" "--head" ["pr", "open", "--base", "main", "--title", "T", "--body", "b.md", "--commit", sha]
+    , refused "--base not empty" "--base" (pullOpen ["--base", ""])
+    , refused "pr open takes no PR" "12" (pullOpen ["12"])
+    , refused "--draft is not for ready" "--draft" ["pr", "ready", "12", "--draft"]
+    , refused "--title is not for ready" "--title" ["pr", "ready", "12", "--title", "T"]
+    , refused "pr ready PR a number" "x" ["pr", "ready", "x"]
+    , refused "pr ready PR is needed" "usage" ["pr", "ready"]
+    , refused "pr ready PR above 0" "0" ["pr", "ready", "0"]
+    , refused "pr ready PR digits only (no parentheses)" "(7)" ["pr", "ready", "(7)"]
+    , refused "pr ready PR digits only (no space)" " 7" ["pr", "ready", " 7"]
+    , refused "comment N is needed" "usage" ["comment", "--body", "c.md"]
+    , refused "comment --body is needed" "--body" ["comment", "4021"]
+    , refused "comment takes one N" "2" ["comment", "--body", "c.md", "1", "2"]
+    , refused "comment --seen-after a time" "--seen-after" ["comment", "--body", "c.md", "--seen-after", "noon", "1"]
+    , refused "review request USER is needed" "usage" ["review", "request", "12"]
+    , refused "review request PR a number" "x" ["review", "request", "x", "alice"]
+    , refused "review request USER not a flag-like empty" "USER" ["review", "request", "12", ""]
+    , refused "review dismiss --message is needed" "--message" ["review", "dismiss", "12", "6495"]
+    , refused "review dismiss REVIEW-ID is needed" "usage" ["review", "dismiss", "--message", "m", "12"]
+    , refused "review dismiss REVIEW-ID a number" "x" ["review", "dismiss", "--message", "m", "12", "x"]
+    , refused "release alone" "release" ["release"]
+    , refused "review alone" "review" ["review"]
+    , refused "pr alone" "pr" ["pr"]
+    , refused "release with a flag and no command" "release" ["release", "--tag", "t"]
+    ]
+  where
+    post more = ["review", "post", "7", "COMMENT", "abcdef1", "body.md"] <> more
+    fetch more = ["fetch-base", "--into", "d", "v1"] <> more
+    release action more = ["release", action, "--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha] <> more
+    pullOpen more = ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", sha] <> more
+    succ' c = if c `elem` ['a' .. 'f'] then toEnum (fromEnum c - 32) else c
+
+
+-- | The arguments are a usage error whose message names the fragment.
+refused :: String -> Text -> [String] -> TestTree
+refused name fragment argv = testCase name $ do
+    message <- assertLeft $ parseArgs argv
+    assertContains fragment $ T.pack message
+
+
+-- | Generated invocations, within what the command line can say: values
+-- that do not look like flags where they are positional, a host only
+-- when not every host is checked.
+invocations :: Gen Invocation
+invocations = do
+    command <- commands
+    configFile <- Gen.maybe files
+    selectedHost <- case command of
+        Doctor AllHosts -> pure Nothing
+        _ -> Gen.maybe $ HostId <$> word
+    verbosity <- Gen.element [Quiet, Verbose]
+    pure Invocation {configFile, selectedHost, verbosity, command}
+
+
+commands :: Gen Command
+commands =
+    Gen.choice
+        [ Doctor <$> Gen.element [SelectedHost, AllHosts]
+        , fmap Watch $
+            WatchOptions
+                <$> Gen.maybe (Gen.integral $ Range.linear 1 100000)
+                <*> Gen.maybe files
+                <*> Gen.maybe times
+                <*> Gen.list (Range.linear 0 4) numbers
+        , fmap ReviewPost $
+            ReviewPostOptions
+                <$> numbers
+                <*> Gen.element [Approve, RequestChanges, Comment]
+                <*> shaPrefixes
+                <*> files
+                <*> Gen.maybe files
+                <*> Gen.maybe times
+                <*> Gen.bool
+                <*> Gen.maybe texts
+        , fmap FetchBase $
+            FetchBaseOptions . Tag
+                <$> word
+                <*> files
+                <*> Gen.element [FullZip :| [UpdateZip], FullZip :| [], UpdateZip :| []]
+                <*> Gen.maybe repos
+        , Release
+            <$> Gen.choice
+                [ CreateAction <$> branches
+                , UpdateAction <$> branches <*> files <*> Gen.maybe (ReleaseId <$> Gen.integral (Range.linear 1 100000))
+                , pure VerifyAction
                 ]
-        , testCase "fetch-base: the tag, the folder, --only and --upstream" $ do
-            parsed <- assertRight $ parseArgs ["fetch-base", "--into", "/tmp/x", "--only", "update", "--upstream", "o/u", "--host", "k", "v1.3.1-linux-rc.3"]
-            case (.command) <$> invocationOf parsed of
-                Just (FetchBase o) -> (o.tag, o.into, o.kinds, renderRepoRef <$> o.upstreamGuard) @?= (Tag "v1.3.1-linux-rc.3", "/tmp/x", UpdateZip :| [], Just "o/u")
-                other -> assertFailure $ "expected fetch-base, got " <> show other
-            bare <- assertRight $ parseArgs ["fetch-base", "--into", "d", "v1"]
-            case (.command) <$> invocationOf bare of
-                Just (FetchBase o) -> (o.kinds, o.upstreamGuard) @?= (FullZip :| [UpdateZip], Nothing)
-                other -> assertFailure $ "expected fetch-base, got " <> show other
-        , testCase "fetch-base refuses no folder, no tag, two tags, a bad --only and a bad --upstream" $
-            mapM_
-                (assertLeft . parseArgs . ("fetch-base" :))
-                [ ["v1"]
-                , ["--into", "d"]
-                , ["--into", "d", "v1", "v2"]
-                , ["--into", "d", "--only", "both", "v1"]
-                , ["--into", "d", "--upstream", "nope", "v1"]
-                ]
-        , testCase "release create, update and verify, each with what it takes" $ do
-            let common' = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
-            create <- assertRight $ parseArgs $ ["release", "create", "--target", "play-1", "--fork", "o/f"] <> common'
-            case (.command) <$> invocationOf create of
-                Just (Release (CreateAction b) o) -> (b, o.tag, o.title, o.bodyFile, o.zipFile, renderRepoRef <$> o.forkGuard) @?= (BranchName "play-1", Tag "t", "T", "n.md", "z.zip", Just "o/f")
-                other -> assertFailure $ "expected release create, got " <> show other
-            update <- assertRight $ parseArgs $ ["release", "update", "--target", "play-1", "--repo", "/r", "--release-id", "482"] <> common'
-            case (.command) <$> invocationOf update of
-                Just (Release (UpdateAction b r i) _) -> (b, r, i) @?= (BranchName "play-1", "/r", Just $ ReleaseId 482)
-                other -> assertFailure $ "expected release update, got " <> show other
-            verify <- assertRight $ parseArgs $ ["release", "verify"] <> common'
-            case (.command) <$> invocationOf verify of
-                Just (Release VerifyAction o) -> renderSha o.commit @?= T.pack sha
-                other -> assertFailure $ "expected release verify, got " <> show other
-        , testCase "release refuses a missing flag, a flag of another command, a short commit, and no command" $ do
-            let common' = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
-            mapM_
-                (assertLeft . parseArgs . ("release" :))
-                [ ["create"] <> common'
-                , ["create", "--target", "p"] <> drop 2 common'
-                , ["create", "--target", "p", "--repo", "/r"] <> common'
-                , ["update", "--target", "p"] <> common'
-                , ["update", "--repo", "/r"] <> common'
-                , ["update", "--target", "p", "--repo", "/r", "--release-id", "0"] <> common'
-                , ["verify", "--target", "p"] <> common'
-                , ["verify", "--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", "abcdef1"]
-                , []
-                ]
-            void $ assertRight $ parseArgs $ ["release", "verify"] <> common'
-        , testCase "review alone is a usage error" $
-            void (assertLeft (parseArgs ["review"]))
-        , testCase "pr open with its flags; pr ready with a number" $ do
-            opened <- assertRight $ parseArgs ["pr", "open", "--head", "me/topic", "--base", "main", "--title", "Fix it", "--body", "b.md", "--commit", sha, "--draft", "--dry-run"]
-            case (.command) <$> invocationOf opened of
-                Just (PullOpen o) -> do
-                    (o.headBranch, o.base, o.title, o.bodyFile, o.draft, o.dryRun) @?= (BranchName "me/topic", BranchName "main", "Fix it", "b.md", True, True)
-                    renderSha o.commit @?= T.pack sha
-                other -> assertFailure $ "expected pr open, got " <> show other
-            plain <- assertRight $ parseArgs ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", sha]
-            case (.command) <$> invocationOf plain of
-                Just (PullOpen o) -> (o.draft, o.dryRun) @?= (False, False)
-                other -> assertFailure $ show other
-            readied <- assertRight $ parseArgs ["pr", "ready", "4887", "--dry-run"]
-            ((.command) <$> invocationOf readied) @?= Just (PullReady PullReadyOptions {number = ForgeNumber 4887, dryRun = True})
-        , testCase "pr refuses a missing flag, a short commit, a flag of the other command, and no command" $
-            mapM_
-                (assertLeft . parseArgs)
-                [ ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md"]
-                , ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", "4b250ee"]
-                , ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", sha, "12"]
-                , ["pr", "ready", "12", "--draft"]
-                , ["pr", "ready", "12", "--title", "T"]
-                , ["pr", "ready"]
-                , ["pr", "ready", "x"]
-                , ["pr"]
-                ]
-        , testCase "comment: the number, the body, --seen-after, --dry-run" $ do
-            parsed <- assertRight $ parseArgs ["comment", "--body", "c.md", "--seen-after", "2026-12-08T10:05:00Z", "--dry-run", "4021"]
-            case (.command) <$> invocationOf parsed of
-                Just (CommentPost o) -> do
-                    (o.number, o.bodyFile, o.dryRun) @?= (ForgeNumber 4021, "c.md", True)
-                    o.seenAfter @?= parseTime "2026-12-08T10:05:00Z"
-                other -> assertFailure $ show other
-            mapM_ (assertLeft . parseArgs) [["comment", "4021"], ["comment", "--body", "c.md"], ["comment", "--body", "c.md", "1", "2"]]
-        , testCase "review request and review dismiss" $ do
-            requested <- assertRight $ parseArgs ["review", "request", "--dismissed-by-push", "12", "alice", "bob"]
-            ((.command) <$> invocationOf requested)
-                @?= Just (ReviewRequest ReviewRequestOptions {number = ForgeNumber 12, users = Login "alice" :| [Login "bob"], dismissedByPush = True, dryRun = False})
-            dismissed <- assertRight $ parseArgs ["review", "dismiss", "--message", "m.md", "12", "6495", "--dry-run"]
-            ((.command) <$> invocationOf dismissed)
-                @?= Just (ReviewDismiss ReviewDismissOptions {number = ForgeNumber 12, review = ReviewId 6495, messageFile = "m.md", dryRun = True})
-            mapM_
-                (assertLeft . parseArgs)
-                [["review", "request", "12"], ["review", "dismiss", "12", "6495"], ["review", "dismiss", "--message", "m", "12"]]
-        , testCase "no command and an unknown command are usage errors" $ do
-            _ <- assertLeft $ parseArgs []
-            void (assertLeft (parseArgs ["bogus"]))
-        , testCase "help and version print instead of running" $ do
-            help <- assertRight $ parseArgs ["--help"]
-            version <- assertRight $ parseArgs ["--version"]
-            (isText help, isText version) @?= (True, True)
+            <*> (ReleaseOptions . Tag <$> word <*> texts <*> files <*> files <*> shas <*> Gen.maybe repos)
+        , fmap PullOpen $
+            PullOpenOptions <$> branches <*> shas <*> branches <*> texts <*> files <*> Gen.bool <*> Gen.bool
+        , fmap PullReady $ PullReadyOptions <$> numbers <*> Gen.bool
+        , fmap CommentPost $ CommentOptions <$> numbers <*> files <*> Gen.maybe times <*> Gen.bool
+        , fmap ReviewRequest $
+            ReviewRequestOptions
+                <$> numbers
+                <*> Gen.nonEmpty (Range.linear 1 4) (Login <$> word)
+                <*> Gen.bool
+                <*> Gen.bool
+        , fmap ReviewDismiss $
+            ReviewDismissOptions <$> numbers <*> (ReviewId <$> Gen.integral (Range.linear 1 100000)) <*> files <*> Gen.bool
         ]
   where
-    sha = "4b250ee1167782a43c786007a7c2f1b1d223764e"
-    invocationOf = \case
-        Run invocation -> Just invocation
-        ShowText _ -> Nothing
-    isText = \case
-        ShowText _ -> True
-        Run _ -> False
+    numbers = ForgeNumber <$> Gen.integral (Range.linear 1 100000)
+    branches = BranchName <$> word
+    repos = repo . T.pack <$> ((\o n -> o <> "/" <> n) <$> name' <*> name')
+    name' = Gen.string (Range.linear 1 10) Gen.alphaNum
+    hex n = T.pack <$> Gen.string (Range.singleton n) (Gen.element ("0123456789abcdef" :: String))
+    shas = full . T.unpack <$> (Gen.element [40, 64] >>= hex)
+    shaPrefixes = prefix . T.unpack <$> (Gen.int (Range.linear 7 64) >>= hex)
+    times = do
+        day <- fromGregorian <$> Gen.integral (Range.linear 2000 2100) <*> Gen.int (Range.linear 1 12) <*> Gen.int (Range.linear 1 28)
+        seconds <- Gen.integral $ Range.linear 0 86399
+        pure $ UTCTime day $ secondsToDiffTime seconds
+
+
+-- | A value safe in any position: it does not start with a dash.
+word :: Gen Text
+word = T.pack <$> ((:) <$> Gen.alphaNum <*> Gen.string (Range.linear 0 12) (Gen.element $ ['a' .. 'z'] <> ['0' .. '9'] <> "._-/"))
+
+
+files :: Gen FilePath
+files = T.unpack <$> word
+
+
+-- | Free text, as a title or a privacy term: spaces, dashes, unicode.
+texts :: Gen Text
+texts = Gen.text (Range.linear 1 20) $ Gen.frequency [(5, Gen.alphaNum), (1, Gen.element (" -=:'\"é" :: String))]
+
+
+-- | The arguments that say this invocation, flags in their long form.
+render :: Invocation -> [String]
+render invocation = case invocation.command of
+    Doctor scope -> ["doctor"] <> common <> ["--all-hosts" | scope == AllHosts]
+    Watch o ->
+        ["watch"]
+            <> common
+            <> opt "--wait" (show <$> o.waitSeconds)
+            <> opt "--watchlist" o.watchlistFile
+            <> opt "--since" (iso8601Show <$> o.sinceTime)
+            <> map number o.extra
+    ReviewPost o ->
+        ["review", "post"]
+            <> common
+            <> opt "--seen-after" (iso8601Show <$> o.seenAfter)
+            <> ["--dry-run" | o.dryRun]
+            <> opt "--allow" (T.unpack <$> o.allow)
+            <> [number o.number, event o.event, T.unpack $ renderShaPrefix o.expectedHead, o.bodyFile]
+            <> maybe [] pure o.commentsFile
+    FetchBase o ->
+        ["fetch-base"]
+            <> common
+            <> ["--into", o.into]
+            <> case o.kinds of
+                FullZip :| [] -> ["--only", "full"]
+                UpdateZip :| [] -> ["--only", "update"]
+                _ -> []
+            <> opt "--upstream" (T.unpack . renderRepoRef <$> o.upstreamGuard)
+            <> [T.unpack o.tag.unTag]
+    Release action o ->
+        ["release"]
+            <> case action of
+                CreateAction b -> ["create", "--target", branch b]
+                UpdateAction b r i -> ["update", "--target", branch b, "--repo", r] <> opt "--release-id" (show . (.unReleaseId) <$> i)
+                VerifyAction -> ["verify"]
+            <> common
+            <> ["--tag", T.unpack o.tag.unTag, "--title", T.unpack o.title, "--body", o.bodyFile, "--zip", o.zipFile, "--commit", T.unpack $ renderSha o.commit]
+            <> opt "--fork" (T.unpack . renderRepoRef <$> o.forkGuard)
+    PullOpen o ->
+        ["pr", "open"]
+            <> common
+            <> ["--head", branch o.headBranch, "--base", branch o.base, "--title", T.unpack o.title, "--body", o.bodyFile, "--commit", T.unpack $ renderSha o.commit]
+            <> ["--draft" | o.draft]
+            <> ["--dry-run" | o.dryRun]
+    PullReady o -> ["pr", "ready"] <> common <> ["--dry-run" | o.dryRun] <> [number o.number]
+    CommentPost o ->
+        ["comment"]
+            <> common
+            <> ["--body", o.bodyFile]
+            <> opt "--seen-after" (iso8601Show <$> o.seenAfter)
+            <> ["--dry-run" | o.dryRun]
+            <> [number o.number]
+    ReviewRequest o ->
+        ["review", "request"]
+            <> common
+            <> ["--dismissed-by-push" | o.dismissedByPush]
+            <> ["--dry-run" | o.dryRun]
+            <> [number o.number]
+            <> map (T.unpack . (.unLogin)) (NE.toList o.users)
+    ReviewDismiss o ->
+        ["review", "dismiss"]
+            <> common
+            <> ["--message", o.messageFile]
+            <> ["--dry-run" | o.dryRun]
+            <> [number o.number, show o.review.unReviewId]
+  where
+    common =
+        opt "--config" invocation.configFile
+            <> opt "--host" (T.unpack . (.unHostId) <$> invocation.selectedHost)
+            <> ["--verbose" | invocation.verbosity == Verbose]
+    opt flag = maybe [] (\v -> [flag, v])
+    number = show . (.unForgeNumber)
+    branch = T.unpack . (.unBranchName)
+    event = \case
+        Approve -> "APPROVE"
+        RequestChanges -> "REQUEST_CHANGES"
+        Comment -> "COMMENT"
+
+
+-- | Test values the parser's own types build; a bad literal fails the test.
+known :: (HasCallStack, Show e) => String -> Either e a -> a
+known what = either (\e -> error $ what <> ": " <> show e) id
+
+
+at :: (HasCallStack) => String -> UTCTime
+at raw = fromMaybe (error $ "not a time: " <> raw) $ parseTime raw
+
+
+full :: (HasCallStack) => String -> Sha
+full = known "sha" . mkSha . T.pack
+
+
+prefix :: (HasCallStack) => String -> ShaPrefix
+prefix = known "sha prefix" . mkShaPrefix . T.pack
+
+
+repo :: (HasCallStack) => Text -> RepoRef
+repo = known "repo" . parseRepoRef
+
+
+sha :: String
+sha = "4b250ee1167782a43c786007a7c2f1b1d223764e"

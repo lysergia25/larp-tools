@@ -35,6 +35,12 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
   numbers into links adds a per-host field then.
 - Writes to the forge (POST, PATCH, PUT, DELETE) need the owner's go. Live
   checks are GETs, few, spaced at least 0.3 s apart.
+- The CLI is one typed definition per command; no parallel untyped
+  records. Each command in `LarpTools.Cli` is a `Spec`: its flags and
+  arguments parse into their real types as cmdargs (Explicit only, never
+  Implicit or Annotate) reads them, an error names the flag or argument,
+  and `finish` checks the required values in one place and makes the
+  typed `Command`.
 
 ## Layout
 
@@ -395,12 +401,14 @@ the snapshot's `inputs-dir`. It installs as a cabal data file
 
 ## Where a change goes
 
-- A command: a constructor in `LarpTools.Cli.Command`, its record in
-  `Args` and its annotation beside `doctorAnnotation` (added to the parent
-  mode in `argsMode`), a module `LarpTools.<Command>` with a function over
-  the effects it needs and a typed result, a case in
-  `Console.LarpTools.Main`, and tests on the fakes. Help text lives in the
-  annotation.
+- A command: a constructor in `LarpTools.Cli.Command` with its options
+  record, its `Spec` in `LarpTools.Cli` (help text, flags, arguments,
+  and a small draft record when a value is required, which only `finish`
+  turns into the options), listed under its group in `program`; a row in
+  `CliTest`'s parse table and the round trip's `render`; a module
+  `LarpTools.<Command>` with a function over the effects it needs and a
+  typed result, a case in `Console.LarpTools.Main`, and tests on the
+  fakes. A group (`group`) has `--help` and `--version` like a command.
 - An endpoint: a constructor in the effect's GADT, its smart constructor,
   the case in the real interpreter (path from `repoSegments`, `getOne` or
   `getPages`), a decoder in `LarpTools.Forge.Wire` with a fixture in
