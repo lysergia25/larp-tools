@@ -1,7 +1,8 @@
 {- | What every @publish@ step shares: the effects a step may use, the
 step's monad (an error stops it), reading and writing the state the steps
 leave in the out folder, the rules the flags follow against that state,
-and turning each effect's failure into a 'PublishError'. Only
+turning each effect's failure into a 'PublishError', and the check on our
+own words that two steps make. Only
 "LarpTools.Publish" and its modules use it.
 -}
 module LarpTools.Publish.Internal
@@ -26,6 +27,7 @@ module LarpTools.Publish.Internal
     , refuseAll
     , utf8
     , showId
+    , ownWords
     ) where
 
 import Control.Monad (unless)
@@ -50,9 +52,12 @@ import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites)
 import LarpTools.Forge.Effect.Releases (Releases)
 import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
 import LarpTools.Forge.Release (ReleaseId (..))
+import LarpTools.Forge.Types (Login (..), Owner (..), RepoRef (..))
 import LarpTools.Git (Git, GitFailure, describeGitFailure)
 import LarpTools.Publish.Error (PublishError (..))
 import LarpTools.Publish.Facts (Facts, decodeFacts)
+import LarpTools.Publish.Markup (Site (..))
+import LarpTools.Publish.PublicText (ownWordProblems)
 import LarpTools.Publish.State (Play (..), State (..), UpdateOf (..), parseState, renderState)
 import LarpTools.Publish.Step (Step (..))
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
@@ -179,3 +184,9 @@ utf8 path bytes = either (const $ throwE $ Refused $ T.pack path <> " is not UTF
 -- | A release id as text.
 showId :: ReleaseId -> Text
 showId rid = T.pack $ show rid.unReleaseId
+
+
+-- | Problems with our own words in a public text: the first person,
+-- "game", our logins.
+ownWords :: PublishSettings -> Text -> Text -> [Text]
+ownWords s = ownWordProblems [s.owner, s.gitUser.unLogin, s.site.fork.owner.unOwner]

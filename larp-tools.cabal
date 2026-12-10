@@ -82,8 +82,12 @@ library
       LarpTools.Archive
       LarpTools.Body
       LarpTools.Cli
+      LarpTools.Cli.Check
       LarpTools.Cli.Internal.Node
       LarpTools.Cli.Internal.Value
+      LarpTools.Cli.Local
+      LarpTools.Cli.Releases
+      LarpTools.Cli.Threads
       LarpTools.Cli.Types
       LarpTools.Comment
       LarpTools.Config
@@ -141,7 +145,10 @@ library
       LarpTools.Publish.Changes
       LarpTools.Publish.Error
       LarpTools.Publish.Facts
+      LarpTools.Publish.InstallBuild
       LarpTools.Publish.Internal
+      LarpTools.Publish.Internal.Base
+      LarpTools.Publish.Internal.Snapshot
       LarpTools.Publish.Markup
       LarpTools.Publish.Notes
       LarpTools.Publish.Numbers
@@ -151,6 +158,12 @@ library
       LarpTools.Publish.PublicText
       LarpTools.Publish.State
       LarpTools.Publish.Step
+      LarpTools.Publish.Steps.Check
+      LarpTools.Publish.Steps.Inputs
+      LarpTools.Publish.Steps.Notes
+      LarpTools.Publish.Steps.Package
+      LarpTools.Publish.Steps.Push
+      LarpTools.Publish.Steps.Release
       LarpTools.Publish.Types
       LarpTools.Pull.Draft
       LarpTools.Pull.Open

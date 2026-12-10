@@ -40,7 +40,10 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
 - The CLI is one typed definition per command; no parallel untyped
   records. The command line's types (`Invocation`: the shared options in
   one `Common` record, and the `Command`) are `LarpTools.Cli.Types`.
-  Each command in `LarpTools.Cli` is a `Spec`: its flags and
+  Each command is a `Spec` in a module of `LarpTools.Cli` by what it is
+  about (`.Check`: doctor, watch; `.Threads`: review, pr, comment;
+  `.Releases`: fetch-base, release, publish; `.Local`: log, shader,
+  mutate), and `LarpTools.Cli.program` lists them: its flags and
   arguments parse into their real types as cmdargs (Explicit only, never
   Implicit or Annotate) reads them, an error names the flag or argument,
   and `finish` checks the required values in one place and makes the
@@ -111,7 +114,8 @@ at every level:
   it), and `ModuleRulesTest` fails when an Internal module has no fence.
   Today: `LarpTools.Cli.Internal.*` (the cmdargs machinery and the
   values flags take) and `LarpTools.Publish.Internal` (the step monad
-  and helpers).
+  and helpers; `.Base`, the played install and the base zip as check and
+  package read them; `.Snapshot`, the snapshot's branch and tag).
 - `Console.*` is the app layer: only itself and the executable import it
   (fenced too); `LarpTools.*` never does.
 
@@ -476,7 +480,8 @@ host's `fork-remote` and `number-shift`.
   `notes`, `push` (the snapshot branch to `fork-remote`, the token as a
   header when the remote is on the forge, read back through the API),
   `release` (`release create` or `update`, in process). `--unplayed` and
-  `--update` must be repeated for push and release.
+  `--update` must be repeated for push and release. Each step is a module
+  of `Publish.Steps`; `runPublish` runs them in order.
 - Each step gathers, decides with pure functions (`flagRules`,
   `judgeInstall`, `baseRelease`, `matchList`, `planChanges`,
   `planPackage`, `checkListing`, the renderers), then carries out.
@@ -711,8 +716,8 @@ cabal data file
 ## Where a change goes
 
 - A command: a constructor in `Command` (`LarpTools.Cli.Types`) with
-  its options record, its `Spec` in `LarpTools.Cli` (help text, flags, arguments,
-  and a small draft record when a value is required, which only `finish`
+  its options record, its `Spec` in its `LarpTools.Cli.*` module (help
+  text, flags, arguments, and a small draft record when a value is required, which only `finish`
   turns into the options), listed under its group in `program`; a row in
   `CliTest`'s parse table and the round trip's `render`; a module
   `LarpTools.<Command>` with a function over the effects it needs and a
