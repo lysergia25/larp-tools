@@ -41,10 +41,15 @@ import LarpTools.Cli
     , ReviewDismissOptions (..)
     , ReviewPostOptions (..)
     , ReviewRequestOptions (..)
+    , ShaderInfoOptions (ShaderInfoOptions)
     , WatchOptions (..)
     , parseArgs
     , parseTime
     )
+
+-- (qualified, so its fields are in scope for record dots without clashing)
+import LarpTools.Cli qualified as Cli
+import LarpTools.Cpu (CoreChoice (..), parseCpuSet, renderCoreChoice)
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
 import LarpTools.Forge.Types
@@ -67,6 +72,9 @@ import LarpTools.Log (Verbosity (..))
 import LarpTools.Publish (Step (..))
 import LarpTools.Publish.PlayList (mkStamp, renderStamp, stampAt)
 import LarpTools.Release.Spec (AssetKind (..))
+import LarpTools.Shader.Info (Selection (..))
+import LarpTools.Shader.Protocol (ProgramHash, mkProgramHash, renderProgramHash)
+import LarpTools.Shader.Settings (SettingsSpec (..), Vendor (..), Wave (..), noOverrides, renderSettingsSpec)
 
 
 tests :: TestTree
@@ -179,6 +187,15 @@ table =
     , (["log", "removal", "play.log"], plain $ LogRemoval $ LogRemovalOptions "play.log" False 30)
     , (["log", "removal", "--json", "--before", "60", "/x/play.log"], plain $ LogRemoval $ LogRemovalOptions "/x/play.log" True 60)
     , (["log", "rem", "--before=5", "-v", "p.log", "--json=no"], (plain $ LogRemoval $ LogRemovalOptions "p.log" False 5) {verbosity = Verbose})
+    , (["shader", "info", "3b471c122be79b3e"], plain $ ShaderInfo $ ShaderInfoOptions Nothing Nothing (Programs $ programHash "3b471c122be79b3e" :| []) noOverrides False Nothing Nothing Nothing)
+    ,
+        ( ["shader", "info", "--rev", "user01/shader-loop-budget", "--base", "56d7c3ff", "--all", "--settings", "wave=64,vendor=amd", "--json", "--cores", "e", "--repo", "/r", "--shaders", "/s.rpf", "-c", "x.toml"]
+        , (plain $ ShaderInfo $ ShaderInfoOptions (Just "user01/shader-loop-budget") (Just "56d7c3ff") AllPrograms noOverrides {specWave = Just Wave64, specVendor = Just Amd} True (Just EfficiencyCores) (Just "/r") (Just "/s.rpf")) {configFile = Just "x.toml"}
+        )
+    ,
+        ( ["sha", "inf", "-r", "HEAD", "-b", "main", "3B471C122BE79B3E", "9146291b38ea9ce1", "--cores=0-7,16", "--all=no"]
+        , plain $ ShaderInfo $ ShaderInfoOptions (Just "HEAD") (Just "main") (Programs $ programHash "3b471c122be79b3e" :| [programHash "9146291b38ea9ce1"]) noOverrides False (Just $ TheseCpus $ known "cpus" $ parseCpuSet "0-7,16") Nothing Nothing
+        )
     ]
   where
     plain = Invocation Nothing Nothing Quiet
@@ -245,6 +262,8 @@ modePaths =
     , ["release", "verify"]
     , ["log"]
     , ["log", "removal"]
+    , ["shader"]
+    , ["shader", "info"]
     ]
 
 
@@ -325,6 +344,16 @@ refusals =
     , refused "--before a number" "--before" ["log", "removal", "--before", "soon", "p.log"]
     , refused "log removal reads no config" "--config" ["log", "removal", "--config", "x.toml", "p.log"]
     , refused "log removal uses no host" "--host" ["log", "removal", "--host", "k", "p.log"]
+    , refused "shader alone" "shader" ["shader"]
+    , refused "shader info needs --all or a hash" "usage" ["shader", "info", "--json"]
+    , refused "shader info: --all or hashes, not both" "not both" ["shader", "info", "--all", "3b471c122be79b3e"]
+    , refused "shader info HASH is 16 hex digits" "HASH" ["shader", "info", "3b471c12"]
+    , refused "shader info HASH is hex" "HASH" ["shader", "info", "3b471c122be79bzz"]
+    , refused "--settings known keys" "--settings" ["shader", "info", "--settings", "colour=red", "--all"]
+    , refused "--settings values" "wave" ["shader", "info", "--settings", "wave=48", "--all"]
+    , refused "--cores auto, all, e or a list" "--cores" ["shader", "info", "--cores", "p", "--all"]
+    , refused "--rev not empty" "--rev" ["shader", "info", "--rev", "", "--all"]
+    , refused "shader info uses no host" "--host" ["shader", "info", "--host", "k", "--all"]
     ]
   where
     post more = ["review", "post", "7", "COMMENT", "abcdef1", "body.md"] <> more
@@ -353,6 +382,7 @@ invocations = do
     selectedHost <- case command of
         Doctor AllHosts -> pure Nothing
         LogRemoval _ -> pure Nothing
+        ShaderInfo _ -> pure Nothing
         _ -> Gen.maybe $ HostId <$> word
     verbosity <- Gen.element [Quiet, Verbose]
     pure Invocation {configFile, selectedHost, verbosity, command}
@@ -416,6 +446,24 @@ commands =
                 <*> Gen.maybe files
                 <*> Gen.bool
         , fmap LogRemoval $ LogRemovalOptions <$> files <*> Gen.bool <*> Gen.integral (Range.linear 1 100000)
+        , fmap ShaderInfo $
+            ShaderInfoOptions
+                <$> Gen.maybe word
+                <*> Gen.maybe word
+                <*> Gen.choice [pure AllPrograms, Programs <$> Gen.nonEmpty (Range.linear 1 4) programHashes]
+                <*> ( SettingsSpec
+                        <$> Gen.maybe Gen.enumBounded
+                        <*> Gen.maybe Gen.enumBounded
+                        <*> Gen.maybe Gen.bool
+                        <*> Gen.maybe Gen.bool
+                        <*> Gen.maybe Gen.bool
+                        <*> Gen.maybe Gen.bool
+                        <*> Gen.maybe Gen.bool
+                    )
+                <*> Gen.bool
+                <*> Gen.maybe (Gen.choice [pure AutoCores, pure AllCores, pure EfficiencyCores, TheseCpus . known "cpus" . parseCpuSet . T.pack . show <$> Gen.int (Range.linear 0 63)])
+                <*> Gen.maybe files
+                <*> Gen.maybe files
         ]
   where
     numbers = ForgeNumber <$> Gen.integral (Range.linear 1 100000)
@@ -425,6 +473,7 @@ commands =
     hex n = T.pack <$> Gen.string (Range.singleton n) (Gen.element ("0123456789abcdef" :: String))
     shas = full . T.unpack <$> (Gen.element [40, 64] >>= hex)
     shaPrefixes = prefix . T.unpack <$> (Gen.int (Range.linear 7 64) >>= hex)
+    programHashes = programHash <$> hex 16
     times = do
         day <- fromGregorian <$> Gen.integral (Range.linear 2000 2100) <*> Gen.int (Range.linear 1 12) <*> Gen.int (Range.linear 1 28)
         seconds <- Gen.integral $ Range.linear 0 86399
@@ -524,6 +573,19 @@ render invocation = case invocation.command of
             <> ["--dry-run" | o.dryRun]
             <> [stepWord o.step]
     LogRemoval o -> ["log", "removal"] <> common <> ["--json" | o.json] <> ["--before", show o.beforeSeconds, o.playLog]
+    ShaderInfo o ->
+        ["shader", "info"]
+            <> common
+            <> opt "--rev" (T.unpack <$> o.rev)
+            <> opt "--base" (T.unpack <$> o.base)
+            <> opt "--settings" (if o.settings == noOverrides then Nothing else Just $ T.unpack $ renderSettingsSpec o.settings)
+            <> ["--json" | o.json]
+            <> opt "--cores" (T.unpack . renderCoreChoice <$> o.cores)
+            <> opt "--repo" o.repo
+            <> opt "--shaders" o.shaders
+            <> case o.selection of
+                AllPrograms -> ["--all"]
+                Programs hs -> map (T.unpack . renderProgramHash) $ NE.toList hs
   where
     stepWord = \case
         CheckStep -> "check"
@@ -561,6 +623,10 @@ full = known "sha" . mkSha . T.pack
 
 prefix :: (HasCallStack) => String -> ShaPrefix
 prefix = known "sha prefix" . mkShaPrefix . T.pack
+
+
+programHash :: (HasCallStack) => Text -> ProgramHash
+programHash = known "program hash" . mkProgramHash
 
 
 repo :: (HasCallStack) => Text -> RepoRef

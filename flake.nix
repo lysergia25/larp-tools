@@ -37,6 +37,7 @@
           ./rust/rustfmt.toml
           ./rust/ab-common
           ./rust/ab-protocol
+          ./rust/shader-info-core
           ./rust/translate-ab
           ./rust/pipeline-ab
           # pipeline-ab embeds the bench's source.
@@ -96,6 +97,12 @@
           ./app
           ./src
           ./test
+          # shader info's adapter (installed as data files) and the protocol's
+          # shared fixtures, which the suite reads
+          ./rust/adapters/shader-info
+          ./rust/ab-protocol/src
+          ./rust/ab-protocol/fixtures
+          ./rust/shader-info-core/src
         ];
       };
       # The suite runs git, zip and unzip on scratch repositories and folders

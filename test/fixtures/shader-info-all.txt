@@ -1,0 +1,33 @@
+rev    head aaaaaaaa (adapter built)
+base   base bbbbbbbb (adapter built)
+file   /title/shaders.rpf
+set    wave 32, nvidia, single return on, point loads on, LOOP_EXIT off,
+       JOIN_EDGES off
+limits pixel 128, vertex and mesh 256, compute 4096; loop budget 65536
+cores  CPUs 16-31 at nice 19, 16 jobs (the game is running)
+
+programs  4 (distinct containers in the file: 5)
+
+stage    programs  transl   loops  nested  budget replaced   rules changed
+  (transl: they translate; loops: with loops; nested: with a loop in a loop;
+  budget: the loop budget applies; rules: a rule by hash names them)
+vertex         0       0       0       0       0       0       0       0
+pixel          1       0       0       0       0       0       0       1
+compute        3       3       3       2       1       1       1       1
+mesh           0       0       0       0       0       0       0       0
+none           0       0       0       0       0       0       0       0
+all            4       3       3       2       1       1       1       2
+
+worst nests a lane (the ten largest):
+  >1.8e19 5555555555555555  compute
+          family:5555555555555555
+  1.7e7   1111111111111111  compute
+          scattering:CS_Example_Gather_Classified_0_0123abcd_Wrapped
+  4096    2222222222222222  compute
+          family:2222222222222222
+
+against base: 2 changed (pixel 1, compute 1)
+  changed 2222222222222222  compute
+          family:2222222222222222
+  fails   3333333333333333  pixel
+          family:3333333333333333

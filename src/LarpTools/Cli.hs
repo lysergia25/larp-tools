@@ -20,6 +20,7 @@ module LarpTools.Cli
     , ReviewDismissOptions (..)
     , PublishOptions (..)
     , LogRemovalOptions (..)
+    , ShaderInfoOptions (..)
     , Parsed (..)
     , parseArgs
     , parseTime
@@ -63,6 +64,7 @@ import Text.Read (readMaybe)
 
 import Data.Text qualified as T
 
+import LarpTools.Cpu (CoreChoice, parseCoreChoice)
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
 import LarpTools.Forge.Types
@@ -82,6 +84,9 @@ import LarpTools.Log (Verbosity (..))
 import LarpTools.Publish (Step (..))
 import LarpTools.Publish.PlayList (Stamp, mkStamp)
 import LarpTools.Release.Spec (AssetKind (..))
+import LarpTools.Shader.Info (Selection (..))
+import LarpTools.Shader.Protocol (ProgramHash, mkProgramHash)
+import LarpTools.Shader.Settings (SettingsSpec, noOverrides, parseSettingsSpec)
 import Paths_larp_tools (version)
 
 
@@ -123,6 +128,8 @@ data Command
       Publish PublishOptions
     | -- | Read the device removals in a play log (no config, no forge).
       LogRemoval LogRemovalOptions
+    | -- | What a revision's translator makes of shader programs (no forge).
+      ShaderInfo ShaderInfoOptions
     deriving stock (Eq, Show)
 
 
@@ -285,6 +292,25 @@ data LogRemovalOptions = LogRemovalOptions
     deriving stock (Eq, Show)
 
 
+-- | @shader info@'s options.
+data ShaderInfoOptions = ShaderInfoOptions
+    { rev :: Maybe Text
+    -- ^ The revision to translate with (default @HEAD@).
+    , base :: Maybe Text
+    -- ^ A revision to compare its translations with.
+    , selection :: Selection
+    , settings :: SettingsSpec
+    , json :: Bool
+    , cores :: Maybe CoreChoice
+    -- ^ Instead of the config's @[cpu] default@.
+    , repo :: Maybe FilePath
+    -- ^ The larp checkout, instead of the config's @[shader] repo@.
+    , shaders :: Maybe FilePath
+    -- ^ The title's shader file, instead of the config's @[shader] file@.
+    }
+    deriving stock (Eq, Show)
+
+
 -- | The outcome of parsing: run, or print help or the version and stop.
 data Parsed
     = Run Invocation
@@ -310,7 +336,7 @@ program =
     group
         "larp-tools"
         "A Forgejo client for working on larp."
-        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish, log); --help lists them"
+        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish, log, shader); --help lists them"
         [ doctor
         , watch
         , group
@@ -328,6 +354,7 @@ program =
             [release "create" createHelp createFlags createAction, release "update" updateHelp updateFlags updateAction, release "verify" verifyHelp ([], ()) verifyAction]
         , publish
         , group "log" "Read larp's play.log: removal" "give a log command (removal)" [logRemoval]
+        , group "shader" "The title's shader programs as a larp revision translates them: info" "give a shader command (info)" [shaderInfo]
         ]
 
 
@@ -807,6 +834,65 @@ logRemoval =
             }
 
 
+-- | @shader info@ on its way.
+data InfoDraft = InfoDraft
+    { infoRev :: Maybe Text
+    , infoBase :: Maybe Text
+    , infoAll :: Bool
+    , infoHashes :: [ProgramHash]
+    , infoSettings :: SettingsSpec
+    , infoJson :: Bool
+    , infoCores :: Maybe CoreChoice
+    , infoRepo :: Maybe FilePath
+    , infoShaders :: Maybe FilePath
+    }
+
+
+shaderInfo :: Node
+shaderInfo =
+    leaf
+        Spec
+            { name = "info"
+            , help = "What a larp revision's translator makes of the title's shader programs, by hash or --all: name and stage, loops (header, cap, nesting, the worst case a lane), whether the loop budget applies, rules by hash, the replacement shader, and the translation's SHA-256; with --base, whether it changed. Builds the revision's adapter in a worktree (cached), runs where the CPU policy says. Reads [shader] and [cpu] from the config if there is one. Exits: 0 done, 1 a revision, build or run failed, 2 usage or config, 3 a hash is in no container of the file"
+            , start = InfoDraft Nothing Nothing False [] noOverrides False Nothing Nothing Nothing
+            , flags =
+                [ valued ["rev", "r"] "REV" "The revision to translate with (default HEAD of the checkout)" nonEmptyText $ \v d -> d {infoRev = Just v}
+                , valued ["base", "b"] "REV" "Also translate with this revision and say what changed" nonEmptyText $ \v d -> d {infoBase = Just v}
+                , flagBool ["all"] (\v d -> d {infoAll = v}) "Every program in the file: a summary by stage (--json lists each)"
+                , valued ["settings"] "KEY=VALUE,..." "The translator's settings: wave=32|64, vendor=nvidia|amd|other, wine, single-return, point-loads, loop-exit, join-edges =on|off (default: wave 32, nvidia, Wine, and what the game sets there)" settingsSpec $
+                    \v d -> d {infoSettings = v}
+                , flagBool ["json"] (\v d -> d {infoJson = v}) "Print the typed report as JSON"
+                , valued ["cores"] "auto|all|e|LIST" "Where to run: the policy (efficiency cores at nice 19 while the game runs), every core, the efficiency cores, or CPUs such as 0-7,16 (default: the config's [cpu] default, else auto)" coreChoice $
+                    \v d -> d {infoCores = Just v}
+                , valued ["repo"] "DIR" "The larp checkout (default: [shader] repo, else the current folder)" filePath $ \v d -> d {infoRepo = Just v}
+                , valued ["shaders"] "FILE" "The title's shader file (default: [shader] file)" filePath $ \v d -> d {infoShaders = Just v}
+                ]
+            , args = ([], Just $ positional "[HASH]" "16 hex digits" programHash $ \v d -> d {infoHashes = d.infoHashes <> [v]})
+            , finish = \shared d -> do
+                let usage = "usage: larp-tools shader info [--rev REV] [--base REV] [--settings K=V,...] [--json] [--cores auto|all|e|LIST] (--all | HASH...)"
+                selection <- case (d.infoAll, d.infoHashes) of
+                    (True, []) -> Right AllPrograms
+                    (False, h : hs) -> Right $ Programs $ h :| hs
+                    (True, _) -> Left $ "give --all or hashes, not both; " <> usage
+                    (False, []) -> Left usage
+                case shared.sharedHost of
+                    Just _ -> Left "shader info uses no forge: drop --host"
+                    Nothing ->
+                        Right $
+                            ShaderInfo
+                                ShaderInfoOptions
+                                    { rev = d.infoRev
+                                    , base = d.infoBase
+                                    , selection
+                                    , settings = d.infoSettings
+                                    , json = d.infoJson
+                                    , cores = d.infoCores
+                                    , repo = d.infoRepo
+                                    , shaders = d.infoShaders
+                                    }
+            }
+
+
 -- | @--target@, for @create@ and @update@.
 targetFlag :: (Maybe BranchName -> a -> a) -> Flag a
 targetFlag set = valued ["target"] "BRANCH" "create, update: the snapshot branch" branch $ set . Just
@@ -897,6 +983,18 @@ publishStep = \case
 
 stamp :: Parse Stamp
 stamp = first T.unpack . mkStamp . T.pack
+
+
+programHash :: Parse ProgramHash
+programHash = first T.unpack . mkProgramHash . T.pack
+
+
+settingsSpec :: Parse SettingsSpec
+settingsSpec = first T.unpack . parseSettingsSpec . T.pack
+
+
+coreChoice :: Parse CoreChoice
+coreChoice = first T.unpack . parseCoreChoice . T.pack
 
 
 assetKind :: Parse AssetKind

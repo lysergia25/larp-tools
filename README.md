@@ -56,8 +56,20 @@ token.
   lists, programs and last noted commands, the last frame line, the
   stall reports and the card times before the stop. Reads no config and
   no forge; exits 3 when the log has no removal.
+- `larp-tools shader info [--rev REV] [--base REV] [--settings K=V,...]
+  [--json] [--cores auto|all|e|LIST] (--all | HASH...)`: what a larp
+  revision's translator makes of the title's shader programs: name and
+  stage, loops with their caps and nesting and the worst case a lane can
+  run, whether the loop budget applies, rules by hash, the replacement
+  shader, and the translation's SHA-256; with `--base`, which programs
+  translate differently. It builds a small adapter against the revision
+  in a worktree (kept in your cache folder) and runs it on the
+  efficiency cores at low priority while the game runs (`[cpu]` in the
+  config). Needs `git`, `cargo` (rustup), `taskset` and `nice`, and the
+  title's shader file (`--shaders` or `[shader] file`). Exits 3 when a
+  hash is in no container of the file.
 - `larp-tools --help`, `larp-tools COMMAND --help` and, for the groups,
-  `larp-tools review|pr|release|log --help` list the commands and every
+  `larp-tools review|pr|release|log|shader --help` list the commands and every
   option; `--version` works at every level. `--host ID` picks a
   configured host for one run.
 
@@ -88,7 +100,10 @@ nix profile upgrade larp-tools
    and each host's `fork-remote`; a host that renumbered GitHub's imports
    gets `number-shift`. `zip` and `unzip` must be on the PATH (the Nix
    package brings its own as a fallback).
-4. Run `larp-tools doctor` (or `doctor --all-hosts`): every line should
+4. For `shader info`, add the `[shader]` table (the shader file, the
+   larp checkout) and the `[cpu]` table (`game-running`: a program that
+   exits 0 while the game runs).
+5. Run `larp-tools doctor` (or `doctor --all-hosts`): every line should
    say `OK`.
 
 ## Contributing

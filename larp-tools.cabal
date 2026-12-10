@@ -40,12 +40,24 @@ extra-source-files:
     test/fixtures/release.json
     test/fixtures/review-comments.json
     test/fixtures/reviews.json
+    test/fixtures/shader-info-all.txt
+    test/fixtures/shader-info-programs.txt
     test/fixtures/tag.json
     test/fixtures/timeline.json
+    rust/ab-protocol/fixtures/shader-info.jsonl
 extra-doc-files:
     AGENTS.md
 data-files:
     spec/releases.toml
+    rust/adapters/shader-info/Cargo.toml
+    rust/adapters/shader-info/build.rs
+    rust/adapters/shader-info/src/main.rs
+    rust/ab-protocol/src/json.rs
+    rust/ab-protocol/src/info.rs
+    rust/shader-info-core/src/loops.rs
+    rust/shader-info-core/src/settings.rs
+    rust/shader-info-core/src/sha256.rs
+    rust/shader-info-core/src/sources.rs
 
 library
   exposed-modules:
@@ -55,6 +67,7 @@ library
       LarpTools.Comment
       LarpTools.Config
       LarpTools.Config.Token
+      LarpTools.Cpu
       LarpTools.Doctor
       LarpTools.Files
       LarpTools.Forge.Effect.CommentWrites
@@ -120,6 +133,11 @@ library
       LarpTools.Review.Privacy
       LarpTools.Review.Request
       LarpTools.Review.Wrap
+      LarpTools.Shader.Adapter
+      LarpTools.Shader.Info
+      LarpTools.Shader.Protocol
+      LarpTools.Shader.Render
+      LarpTools.Shader.Settings
       LarpTools.Watch
       LarpTools.Watch.State
   other-modules:
@@ -188,6 +206,7 @@ test-suite larp-tools-test
       LarpTools.CommentTest
       LarpTools.Config.TokenTest
       LarpTools.ConfigTest
+      LarpTools.CpuTest
       LarpTools.DoctorTest
       LarpTools.Fake
       LarpTools.Fixture
@@ -218,6 +237,12 @@ test-suite larp-tools-test
       LarpTools.Review.PostTest
       LarpTools.Review.RequestTest
       LarpTools.Review.WrapTest
+      LarpTools.Scripts
+      LarpTools.Shader.AdapterTest
+      LarpTools.Shader.InfoTest
+      LarpTools.Shader.ProtocolTest
+      LarpTools.Shader.RenderTest
+      LarpTools.Shader.SettingsTest
       LarpTools.WatchTest
       Paths_larp_tools
   hs-source-dirs:

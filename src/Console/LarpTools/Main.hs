@@ -12,13 +12,14 @@ import Control.Exception (IOException, try)
 import Control.Monad (when)
 import Data.Foldable (for_, toList)
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Time (UTCTime (..), getCurrentTime)
 import Data.Traversable (for)
 import Data.Version (showVersion)
 import Effectful (Eff, IOE, runEff, (:>))
-import Paths_larp_tools (version)
-import System.Directory (getCurrentDirectory, getModificationTime)
+import Paths_larp_tools (getDataFileName, version)
+import System.Directory (XdgDirectory (XdgCache), getCurrentDirectory, getModificationTime, getXdgDirectory)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath ((</>))
@@ -49,16 +50,20 @@ import LarpTools.Cli
     , ReviewDismissOptions (..)
     , ReviewPostOptions (..)
     , ReviewRequestOptions (..)
+    , ShaderInfoOptions (..)
     , WatchOptions (..)
     , parseArgs
     )
 import LarpTools.Comment (CommentInput (..), commentExitCode, describeCommentError, postComment, renderCommentOutcome)
 import LarpTools.Config
     ( Config (..)
+    , ConfigError (..)
+    , CpuConfig (..)
     , HostConfig (..)
     , PublishConfig (..)
     , Repos (..)
     , ReviewConfig (..)
+    , ShaderConfig (..)
     , defaultConfigPath
     , describeConfigError
     , hostList
@@ -67,6 +72,7 @@ import LarpTools.Config
     , spacingSeconds
     )
 import LarpTools.Config.Token (Token, describeTokenError, gitAuth, readToken)
+import LarpTools.Cpu (CoreChoice (..), runMachineIO)
 import LarpTools.Doctor (DoctorInput (..), DoctorReport, TokenStatus (..), doctor, doctorPassed, renderDoctor)
 import LarpTools.Files (Files, runFilesIO)
 import LarpTools.Forge.Effect.CommentWrites (runCommentWritesHttp, runCommentWritesRefused)
@@ -119,6 +125,10 @@ import LarpTools.Review.Dismiss (DismissInput (..), describeDismissError, dismis
 import LarpTools.Review.Post (PostInput (..), describePostReviewError, postExitCode, postReview, renderOutcome, usableBody)
 import LarpTools.Review.Privacy (Term, withoutTerm)
 import LarpTools.Review.Request (RequestInput (..), describeRequestError, renderRequestOutcome, requestExitCode, requestReview)
+import LarpTools.Shader.Adapter (AdapterSetup (..), runShaderAdapterIO)
+import LarpTools.Shader.Info (InfoInput (..), describeInfoError, infoErrorExitCode, reportExitCode, shaderInfo)
+import LarpTools.Shader.Render (infoJson, renderInfo)
+import LarpTools.Shader.Settings (resolveSettings)
 import LarpTools.Watch
     ( WatchError (..)
     , WatchInput (..)
@@ -147,7 +157,50 @@ run =
 runInvocation :: Invocation -> IO ()
 runInvocation invocation = case invocation.command of
     LogRemoval options -> logRemoval options
+    ShaderInfo options -> shaderInfoMain invocation options
     _ -> runWithConfig invocation
+
+
+-- | Run @shader info@: the config is optional (its @[shader]@ and @[cpu]@
+-- tables give defaults), no host is used.
+shaderInfoMain :: Invocation -> ShaderInfoOptions -> IO ()
+shaderInfoMain invocation options = do
+    config <- case invocation.configFile of
+        Just path -> Just <$> (loadConfig path >>= either (failWith . describeConfigError) pure)
+        Nothing ->
+            defaultConfigPath >>= loadConfig >>= \case
+                Left (ConfigMissing _) -> pure Nothing
+                Left failure -> failWith $ describeConfigError failure
+                Right c -> pure $ Just c
+    let shaderTable = config >>= (.shader)
+        cpuTable = config >>= (.cpu)
+    shaders <-
+        maybe (failWith "shader info: give --shaders FILE, or file in the config's [shader] table") pure $
+            options.shaders <|> (shaderTable >>= (.shaderFile))
+    checkout <- maybe getCurrentDirectory pure $ options.repo <|> (shaderTable >>= (.shaderCheckout))
+    cacheDir <- getXdgDirectory XdgCache "larp-tools"
+    let input =
+            InfoInput
+                { revision = fromMaybe "HEAD" options.rev
+                , base = options.base
+                , selection = options.selection
+                , settings = resolveSettings options.settings
+                , cores = fromMaybe AutoCores $ options.cores <|> ((.defaultCores) <$> cpuTable)
+                , shaders
+                }
+        setup = AdapterSetup {checkout, cacheDir, installed = getDataFileName}
+    result <- runEff . runMachineIO (cpuTable >>= (.gameRunning)) . runShaderAdapterIO setup $ shaderInfo input
+    case result of
+        Left failure -> do
+            T.hPutStrLn stderr $ "larp-tools: shader info: " <> describeInfoError failure
+            exitWith $ ExitFailure $ infoErrorExitCode failure
+        Right report -> do
+            if options.json
+                then LBC.putStrLn $ encodePretty $ infoJson report
+                else T.putStr $ renderInfo report
+            case reportExitCode report of
+                0 -> pure ()
+                code -> exitWith $ ExitFailure code
 
 
 -- | Run @log removal@: it reads the log and nothing else.
@@ -191,6 +244,7 @@ runWithConfig invocation = do
         ReviewDismiss options -> reviewDismissHost invocation options config selected
         Publish options -> publishHost invocation options config selected
         LogRemoval options -> logRemoval options
+        ShaderInfo options -> shaderInfoMain invocation options
 
 
 -- | Run @fetch-base@ on a host: the spec, then the command; one line per

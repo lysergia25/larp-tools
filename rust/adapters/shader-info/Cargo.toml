@@ -1,0 +1,23 @@
+# A template, not built in this workspace: shader-info links larp's crates, so it builds only
+# inside a larp worktree, with this folder, ../ab-protocol and ../shader-info-core copied to
+# `<worktree>/.larp-tools/` (`larp-tools shader info` does it). It takes nothing from crates.io
+# that larp's own lock does not have, so it builds offline from that lock.
+[package]
+name = "shader-info"
+description = "What larp's translator makes of the title's shader programs: name, stage, loops and their caps, rules by hash, replacements, and a digest of the translation."
+version = "0.0.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[workspace]
+
+[dependencies]
+larp-shader = { path = "../../crates/larp-shader" }
+larp-game = { path = "../../crates/larp-game" }
+blake3 = "1.8.7"
+memchr = "2.8.3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

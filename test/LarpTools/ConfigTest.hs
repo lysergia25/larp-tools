@@ -21,10 +21,12 @@ import LarpTools.Assert (assertContains, assertLeft, assertRight)
 import LarpTools.Config
     ( Config (..)
     , ConfigError (..)
+    , CpuConfig (..)
     , HostConfig (..)
     , PublishConfig (..)
     , Repos (..)
     , ReviewConfig (..)
+    , ShaderConfig (..)
     , defaultHostId
     , defaultUserAgent
     , describeConfigError
@@ -36,6 +38,7 @@ import LarpTools.Config
     , spacingSeconds
     )
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
+import LarpTools.Cpu (CoreChoice (..), renderCoreChoice)
 import LarpTools.Forge.Types
     ( BranchName (..)
     , HostId (..)
@@ -127,6 +130,21 @@ tests =
             _ <- assertLeft $ parseConfig $ minimal <> "[review]\nprivacy-terms = [\"\"]\n"
             errs <- assertLeft $ parseConfig $ minimal <> "[review]\nprivacy-terms = [\"a\"]\nother = 1\n"
             assertContains "other" $ T.unlines errs
+        , testCase "[shader] and [cpu]: absolute paths, a core choice; unknown keys refused" $ do
+            config <- assertRight $ parseConfig $ minimal <> "[shader]\nfile = \"/t/shaders.rpf\"\nrepo = \"/t/larp\"\n[cpu]\ndefault = \"16-31\"\ngame-running = \"/t/game-running.sh\"\n"
+            config.shader @?= Just (ShaderConfig (Just "/t/shaders.rpf") (Just "/t/larp"))
+            (renderCoreChoice . (.defaultCores) <$> config.cpu) @?= Just "16-31"
+            ((.gameRunning) =<< config.cpu) @?= Just "/t/game-running.sh"
+            -- each key optional: auto and no check by default
+            bare <- assertRight $ parseConfig $ minimal <> "[shader]\n[cpu]\n"
+            bare.cpu @?= Just (CpuConfig AutoCores Nothing)
+            bare.shader @?= Just (ShaderConfig Nothing Nothing)
+            assertLeft (parseConfig $ minimal <> "[shader]\nfile = \"shaders.rpf\"\n") >>= assertContains "not an absolute path" . T.unlines
+            assertLeft (parseConfig $ minimal <> "[cpu]\ndefault = \"p-cores\"\n") >>= assertContains "auto, all, e" . T.unlines
+            assertLeft (parseConfig $ minimal <> "[cpu]\nthreads = 4\n") >>= assertContains "threads" . T.unlines
+            -- and the example's tables read
+            example <- T.readFile "config.example.toml" >>= assertRight . parseConfig
+            ((.defaultCores) <$> example.cpu) @?= Just AutoCores
         , testCase "the minimal config parses (positive control for the refusals)" $
             void (assertRight (parseConfig minimal))
         , testCase "an unknown key is refused, naming it" $ do

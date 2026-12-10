@@ -10,6 +10,8 @@ module LarpTools.Config
     ( Config (..)
     , ReviewConfig (..)
     , PublishConfig (..)
+    , ShaderConfig (..)
+    , CpuConfig (..)
     , Hosts
     , mkHosts
     , defaultHostId
@@ -59,6 +61,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
+import LarpTools.Cpu (CoreChoice (..), parseCoreChoice)
 import LarpTools.Forge.Types
     ( BaseUrl
     , BranchName (..)
@@ -83,6 +86,32 @@ data Config = Config
     -- ^ Only @review post@ needs it, and refuses to run without it.
     , publish :: Maybe PublishConfig
     -- ^ Only @publish@ needs it, and refuses to run without it.
+    , shader :: Maybe ShaderConfig
+    -- ^ @shader info@'s defaults.
+    , cpu :: Maybe CpuConfig
+    -- ^ Where parallel work runs ("LarpTools.Cpu").
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @[shader]@: this machine's paths for @shader info@.
+data ShaderConfig = ShaderConfig
+    { shaderFile :: Maybe FilePath
+    -- ^ The title's shader file (@file@).
+    , shaderCheckout :: Maybe FilePath
+    -- ^ The larp checkout revisions are named in (@repo@).
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @[cpu]@: the CPU policy's settings.
+data CpuConfig = CpuConfig
+    { defaultCores :: CoreChoice
+    -- ^ What a command takes without @--cores@ (@default@; @auto@).
+    , gameRunning :: Maybe FilePath
+    -- ^ A program that exits 0 while the game runs and 1 when it does not
+    -- (@game-running@); without it, @auto@ cannot tell and keeps to the
+    -- efficiency cores.
     }
     deriving stock (Eq, Show)
 
@@ -292,7 +321,30 @@ configTable = do
     hosts <- hostsTable
     review <- optKeyOf "review" $ parseTableFromValue reviewTable
     publish <- optKeyOf "publish" $ parseTableFromValue publishTable
-    pure Config {hosts, review, publish}
+    shader <- optKeyOf "shader" $ parseTableFromValue shaderTable
+    cpu <- optKeyOf "cpu" $ parseTableFromValue cpuTable
+    pure Config {hosts, review, publish, shader, cpu}
+
+
+-- | @[shader]@: optional @file@ and @repo@, absolute paths.
+shaderTable :: ParseTable l ShaderConfig
+shaderTable = do
+    shaderFile <- optKeyOf "file" absolutePath
+    shaderCheckout <- optKeyOf "repo" absolutePath
+    pure ShaderConfig {shaderFile, shaderCheckout}
+
+
+-- | @[cpu]@: @default@ (auto, all, e or a CPU list) and @game-running@.
+cpuTable :: ParseTable l CpuConfig
+cpuTable = do
+    defaultCores <- fromMaybe AutoCores <$> optKeyOf "default" (validated parseCoreChoice)
+    gameRunning <- optKeyOf "game-running" absolutePath
+    pure CpuConfig {defaultCores, gameRunning}
+
+
+-- | An absolute path: the tool runs from any folder.
+absolutePath :: Value' l -> Matcher l FilePath
+absolutePath = validated $ \p -> if "/" `T.isPrefixOf` p then Right (T.unpack p) else Left $ "not an absolute path: " <> p
 
 
 -- | @[publish]@.
@@ -310,8 +362,7 @@ publishTable = do
     publicTextTerms <- either (fail . T.unpack) pure $ traverse mkTerm raw
     pure PublishConfig {checkout, playList, installTemplate, switches, playedInstall, out, branchOwner, playBranch, publicTextTerms}
   where
-    -- An absolute path: the tool runs from any folder.
-    path = validated $ \p -> if "/" `T.isPrefixOf` p then Right (T.unpack p) else Left $ "not an absolute path: " <> p
+    path = absolutePath
     nonEmpty t = if T.null t then Left "give a value, not an empty one" else Right t
 
 

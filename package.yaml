@@ -19,9 +19,21 @@ extra-doc-files:
 extra-source-files:
     - config.example.toml
     - test/fixtures/*
+    - rust/ab-protocol/fixtures/*
 
 data-files:
     - spec/releases.toml
+    # The shader-info adapter, built in a larp worktree by `shader info`
+    # (LarpTools.Shader.Adapter.adapterFiles lists them).
+    - rust/adapters/shader-info/Cargo.toml
+    - rust/adapters/shader-info/build.rs
+    - rust/adapters/shader-info/src/main.rs
+    - rust/ab-protocol/src/json.rs
+    - rust/ab-protocol/src/info.rs
+    - rust/shader-info-core/src/loops.rs
+    - rust/shader-info-core/src/settings.rs
+    - rust/shader-info-core/src/sha256.rs
+    - rust/shader-info-core/src/sources.rs
 
 
 language: GHC2024

@@ -6,6 +6,7 @@ import LarpTools.CliTest qualified
 import LarpTools.CommentTest qualified
 import LarpTools.Config.TokenTest qualified
 import LarpTools.ConfigTest qualified
+import LarpTools.CpuTest qualified
 import LarpTools.DoctorTest qualified
 import LarpTools.Forge.EffectsTest qualified
 import LarpTools.Forge.Http.RetryTest qualified
@@ -33,6 +34,11 @@ import LarpTools.Review.DiffTest qualified
 import LarpTools.Review.PostTest qualified
 import LarpTools.Review.RequestTest qualified
 import LarpTools.Review.WrapTest qualified
+import LarpTools.Shader.AdapterTest qualified
+import LarpTools.Shader.InfoTest qualified
+import LarpTools.Shader.ProtocolTest qualified
+import LarpTools.Shader.RenderTest qualified
+import LarpTools.Shader.SettingsTest qualified
 import LarpTools.WatchTest qualified
 
 
@@ -73,4 +79,10 @@ main =
             , LarpTools.PlayLog.LineTest.tests
             , LarpTools.PlayLog.RemovalTest.tests
             , LarpTools.PlayLogTest.tests
+            , LarpTools.CpuTest.tests
+            , LarpTools.Shader.SettingsTest.tests
+            , LarpTools.Shader.ProtocolTest.tests
+            , LarpTools.Shader.InfoTest.tests
+            , LarpTools.Shader.RenderTest.tests
+            , LarpTools.Shader.AdapterTest.tests
             ]

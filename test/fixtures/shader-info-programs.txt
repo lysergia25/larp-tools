@@ -1,0 +1,51 @@
+rev    head aaaaaaaa (adapter built)
+base   base bbbbbbbb (adapter built)
+file   /title/shaders.rpf
+set    wave 32, nvidia, single return on, point loads on, LOOP_EXIT off,
+       JOIN_EDGES off
+limits pixel 128, vertex and mesh 256, compute 4096; loop budget 65536
+cores  CPUs 16-31 at nice 19, 16 jobs (the game is running)
+
+1111111111111111  compute  translates: 100 B, sha256 1000000000000000
+  name  scattering:CS_Example_Gather_Classified_0_0123abcd_Wrapped
+  name  scattering:CS_Example_Gather_Classified_0_Copy_With_A_Long_Name_Wrapped
+  base  unchanged
+  replaced  no
+  rules  WHOLE LanePairs, IDLE_LDS_READS
+  loops  2, nested 2 deep; worst nest 1.7e7 a lane, all loops 1.7e7
+  budget applies: 65536 back edges a thread in all
+    header      offset   cap      by     chain
+    b10         0x100    4096     limit  4096
+      b11       0x200    4096     limit  1.7e7
+
+2222222222222222  compute  translates: 999 B, sha256 9990000000000000
+  name  family:2222222222222222
+  base  CHANGED
+  replaced  shaders/replace/2222222222222222.compute.hlsl +views
+  rules  none
+  loops  1, nested 1 deep; worst nest 4096 a lane, all loops 4096
+  budget does not apply
+    header      offset   cap      by     chain
+    b10         0x100    4096     limit  4096
+
+3333333333333333  pixel  does not translate: unsupported at 0x10: a thing
+  name  family:3333333333333333
+  base  CHANGED: translated in the base, fails now
+  replaced  no
+  rules  none
+  loops  none
+  budget does not apply
+
+5555555555555555  compute  translates: 5 B, sha256 5000000000000000
+  name  family:5555555555555555
+  replaced  no
+  rules  none
+  loops  4, nested 4 deep; worst nest >1.8e19 a lane, all loops >1.8e19
+  budget does not apply
+    header      offset   cap      by     chain
+    b10         0x100    1048576  limit  1.0e6
+      b11       0x200    1048576  limit  1.1e12
+        b12     0x300    1048576  limit  1.2e18
+          b13   0x400    1048576  limit  >1.8e19
+
+4444444444444444  not in the shader file

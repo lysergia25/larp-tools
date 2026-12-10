@@ -2,7 +2,7 @@
 # built inside a larp worktree against that revision's crates, never here.
 [workspace]
 resolver = "3"
-members = ["ab-common", "ab-protocol", "translate-ab", "pipeline-ab"]
+members = ["ab-common", "ab-protocol", "shader-info-core", "translate-ab", "pipeline-ab"]
 exclude = ["adapters"]
 
 [workspace.package]

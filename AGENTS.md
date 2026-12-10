@@ -56,7 +56,8 @@ app/Main.hs                  calls Console.LarpTools.Main.run
 src/                         the library (tour below)
 test/                        one tasty suite; fixtures in test/fixtures/
 rust/                        Cargo workspace: ab-common, ab-protocol,
-                             translate-ab, pipeline-ab; adapters/ (not built here)
+                             shader-info-core, translate-ab, pipeline-ab;
+                             adapters/ (not built here)
 ```
 
 ## The three-layer cake (house rule)
@@ -504,6 +505,84 @@ effect is `foldLines`; everything else is pure.
   formats, invented values; testers' logs are private and never copied)
   and `playlog-removal.txt` its golden report.
 
+## shader info
+
+`LarpTools.Shader.Info` (with `.Protocol`, `.Settings`, `.Adapter`,
+`.Render`) and `LarpTools.Cpu`. `larp-tools shader info [--rev REV]
+[--base REV] [--settings K=V,...] [--json] [--cores auto|all|e|LIST]
+[--repo DIR] [--shaders FILE] (--all | HASH...)` answers what a larp
+revision's translator makes of the title's shader programs. It uses no
+forge; the config is optional (`[shader]` file and repo, `[cpu]`).
+
+- The Rust core is the adapter `rust/adapters/shader-info`, with the
+  workspace crate `rust/shader-info-core` (what needs none of larp's
+  crates: `loops`, `settings`, `sha256`, `sources`) and `ab-protocol`'s
+  `json` and `info`. The adapter takes those files by `include!` (their
+  module docs live on the `pub mod` lines, so the files carry no inner
+  attributes), and larp's own `emit/counted.rs` through `build.rs`
+  (module docs stripped) against shims for the three private items it
+  reaches. It takes nothing from crates.io that larp's lock lacks (no
+  serde: `json.rs` writes JSON; `sha256.rs`), so it builds `--offline`
+  from the revision's own `Cargo.lock`.
+- Per program (by its 16-hex hash: BLAKE3 of the container): the names
+  the shader file gives its records, the stage of the program the game
+  translates (`emit::translate`'s pick), the loops of that program's IR
+  as the lowering finds them (`shader-info-core::loops`: headers by
+  reverse postorder, natural loops, nesting by header) with each cap
+  (`counted.rs`' own count, else `Lower::iteration_limit` for the
+  stage), the worst nest (the largest product of caps along a chain),
+  all loops (every chain summed: what today's DXIL analysis called the
+  worst case), whether `LOOP_BUDGET` applies (the budget branch's own
+  condition, including its walk that counts a one-block loop as holding
+  what reaches it: `budget_nesting`), the rule tables by hash that name
+  it, the revision's replacement shader, and the SHA-256 of
+  `emit::translate`'s output under the settings.
+- What larp does not export is read from the revision's sources by
+  `build.rs` (`shader-info-core::sources`): the per-stage limits, the
+  budget and its condition, the rule tables (`const NAME: TYPE =
+  include!("by_hash/F.rs")`, classified by `TYPE`). Each reader takes
+  only the shape it knows and fails the build naming what it missed;
+  public functions a revision may lack are probed (`cfg(larp_has_*)`),
+  and a setting the revision cannot take stops the run.
+- The protocol (`ab-protocol/src/info.rs` writes, `.Protocol` reads):
+  JSON lines `hello` (version 1, the revision's limits and budget, the
+  settings the translator took), `program`, `missing`, `done` (counts).
+  Every object is read with exactly its fields; a run without `hello`
+  first or `done` last, or whose counts differ, is refused.
+  `rust/ab-protocol/fixtures/shader-info.jsonl` is printed by the Rust
+  test and read back by the Haskell one; both check every message kind
+  is in it. Change both sides and the fixture in one commit.
+- `.Adapter`: `resolveRevision` (git `rev-parse`), `prepareAdapter` (the
+  cache entry `$XDG_CACHE_HOME/larp-tools/shader-info/<commit12>-<key12>`,
+  keyed by the commit and `sourcesKey` of the installed files; else a
+  build in a folder of the run's own: a worktree of the commit, the
+  files in `.larp-tools/`, `cargo build --release --offline`, the program
+  and `git ls-tree` of `shaders/replace` kept; the worktree removed
+  through git, the folder removed), `runAdapter` (the environment
+  without `LARP_*` and `XAB_*`). The installed files are cabal data files
+  (`adapterFiles`; a test checks they cover every `include!`).
+- Settings (`.Settings`): `--settings` names some of wave, vendor, wine,
+  single-return, point-loads, loop-exit, join-edges; the rest follow as
+  the game sets them (default: wave 32, NVIDIA, Wine). The adapter gets
+  every value; `hello` reports what the translator took, and a run whose
+  settings differ stops (`SettingsNotTaken`).
+- The CPU policy (`LarpTools.Cpu`, the one place it lives):
+  `decidePlacement` from `--cores` (or `[cpu] default`), the game check
+  (`[cpu] game-running`: exit 0 runs, 1 does not) and the machine's CPUs
+  (efficiency cores from `/sys/devices/cpu_atom/cpus`). `auto`: the
+  efficiency cores at nice 19 while the game runs or when that cannot be
+  told, every core otherwise. `placeCommand` wraps the build and the run
+  in `nice` and `taskset`; the adapter runs one thread per CPU taken.
+- Output: text (`.Render`) at most 80 columns of printable ASCII: per
+  hash a block (translation, names, the change against the base,
+  replacement, rules, loops with their chain products, the budget);
+  `--all` a table by stage, the ten worst nests and the changes.
+  `--json` prints the whole report.
+- Exits: 0 done, 1 a revision, build, run or protocol failure (or
+  settings not taken), 2 usage or config, 3 a hash is in no container.
+- Needs `git`, `cargo` (rustup, for larp's toolchain), `taskset` and
+  `nice` on the PATH, and the cargo registry larp builds from.
+
 ## The release spec
 
 `spec/releases.toml`, decoded by `LarpTools.Release.Spec` into closed
@@ -541,7 +620,9 @@ cabal data file
   `LarpTools.Forge.Http.postOne`, never retried).
 - An adapter message (A/B tools): the line format is in `rust/ab-protocol`
   (`lines.rs` prints, `listing.rs` parses); change both in one commit with
-  their tests.
+  their tests. For `shader-info`, `info.rs` prints,
+  `LarpTools.Shader.Protocol` reads, and the shared fixture changes with
+  them.
 
 ## Invariants the types enforce
 
@@ -661,6 +742,9 @@ revisions that carry that directory. The workspace pins larp's toolchain
 
 ## Not built yet
 
-Triage. In `rust/`: copying
-`translate-native` into each revision's worktree, and the typed JSON
-adapter protocol with fixtures shared by both languages.
+Triage. In `rust/`: copying `translate-native` into each revision's
+worktree (`shader info` does it for its own adapter), and the typed JSON
+protocol for `translate-native` and `pipeline-bench` (`shader-info`'s is
+built, with a fixture both languages test). The CPU policy covers
+`shader info` only: the Rust A/B tools (`translate-ab --jobs`,
+`pipeline-ab`) do not take it yet.

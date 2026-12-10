@@ -1,0 +1,9 @@
+[package]
+name = "shader-info-core"
+description = "What the shader-info adapter decides without larp's crates: loop nests and their worst case, the translator's settings, larp's rule tables and limits read from its sources, SHA-256."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

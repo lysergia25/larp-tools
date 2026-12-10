@@ -80,3 +80,24 @@ branch-owner = "user01"
 # Optional: text the release's public texts must not hold, matched as
 # privacy terms are (outside the host's own URLs).
 # public-text-terms = ["Private/"]
+
+# Optional: `shader info`'s defaults (this machine's paths, absolute; keep
+# them in the local config).
+[shader]
+# The title's shader file (--shaders overrides it).
+file = "/path/to/shaders.rpf"
+# The larp checkout revisions are named in (--repo overrides it; default:
+# the current folder).
+repo = "/path/to/larp"
+
+# Optional: where parallel work runs (`shader info`'s adapter builds and
+# translations). The policy, `auto`: while the game runs (or when that
+# cannot be told) the efficiency cores at the lowest priority, otherwise
+# every core.
+[cpu]
+# auto, all, e (the efficiency cores, lowest priority) or a CPU list such
+# as "0-7,16"; --cores overrides it. Default: auto.
+default = "auto"
+# A program that exits 0 while the game runs and 1 when it does not.
+# Without it, auto cannot tell and keeps to the efficiency cores.
+# game-running = "/path/to/game-running.sh"
