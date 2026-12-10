@@ -50,13 +50,39 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
                              translate-ab, pipeline-ab; adapters/ (not built here)
 ```
 
+## The three-layer cake (house rule)
+
+The owner's rule, after Matt Parsons' "Three Layer Haskell Cake", applied
+at every level:
+
+- Layer 1, IO wiring: the effects' real interpreters (`run*Http` over
+  `LarpTools.Forge.Http`, `runGitProcess`, `runLogStderr`), file and clock
+  access, config loading, and `Console.LarpTools.Main`. Thin: no
+  decisions.
+- Layer 2, capabilities: the effects in `LarpTools.Forge.Effect.*`, `Git`
+  and `Log`, the mockable interface commands are written against.
+- Layer 3, pure logic, which holds every decision: status classification,
+  paging verdicts, decoding, diff parsing and `locate`, watch-state
+  transitions and what counts as news, exit codes, the privacy scan,
+  read-back comparison, rendering.
+- Inside each command the same shape repeats: gather facts through
+  effects, decide with a pure function over the typed facts (a plan or a
+  verdict), then carry the plan out through effects. `watchOnce` gathers
+  in two rounds, each planned purely (`pollPlan`, then `reviewsToExpand`
+  and `headCheck`), and `diffState` decides the report and the next state
+  from the `Observed` facts.
+- Tests follow the layers: the pure layer gets the properties and most
+  unit tests, with no fakes; the effect layer gets scenario tests on the
+  fakes; the interpreters get the fixture-server tests.
+
 ## Architecture, top down
 
 - `Console.LarpTools.Main`: parse the command line (`LarpTools.Cli`), load
   the config (`LarpTools.Config`), select the host (`selectHost`: `--host`
   or `default-host`; an unknown id lists the known ones), read that host's
   token, build the real interpreters, run the command, print, exit (0 ok,
-  1 a check failed, 2 usage or config error).
+  1 a check or the command failed, 2 usage or config error; each command's
+  own codes come from a total function over its error type).
 - Commands are functions over effects. `LarpTools.Doctor.doctor` needs
   `Server` and `Git` and nothing else, so it cannot touch pulls, reviews or
   releases. Commands return typed reports; rendering is a separate pure
@@ -83,6 +109,59 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
   (`original_position`), never both.
 - Failures: `ApiFailure` (`LarpTools.Forge.Error`) for every API call;
   each command wraps it in its own error type only where it calls the API.
+- A listing the forge answers with a bare `null` (the timeline does when
+  nothing matches) is an empty page; its `x-total-count` is still checked.
+
+## watch
+
+`LarpTools.Watch` (with `LarpTools.Watch.State`) replaces the
+orchestrator's `pr-watch.sh` and `pr-wait.sh`. `larp-tools watch [--wait
+SECS] [--watchlist FILE] [--since TIME] [N...]`:
+
+- Ours are the fork owner's open pull requests into upstream (listed by
+  `poster`), plus the owner's pull requests in the updated listing (a
+  close). The watchlist file (`--watchlist`; one number first on a line,
+  the rest a note) and `N...` add others' threads. Only watched threads
+  that `issues?since=` lists as updated are read further.
+- Per polled thread: the timeline since the window's start (others'
+  comments and pushes, every close, merge and reopen with who made it);
+  for a pull request, the reviews (others' new ones, each with its
+  diff-line comments when it has any, and our latest one); and the pull
+  request itself only when the head rule applies.
+- Head rule (ported as is): the head is compared with the commit of our
+  latest review when it approved or asked for changes (or, if that review
+  has no commit, the sha in the thread's watchlist note); with a note
+  sha, with the commit of a latest review that only commented, or with
+  the note's sha when we have no review. Each new head is reported once.
+- Conflicts: on every run, each of our open pull requests with
+  `mergeable` false is listed; two false reads in a row are `CONFLICTS
+  with <base>`, a first one `mergeability unknown (ask again)` (the
+  forge's `mergeable` is a bool, and it may still be working it out).
+- The window starts at `--since`, else the last check's start, else a
+  day back. The state file is `$XDG_STATE_HOME/larp-tools/watch-<host
+  id>.json`: the last start, the ids already reported (the newest 5000;
+  an entry can fall in two windows), the heads reported as moved, and the
+  last `mergeable` reads. A failed check leaves the file as it was; a file
+  that does not decode stops the run.
+- `--wait SECS` repeats the check until one is news, then prints that
+  check and exits 0: any thread with news, or (after the first check) a
+  pull request that conflicts and did not before. A standing or cleared
+  conflict, and an unknown one, do not wake it. Quiet checks print
+  nothing.
+- Output keeps `pr-watch.sh`'s lines, which `pr-wait.sh`'s callers read:
+  `== #N`, then `comment TIME LOGIN: BODY` (400 characters, one line),
+  `review TIME LOGIN STATE: BODY` (300; GitHub's state names APPROVED,
+  CHANGES_REQUESTED, COMMENTED), `line TIME LOGIN PATH:N: BODY` (a removed
+  line is `PATH:N (old)`), `head moved OLD -> NEW since our STATE` or
+  `since the sha in our note`, `state closed TIME by LOGIN`; or `nothing
+  new since TIME (watched: N ...)`; then `== merge conflicts` and `#N
+  CONFLICTS with BASE: TITLE` or `#N mergeability unknown (ask again):
+  TITLE`. New: `push TIME LOGIN: K commit(s)[, forced]` for others'
+  pushes, and `state merged` and `state reopened`.
+- Exit codes (`watchExitCode`): 0 a report was printed, 1 the check failed
+  (API, state file), 2 usage or config.
+- Not covered: a reply added later to an old review's thread (inline
+  comments are read for new reviews only).
 
 ## Where a change goes
 
@@ -194,7 +273,7 @@ revisions that carry that directory. The workspace pins larp's toolchain
 
 ## Not built yet
 
-Every write, and the commands after `doctor` (watch, review post,
-releases, notes, triage). In `rust/`: copying
+Every write, and the commands after `watch` (review post, releases,
+notes, triage). In `rust/`: copying
 `translate-native` into each revision's worktree, and the typed JSON
 adapter protocol with fixtures shared by both languages.

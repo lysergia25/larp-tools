@@ -9,6 +9,10 @@ token.
 
 - `larp-tools doctor [--host ID | --all-hosts]`: check the config, the
   token, git and the API, and report a Cloudflare challenge.
+- `larp-tools watch [--wait SECS] [--watchlist FILE] [N...]`: what is new
+  on our pull requests and the watched threads since the last check
+  (comments, reviews, pushes, state changes, a head past our review,
+  conflicts); `--wait` checks until there is news.
 - `larp-tools --help` and `larp-tools COMMAND --help` list every option.
   `--host ID` picks a configured host for one run.
 

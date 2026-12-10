@@ -87,6 +87,16 @@ paging =
                 (result, events) <- run $ getPages client items [] int
                 assertRight result >>= (@?= [1, 2])
                 [n | NullsSkipped _ n <- events] @?= [2]
+        , testCase "a null page (the timeline's empty answer) is an empty listing" $
+            withFixture (\_ -> pure $ jsonReply status200 [("x-total-count", "0")] "null") $ \port _ -> do
+                client <- testClient port Nothing
+                (result, _) <- run $ getPages client items [] int
+                assertRight result >>= (@?= [])
+        , testCase "a null page that claims entries is still refused (control)" $
+            withFixture (\_ -> pure $ jsonReply status200 [("x-total-count", "2")] "null") $ \port _ -> do
+                client <- testClient port Nothing
+                (result, _) <- run $ getPages client items [] int
+                assertLeft result >>= (@?= PagingBroken items (CountMismatch 2 0))
         , testCase "a next link to another host is refused and not followed" $
             withFixture (\_ -> pure $ jsonReply status200 [] "[]") $ \otherPort otherSeen ->
                 withFixture (linkTo $ "http://127.0.0.1:" <> BC.pack (show otherPort) <> "/api/v1/items?page=2") $ \port _ -> do

@@ -8,13 +8,19 @@ module LarpTools.Cli
     ( Invocation (..)
     , Command (..)
     , DoctorScope (..)
+    , WatchOptions (..)
     , Parsed (..)
     , parseArgs
+    , parseTime
     ) where
 
+import Control.Applicative ((<|>))
 import Data.Data (Data)
 import Data.Maybe (isJust)
+import Data.Time (UTCTime, zonedTimeToUTC)
+import Data.Time.Format.ISO8601 (iso8601ParseM)
 import Data.Version (showVersion)
+import Numeric.Natural (Natural)
 import System.Console.CmdArgs.Annotate (Annotate ((:=)), record, (+=))
 import System.Console.CmdArgs.Explicit
     ( HelpFormat (HelpFormatDefault)
@@ -26,11 +32,12 @@ import System.Console.CmdArgs.Explicit
     , toGroup
     )
 import System.Console.CmdArgs.Implicit (Ann, CmdArgs (..), cmdArgsMode_)
+import Text.Read (readMaybe)
 
 import Data.Text qualified as T
 import System.Console.CmdArgs.Implicit qualified as CmdArgs
 
-import LarpTools.Forge.Types (HostId (..))
+import LarpTools.Forge.Types (ForgeNumber (..), HostId (..))
 import LarpTools.Log (Verbosity (..))
 import Paths_larp_tools (version)
 
@@ -48,9 +55,11 @@ data Invocation = Invocation
 
 
 -- | The commands.
-newtype Command
+data Command
     = -- | Check config, token, git and the API, and report a challenge.
       Doctor DoctorScope
+    | -- | Report what is new on the pull requests we follow.
+      Watch WatchOptions
     deriving stock (Eq, Show)
 
 
@@ -60,6 +69,20 @@ data DoctorScope
       SelectedHost
     | -- | Every configured host.
       AllHosts
+    deriving stock (Eq, Show)
+
+
+-- | @watch@'s options.
+data WatchOptions = WatchOptions
+    { waitSeconds :: Maybe Natural
+    -- ^ Check every so many seconds until there is news.
+    , watchlistFile :: Maybe FilePath
+    -- ^ Others' threads to follow (see 'LarpTools.Watch.parseWatchlist').
+    , sinceTime :: Maybe UTCTime
+    -- ^ Look back to this time instead of the last check's start.
+    , extra :: [ForgeNumber]
+    -- ^ More threads to follow, this run only.
+    }
     deriving stock (Eq, Show)
 
 
@@ -81,12 +104,22 @@ parseArgs argv = process argsMode argv >>= toParsed
 
 
 -- | cmdargs' view: one record per command.
-data Args = DoctorArgs
-    { config :: Maybe FilePath
-    , host :: Maybe String
-    , verbose :: Bool
-    , all_hosts :: Bool
-    }
+data Args
+    = DoctorArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , all_hosts :: Bool
+        }
+    | WatchArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , wait :: Maybe Int
+        , watchlist :: Maybe FilePath
+        , since :: Maybe String
+        , numbers :: [String]
+        }
     deriving stock (Data, Show)
 
 
@@ -100,6 +133,22 @@ toInvocation = \case
                 common config host verbose $
                     Doctor $
                         if all_hosts then AllHosts else SelectedHost
+    WatchArgs {config, host, verbose, wait, watchlist, since, numbers} -> do
+        waitSeconds <- traverse positive wait
+        sinceTime <- traverse (\t -> maybe (Left $ "watch: --since: not a time: " <> t) Right $ parseTime t) since
+        extra <- traverse threadNumber numbers
+        pure $ common config host verbose $ Watch WatchOptions {waitSeconds, watchlistFile = watchlist, sinceTime, extra}
+  where
+    positive n
+        | n > 0 = Right $ fromIntegral n
+        | otherwise = Left $ "watch: --wait: give a number of seconds above 0, not " <> show n
+    threadNumber raw = maybe (Left $ "watch: not a thread number: " <> raw) (Right . ForgeNumber) $ readMaybe raw
+
+
+-- | An ISO 8601 time with a zone (@2026-12-08T10:05:00Z@ or
+-- @2026-12-08T11:05:00+01:00@), as UTC.
+parseTime :: String -> Maybe UTCTime
+parseTime raw = iso8601ParseM raw <|> (zonedTimeToUTC <$> iso8601ParseM raw)
 
 
 -- | The options every command shares, around its command.
@@ -125,7 +174,7 @@ argsMode = parent
             { modeNames = ["larp-tools"]
             , modeHelp = "A Forgejo client for working on larp."
             , modeHelpSuffix = []
-            , modeGroupModes = toGroup [doctorMode]
+            , modeGroupModes = toGroup [doctorMode, watchMode]
             , modeGroupFlags =
                 toGroup
                     [ flagHelpSimple $ \v -> v {cmdArgsHelp = Just $ show $ helpText [] HelpFormatDefault parent}
@@ -135,9 +184,10 @@ argsMode = parent
             , modeCheck = \v ->
                 if isJust (cmdArgsHelp v) || isJust (cmdArgsVersion v)
                     then Right v
-                    else Left "give a command (doctor); --help lists them"
+                    else Left "give a command (doctor, watch); --help lists them"
             }
     doctorMode = (commandMode doctorAnnotation) {modeNames = ["doctor"]}
+    watchMode = (commandMode watchAnnotation) {modeNames = ["watch"]}
 
 
 -- | A command's mode, from its annotation.
@@ -157,6 +207,37 @@ doctorAnnotation =
         += CmdArgs.help "Check the config, the token, git and the API; report a Cloudflare challenge"
         += CmdArgs.program "larp-tools doctor"
         += CmdArgs.summary ("larp-tools " <> showVersion version)
+
+
+watchAnnotation :: Annotate Ann
+watchAnnotation =
+    record
+        WatchArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , wait = Nothing
+            , watchlist = Nothing
+            , since = Nothing
+            , numbers = []
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , wait := Nothing
+            += CmdArgs.help "Check every SECS seconds until there is news, then print it and exit"
+            += CmdArgs.typ "SECS"
+        , watchlist := Nothing
+            += CmdArgs.help "Others' threads to follow: a number first on each line, then a note"
+            += CmdArgs.typFile
+        , since := Nothing
+            += CmdArgs.help "Look back to this ISO 8601 time instead of the last check"
+            += CmdArgs.typ "TIME"
+        , numbers := [] += CmdArgs.args += CmdArgs.typ "N"
+        ]
+        += CmdArgs.help
+            "Print what is new on our pull requests, the watchlist's threads and N...: comments, reviews, pushes, state changes, a head past our review, conflicts"
+        += CmdArgs.program "larp-tools watch"
 
 
 -- | The shared options' help.

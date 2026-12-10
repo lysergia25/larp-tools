@@ -11,6 +11,7 @@ import LarpTools.Forge.Http.RetryTest qualified
 import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
+import LarpTools.WatchTest qualified
 
 
 main :: IO ()
@@ -27,4 +28,5 @@ main =
             , LarpTools.Forge.HttpTest.tests
             , LarpTools.Forge.EffectsTest.tests
             , LarpTools.DoctorTest.tests
+            , LarpTools.WatchTest.tests
             ]

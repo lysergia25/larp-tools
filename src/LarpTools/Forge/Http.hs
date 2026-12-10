@@ -37,7 +37,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
-import Data.Time (NominalDiffTime, UTCTime, addUTCTime, defaultTimeLocale, diffUTCTime, formatTime, getCurrentTime)
+import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Effectful (Eff, IOE, liftIO, (:>))
 import Network.HTTP.Link (Link, LinkParam (Rel), href, linkParams, parseLinkHeaderBS)
 import Network.HTTP.Req
@@ -82,6 +82,7 @@ import LarpTools.Forge.Types
     , UserAgent
     , apiPathSegments
     , baseUri
+    , renderTimestamp
     , renderUserAgent
     )
 import LarpTools.Log (Log, LogEvent (..), logEvent)
@@ -169,11 +170,12 @@ getText client path =
 
 -- | A time as a query value: RFC 3339 in UTC, whole seconds.
 timeParam :: UTCTime -> Text
-timeParam = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
+timeParam = renderTimestamp
 
 
 -- | Every entry of a paged listing, in order. @null@ entries, which the
--- forge sometimes sends, are skipped and counted in a log event.
+-- forge sometimes sends, are skipped and counted in a log event; a page
+-- that is @null@ itself has no entries.
 getPages
     :: (IOE :> es, Log :> es)
     => Client
@@ -223,7 +225,11 @@ getPages client path query decode =
     nonNull = \case
         Null -> Nothing
         v -> Just v
-    pageEntries = Aeson.withArray "page" (pure . toList)
+    -- The forge answers a listing with nothing in it as @null@ (Go's nil
+    -- slice), at least for timelines.
+    pageEntries = \case
+        Null -> pure []
+        v -> Aeson.withArray "page" (pure . toList) v
 
 
 -- | Entries per page: Forgejo's maximum.

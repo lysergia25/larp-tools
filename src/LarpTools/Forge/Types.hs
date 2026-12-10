@@ -33,7 +33,13 @@ module LarpTools.Forge.Types
     , Sha
     , mkSha
     , renderSha
+    , shortSha
+    , ShaPrefix
+    , mkShaPrefix
+    , renderShaPrefix
+    , shaHasPrefix
     , ServerVersion (..)
+    , renderTimestamp
 
       -- * API paths
     , ApiPath
@@ -45,6 +51,7 @@ module LarpTools.Forge.Types
 import Data.Char (isDigit, isHexDigit, isLower)
 import Data.Maybe (isJust)
 import Data.Text (Text)
+import Data.Time (UTCTime, defaultTimeLocale, formatTime)
 import Numeric.Natural (Natural)
 import Text.URI (URI)
 
@@ -203,13 +210,49 @@ mkSha :: Text -> Either Text Sha
 mkSha raw
     | T.length raw `elem` [40, 64] && T.all lowerHex raw = Right $ Sha raw
     | otherwise = Left $ "not a full commit id: " <> raw
-  where
-    lowerHex c = isHexDigit c && (isDigit c || isLower c)
 
 
 -- | The 40 or 64 hex digits.
 renderSha :: Sha -> Text
 renderSha (Sha s) = s
+
+
+-- | The first eight hex digits, as people quote a commit.
+shortSha :: Sha -> Text
+shortSha (Sha s) = T.take 8 s
+
+
+-- | The start of a commit id, as a person or a note gives it: 7 to 64
+-- lowercase hex digits.
+newtype ShaPrefix = ShaPrefix Text
+    deriving stock (Eq, Ord, Show)
+
+
+-- | Accept 7 to 64 lowercase hex digits.
+mkShaPrefix :: Text -> Either Text ShaPrefix
+mkShaPrefix raw
+    | T.length raw >= 7 && T.length raw <= 64 && T.all lowerHex raw = Right $ ShaPrefix raw
+    | otherwise = Left $ "not a commit id prefix (7 to 64 lowercase hex digits): " <> raw
+
+
+-- | The digits as given.
+renderShaPrefix :: ShaPrefix -> Text
+renderShaPrefix (ShaPrefix p) = p
+
+
+-- | Whether the commit id starts with the prefix.
+shaHasPrefix :: ShaPrefix -> Sha -> Bool
+shaHasPrefix (ShaPrefix p) (Sha s) = p `T.isPrefixOf` s
+
+
+-- | Lowercase hex: what full ids and prefixes are made of.
+lowerHex :: Char -> Bool
+lowerHex c = isHexDigit c && (isDigit c || isLower c)
+
+
+-- | A time as the forge writes one: RFC 3339 in UTC, whole seconds.
+renderTimestamp :: UTCTime -> Text
+renderTimestamp = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
 
 
 -- | What the server's @/version@ reports, such as @17.0.2+gitea-1.22.0@.

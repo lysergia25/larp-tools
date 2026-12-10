@@ -1,0 +1,682 @@
+{- | @watch@. The pure layer (watchlist, window, polling plan, head rule,
+news, conflicts, waking, state file) is tested without fakes; the old
+@pr-watch.sh@ and @pr-wait.sh@ tests are ported by name as scenarios on
+the fake forge; and one check runs through the real interpreters on the
+local server, against the fake on the same fixtures.
+-}
+module LarpTools.WatchTest
+    ( tests
+    ) where
+
+import Data.Aeson (Value, eitherDecode)
+import Data.Aeson.Types (Parser, parseEither)
+import Data.Foldable (toList)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Text (Text)
+import Data.Time (UTCTime)
+import Effectful (Eff, runEff, runPureEff)
+import Effectful.State.Static.Local (State)
+import Hedgehog (forAll, property, (===))
+import Network.HTTP.Types (status200, status404)
+import Numeric.Natural (Natural)
+import System.IO.Temp (withSystemTempDirectory)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tasty.Hedgehog (testProperty)
+
+import Control.Monad.Trans.State.Strict qualified as S
+import Data.Aeson qualified as Aeson
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as LBS
+import Data.List.NonEmpty qualified as NE
+import Data.Map.Strict qualified as Map
+import Data.Sequence qualified as Seq
+import Data.Set qualified as Set
+import Data.Text qualified as T
+import Hedgehog.Gen qualified as Gen
+import Hedgehog.Range qualified as Range
+
+import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertRight)
+import LarpTools.Build (entry, fullSha, lineComment, minutes, pull, reviewBy, thread, upstream, utc)
+import LarpTools.Fake
+    ( FakeCall (..)
+    , World (..)
+    , emptyWorld
+    , runFake
+    , runIssuesFake
+    , runLogCollect
+    , runPullsFake
+    , runReviewsFake
+    , runServerFake
+    , runTimelineFake
+    )
+import LarpTools.Fixture (Recorded (..), fixtureFile, jsonReply, testClient, testToken, withFixture)
+import LarpTools.Forge.Effect.Issues (runIssuesHttp)
+import LarpTools.Forge.Effect.Pulls (runPullsHttp)
+import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
+import LarpTools.Forge.Effect.Server (runServerHttp)
+import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
+import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
+import LarpTools.Forge.Pull (PrState (..), PullRequest (..))
+import LarpTools.Forge.Review (PostedLine (..), Review (..), ReviewId (..), ReviewState (..))
+import LarpTools.Forge.Timeline (Push (..), TimelineEntry, TimelineEvent (..), TimelineId (..))
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), RepoRef, apiPath, mkShaPrefix, renderShaPrefix)
+import LarpTools.Forge.Wire (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry)
+import LarpTools.Watch
+    ( Activity (..)
+    , HeadBase (..)
+    , HeadWhy (..)
+    , LineRef (..)
+    , MergeLine (..)
+    , Mergeability (..)
+    , StateChange (..)
+    , ThreadNews (..)
+    , WatchError (..)
+    , WatchInput (..)
+    , WatchItem (..)
+    , WatchReport (..)
+    , WatchlistEntry (..)
+    , conflictSet
+    , headCheck
+    , parseWatchlist
+    , pollPlan
+    , renderWatch
+    , waitForNews
+    , wakes
+    , watchExitCode
+    , watchOnce
+    , windowStart
+    )
+import LarpTools.Watch.State
+    ( SeenKey (..)
+    , WatchState (..)
+    , decodeState
+    , emptyState
+    , encodeState
+    , isSeen
+    , loadState
+    , markSeen
+    , saveState
+    , seenLimit
+    )
+
+
+tests :: TestTree
+tests =
+    testGroup
+        "Watch"
+        [ pureLayer
+        , stateFile
+        , ported
+        , scenarios
+        , throughTheServer
+        ]
+
+
+pureLayer :: TestTree
+pureLayer =
+    testGroup
+        "pure"
+        [ testCase "a watchlist: numbers first, notes after, a note's sha found; comments and blanks skipped" $ do
+            let entries =
+                    parseWatchlist $
+                        T.unlines
+                            [ "# reviewed by us"
+                            , "1783 reviewed 2026-12-06"
+                            , ""
+                            , "1830 approved b0434257 2026-12-06 (someone)"
+                            , "12 approved (dd62ac0e) 2026-12-07"
+                            , "13 short abc1234 sha"
+                            , "not-a-number 99"
+                            ]
+            map (.number) entries @?= map ForgeNumber [1783, 1830, 12, 13]
+            map (fmap prefixText . (.noteSha)) entries @?= [Nothing, Just "b0434257", Just "dd62ac0e", Nothing]
+        , testCase "the window starts at --since, else the last check, else a day back" $ do
+            let input = baseInput {now = utc 12 0}
+            windowStart input emptyState @?= minutes (-(24 * 60)) (utc 12 0)
+            windowStart input emptyState {since = Just $ utc 9 0, seen = mempty} @?= utc 9 0
+            windowStart input {sinceOverride = Just $ utc 3 0} emptyState {since = Just $ utc 9 0, seen = mempty} @?= utc 3 0
+        , testCase "only watched threads the forge lists as updated are polled" $ do
+            let open = [pull 5 "me" Open (fullSha "aa") True, pull 6 "me" Open (fullSha "aa") True]
+                updated =
+                    [ thread 6 "me" PullThread ThreadOpen (utc 10 0)
+                    , thread 7 "me" PullThread ThreadClosed (utc 10 0)
+                    , thread 8 "someone" PullThread ThreadOpen (utc 10 0)
+                    , thread 1783 "someone" IssueThread ThreadOpen (utc 10 0)
+                    , thread 1784 "someone" IssueThread ThreadOpen (utc 10 0)
+                    ]
+                input = baseInput {watchlist = [WatchlistEntry (ForgeNumber 1783) Nothing, WatchlistEntry (ForgeNumber 1785) Nothing]}
+                (watched, polled) = pollPlan input open updated
+            watched @?= map ForgeNumber [5, 6, 7, 1783, 1785]
+            map (.number) polled @?= map ForgeNumber [6, 7, 1783]
+        , testCase "the head rule: our CR or approval's commit, else the note's sha" $ do
+            let note = [WatchlistEntry (ForgeNumber 1) $ Just noteSha]
+                noteSha = either (error . T.unpack) id $ mkShaPrefix "9a9b665c"
+                cr = reviewBy 1 "me" ChangesRequested (Just $ fullSha "aa") (utc 1 0)
+                commented = reviewBy 2 "me" Commented (Just $ fullSha "bb") (utc 1 0)
+            headCheck [] (ForgeNumber 1) (Just cr) @?= Just (ReviewBase $ fullSha "aa", SinceOurReview ChangesRequested)
+            headCheck note (ForgeNumber 1) (Just cr {commit = Nothing}) @?= Just (NoteBase noteSha, SinceNoteSha)
+            headCheck [] (ForgeNumber 1) (Just commented) @?= Nothing
+            headCheck note (ForgeNumber 1) (Just commented) @?= Just (ReviewBase $ fullSha "bb", SinceOurReview Commented)
+            headCheck note (ForgeNumber 1) Nothing @?= Just (NoteBase noteSha, SinceNoteSha)
+            headCheck [] (ForgeNumber 1) Nothing @?= Nothing
+        , testCase "rendering: every line shape the old watcher printed, and pushes" $ do
+            let report =
+                    WatchReport
+                        { since = utc 10 0
+                        , watched = map ForgeNumber [5, 7]
+                        , threads =
+                            [ ThreadNews (ForgeNumber 7) $
+                                NewComment (Activity (utc 10 5) (Login "bob") "first\nsecond")
+                                    :| [ NewReview ChangesRequested (Activity (utc 10 6) (Login "carol") "no")
+                                       , NewLineComment (lineRef "src/a.rs" $ OnNewLine 11) (Activity (utc 10 6) (Login "carol") "here")
+                                       , NewLineComment (lineRef "src/a.rs" $ OnOldLine 40) (Activity (utc 10 6) (Login "carol") "gone")
+                                       , NewPush (utc 10 7) (Just $ Login "dave") Push {forced = True, commits = [fullSha "aa", fullSha "bb"]}
+                                       , HeadMoved (ReviewBase $ fullSha "9a9b665c") (fullSha "dd62ac0e") (SinceOurReview Approved)
+                                       , StateChanged WasMerged (utc 10 8) (Just $ Login "erin")
+                                       , StateChanged WasClosed (utc 10 8) Nothing
+                                       ]
+                            ]
+                        , merges =
+                            [ MergeLine (ForgeNumber 5) (T.replicate 70 "t") (branch "main") Conflicting
+                            , MergeLine (ForgeNumber 6) "six" (branch "main") Unknown
+                            ]
+                        }
+                text = renderWatch report
+            mapM_
+                (`assertContains` text)
+                [ "== #7\n"
+                , "comment 2026-12-08T10:05:00Z bob: first second\n"
+                , "review 2026-12-08T10:06:00Z carol CHANGES_REQUESTED: no\n"
+                , "line 2026-12-08T10:06:00Z carol src/a.rs:11: here\n"
+                , "line 2026-12-08T10:06:00Z carol src/a.rs:40 (old): gone\n"
+                , "push 2026-12-08T10:07:00Z dave: 2 commit(s), forced\n"
+                , "head moved 9a9b665c -> dd62ac0e since our APPROVED\n"
+                , "state merged 2026-12-08T10:08:00Z by erin\n"
+                , "state closed 2026-12-08T10:08:00Z by ?\n"
+                , "== merge conflicts\n#5 CONFLICTS with main: " <> T.replicate 60 "t" <> "\n"
+                , "#6 mergeability unknown (ask again): six\n"
+                ]
+            assertNotContains "nothing new" text
+            renderWatch report {threads = [], merges = []}
+                @?= "nothing new since 2026-12-08T10:00:00Z (watched: 5 7)\n"
+        , testCase "long bodies are cut: 400 characters for comments, 300 for reviews" $ do
+            let long = T.replicate 500 "y"
+                text =
+                    renderWatch
+                        (reportWith [NewComment (Activity (utc 1 0) (Login "a") long), NewReview Commented (Activity (utc 1 0) (Login "a") long)])
+            assertContains (T.replicate 400 "y" <> "\n") text
+            assertNotContains (T.replicate 401 "y") text
+            assertContains (T.replicate 300 "y" <> "\n") text
+        , testCase "waking: news always; a new conflict only after the first check" $ do
+            let quiet = reportWith []
+                withConflicts ns = quiet {merges = [MergeLine (ForgeNumber n) "t" (branch "main") Conflicting | n <- ns]}
+            wakes Nothing (reportWith [NewComment $ Activity (utc 1 0) (Login "a") "x"]) @?= True
+            wakes Nothing (withConflicts [1]) @?= False
+            wakes (Just $ Set.fromList [ForgeNumber 1]) (withConflicts [1]) @?= False
+            wakes (Just $ Set.fromList [ForgeNumber 1, ForgeNumber 2]) (withConflicts [1]) @?= False
+            wakes (Just $ Set.fromList [ForgeNumber 1]) (withConflicts [1, 2]) @?= True
+            conflictSet quiet {merges = [MergeLine (ForgeNumber 9) "t" (branch "main") Unknown]} @?= Set.empty
+        , testCase "every watch failure exits 1" $
+            map watchExitCode [WatchApi $ NotFound $ apiPath [], WatchStateUnreadable "x", WatchStateUnwritable "x"]
+                @?= [1, 1, 1]
+        ]
+  where
+    prefixText = renderShaPrefix
+    lineRef = LineRef
+
+
+stateFile :: TestTree
+stateFile =
+    testGroup
+        "state"
+        [ testProperty "the state file round-trips" $ property $ do
+            keys <-
+                forAll $
+                    Gen.list (Range.linear 0 30) $
+                        Gen.choice
+                            [ SeenTimeline . TimelineId <$> Gen.integral (Range.linear 0 1000)
+                            , SeenReview . ReviewId <$> Gen.integral (Range.linear 0 1000)
+                            ]
+            heads <- forAll $ Gen.map (Range.linear 0 5) $ ((,) . ForgeNumber <$> Gen.integral (Range.linear 1 9999)) <*> Gen.element [fullSha "aa", fullSha "bb"]
+            mergeable <- forAll $ Gen.map (Range.linear 0 5) $ ((,) . ForgeNumber <$> Gen.integral (Range.linear 1 9999)) <*> Gen.bool
+            since <- forAll $ Gen.maybe $ Gen.element [utc 1 0, utc 23 59]
+            let state = markSeen keys emptyState {since, reportedHeads = heads, lastMergeable = mergeable}
+            decodeState (encodeState state) === Right state
+        , testCase "seen keeps the newest entries, up to the limit, without repeats" $ do
+            let keys = map (SeenTimeline . TimelineId) [1 .. fromIntegral seenLimit + 10]
+                state = markSeen (keys <> take 3 keys) emptyState
+            Seq.length state.seen @?= seenLimit
+            isSeen state (SeenTimeline $ TimelineId 1) @?= False
+            isSeen state (SeenTimeline $ TimelineId $ fromIntegral seenLimit + 10) @?= True
+        , testCase "an unknown version or a bad key is refused, naming it" $ do
+            errV <- assertLeft $ decodeState "{\"version\":2,\"since\":null,\"seen\":[],\"reported-heads\":{},\"mergeable\":{}}"
+            assertContains "version" errV
+            errK <- assertLeft $ decodeState "{\"version\":1,\"since\":null,\"seen\":[\"comment:1\"],\"reported-heads\":{},\"mergeable\":{}}"
+            assertContains "comment:1" errK
+        , testCase "a missing file is a first run; save then load gives the state back" $
+            withTempDir $ \dir -> do
+                let path = dir <> "/sub/watch.json"
+                loadState path >>= assertRight >>= (@?= emptyState)
+                let state = markSeen [SeenReview $ ReviewId 3] emptyState {since = Just $ utc 1 2, seen = mempty}
+                saveState path state >>= assertRight
+                loaded <- loadState path >>= assertRight
+                loaded @?= state
+        , testCase "a file that does not decode is an error, not a first run" $
+            withTempDir $ \dir -> do
+                let path = dir <> "/watch.json"
+                LBS.writeFile path "{not json"
+                err <- loadState path >>= assertLeft
+                assertContains "watch.json" err
+        ]
+
+
+-- | The old bash tests, by name, on the fake forge.
+ported :: TestTree
+ported =
+    testGroup
+        "ported"
+        [ testCase "pr-watch-watchlist" $ do
+            let world =
+                    baseWorld
+                        { threads = threadsOf [thread 1783 "someone" PullThread ThreadOpen late]
+                        , timelines = timelinesOf [(1783, [entry 1 (Just "t") (utc 10 5) $ CommentAdded "on 1783"])]
+                        }
+                input = baseInput {watchlist = parseWatchlist "# reviewed by us\n1783 reviewed 2026-12-06\n\n"}
+            (report, _, _) <- check world input emptyState
+            map (.number) report.threads @?= [ForgeNumber 1783]
+            assertContains "== #1783\ncomment 2026-12-08T10:05:00Z t: on 1783" $ renderWatch report
+        , testCase "pr-watch-ignores-bots" $ do
+            let world =
+                    baseWorld
+                        { threads = threadsOf [thread 5 "me" PullThread ThreadOpen late]
+                        , timelines =
+                            timelinesOf
+                                [
+                                    ( 5
+                                    ,
+                                        [ entry 1 (Just "github-actions[bot]") (utc 10 1) $ CommentAdded "summary"
+                                        , entry 2 (Just "someone") (utc 10 2) $ CommentAdded "hi"
+                                        ]
+                                    )
+                                ]
+                        }
+            (report, _, _) <- check world baseInput emptyState
+            let text = renderWatch report
+            assertContains "someone: hi" text
+            assertNotContains "github-actions" text
+        , testCase "pr-watch-only-updated" $ do
+            let world =
+                    baseWorld
+                        { threads = threadsOf [thread 1783 "someone" IssueThread ThreadOpen late]
+                        , timelines = timelinesOf [(1783, [entry 1 (Just "x") (utc 10 5) $ CommentAdded "on 1783"])]
+                        }
+                input = baseInput {watchlist = parseWatchlist "1783 reviewed\n1784 reviewed\n"}
+            (report, _, calls) <- check world input emptyState
+            map (.number) report.threads @?= [ForgeNumber 1783]
+            [n | GotTimeline n _ <- calls] @?= [ForgeNumber 1783]
+            [n | ListedReviews n <- calls] @?= []
+            [n | GotPull n <- calls] @?= []
+        , testGroup "pr-watch-head-moved" headMovedCases
+        , testCase "pr-wait" $ do
+            let quiet = reportWith []
+                news = reportWith [NewComment $ Activity (utc 1 0) (Login "someone") "hi"]
+                conflicts ns r = r {merges = [MergeLine (ForgeNumber n) "t" (branch "main") Conflicting | n <- ns]}
+                unknown n r = r {merges = [MergeLine (ForgeNumber n) "t" (branch "main") Unknown]}
+                (first, checks1, pauses1) = scripted [conflicts [1, 5] quiet, conflicts [1] quiet, conflicts [1] news]
+                (second, checks2, pauses2) = scripted [quiet, unknown 9 quiet, conflicts [2] quiet]
+            (fmap (not . null . (.threads)) first, checks1, pauses1) @?= (Right True, 3, 2)
+            (fmap conflictSet second, checks2, pauses2) @?= (Right $ Set.fromList [ForgeNumber 2], 3, 2)
+        ]
+
+
+-- | @t_pr_watch_head_moved@'s world: 7 CR'd at a, now b; 8 CR'd at its
+-- head; 11 approved at a (an older CR of ours at b does not count), now b;
+-- 9 no review of ours and no sha in its note; 10 no review of ours, note
+-- sha a, now b; 12 note sha is the head's prefix; 13 CR'd at a and moved,
+-- but not updated since.
+headMovedCases :: [TestTree]
+headMovedCases =
+    [ testCase "pr-watch-head-moved-once" $ do
+        (run1, state1, _) <- check headWorld headInput emptyState
+        assertContains "== #7\nhead moved 9a9b665c -> dd62ac0e since our CHANGES_REQUESTED\n" $ renderWatch run1
+        -- Run 2: nothing moved; the seen keys are dropped so only the
+        -- reported heads can keep the report from repeating.
+        (run2, state2, _) <- check headWorld headInput {now = utc 13 0} state1 {seen = mempty}
+        assertNotContains "head moved" $ renderWatch run2
+        -- Run 3: 7 moves again.
+        let moved = headWorld {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber 7 then withHead "ee11ff22" p else p) upstream headWorld.pulls}
+        (run3, _, _) <- check moved headInput {now = utc 14 0} state2
+        assertContains "head moved 9a9b665c -> ee11ff22 since our CHANGES_REQUESTED\n" $ renderWatch run3
+    , testCase "pr-watch-head-unchanged" $ do
+        (report, _, _) <- check headWorld headInput emptyState
+        assertNotContains "== #8\n" $ renderWatch report
+    , testCase "pr-watch-head-moved-approved" $ do
+        (report, _, _) <- check headWorld headInput emptyState
+        assertContains "== #11\nhead moved 9a9b665c -> dd62ac0e since our APPROVED\n" $ renderWatch report
+    , testCase "pr-watch-head-moved-note-sha" $ do
+        (report, _, _) <- check headWorld headInput emptyState
+        let text = renderWatch report
+        assertContains "== #10\nhead moved 9a9b665c -> dd62ac0e since the sha in our note\n" text
+        assertNotContains "== #12\n" text
+    , testCase "pr-watch-head-no-review-no-sha" $ do
+        (report, _, calls) <- check headWorld headInput emptyState
+        assertNotContains "== #9\n" $ renderWatch report
+        [n | GotPull n <- calls] @?= map ForgeNumber [7, 8, 10, 11, 12]
+        [() | GotTimeline (ForgeNumber 13) _ <- calls] @?= []
+        length [() | AskedUser <- calls] @?= 1
+    ]
+  where
+    a = fullSha "9a9b665c"
+    b = fullSha "dd62ac0e"
+    withHead h p = pull (fromIntegral p.number.unForgeNumber) "someone" Open (fullSha h) True
+    headWorld =
+        baseWorld
+            { pulls =
+                Map.fromList
+                    [ (upstream, [pull n "someone" Open b True | n <- [7, 9, 10, 11, 12, 13]] <> [pull 8 "someone" Open a True])
+                    ]
+            , threads = threadsOf [thread n "someone" PullThread ThreadOpen late | n <- [7 .. 12]]
+            , reviews =
+                Map.fromList $
+                    [ ((upstream, ForgeNumber n), [reviewBy 1 "me" Commented (Just a) (minutes (-(24 * 60)) (utc 1 0)), reviewBy 2 "me" ChangesRequested (Just a) (utc 1 0)])
+                    | n <- [7, 8, 13]
+                    ]
+                        <> [((upstream, ForgeNumber 11), [reviewBy 3 "me" Approved (Just a) (utc 2 0), reviewBy 4 "me" ChangesRequested (Just b) (utc 1 0)])]
+                        <> [((upstream, ForgeNumber n), [reviewBy 5 "other" Approved (Just a) (utc 1 0)]) | n <- [9, 10, 12]]
+            }
+    -- The window starts after every review, as the old test's did.
+    headInput =
+        baseInput
+            { sinceOverride = Just $ utc 5 0
+            , watchlist =
+                parseWatchlist $
+                    T.unlines
+                        [ "7 CR 2026-12-07 (x)"
+                        , "8 CR 2026-12-07 (x)"
+                        , "11 approved 2026-12-07 (x)"
+                        , "9 commented 2026-12-06 (x)"
+                        , "10 approved 9a9b665c 2026-12-07 (x)"
+                        , "12 approved (dd62ac0e) 2026-12-07"
+                        , "13 CR 2026-12-07 (x)"
+                        ]
+            }
+
+
+-- | The guards beyond the old scripts' tests.
+scenarios :: TestTree
+scenarios =
+    testGroup
+        "scenarios"
+        [ testCase "a conflict is two false reads in a row; a true read resets it" $ do
+            let world m = baseWorld {pulls = Map.fromList [(upstream, [pull 5 "me" Open (fullSha "aa") m])]}
+            (r1, s1, _) <- check (world False) baseInput emptyState
+            map (.mergeability) r1.merges @?= [Unknown]
+            (r2, s2, _) <- check (world False) baseInput s1
+            map (.mergeability) r2.merges @?= [Conflicting]
+            (r3, s3, _) <- check (world True) baseInput s2
+            r3.merges @?= []
+            (r4, _, _) <- check (world False) baseInput s3
+            map (.mergeability) r4.merges @?= [Unknown]
+        , testCase "an entry in two checks' windows is reported once; a new one still is" $ do
+            let world extra =
+                    baseWorld
+                        { threads = threadsOf [thread 5 "me" PullThread ThreadOpen late]
+                        , timelines = timelinesOf [(5, [entry 1 (Just "bob") (utc 10 5) $ CommentAdded "one"] <> extra)]
+                        }
+                overlapping = baseInput {sinceOverride = Just $ utc 10 0}
+            (r1, s1, _) <- check (world []) overlapping emptyState
+            length r1.threads @?= 1
+            (r2, s2, _) <- check (world []) overlapping s1
+            r2.threads @?= []
+            (r3, _, _) <- check (world [entry 2 (Just "bob") (utc 10 6) $ CommentAdded "two"]) overlapping s2
+            assertContains "bob: two" $ renderWatch r3
+            assertNotContains "bob: one" $ renderWatch r3
+        , testCase "our own comments and pushes are not news; others' are" $ do
+            let world =
+                    baseWorld
+                        { threads = threadsOf [thread 5 "me" PullThread ThreadOpen late]
+                        , timelines =
+                            timelinesOf
+                                [
+                                    ( 5
+                                    ,
+                                        [ entry 1 (Just "me") (utc 10 1) $ CommentAdded "mine"
+                                        , entry 2 (Just "me") (utc 10 2) $ HeadPushed $ Push False [fullSha "aa"]
+                                        , entry 3 (Just "maint") (utc 10 3) $ HeadPushed $ Push True [fullSha "aa", fullSha "bb"]
+                                        ]
+                                    )
+                                ]
+                        }
+            (report, _, _) <- check world baseInput emptyState
+            let text = renderWatch report
+            assertNotContains "mine" text
+            assertNotContains "me: 1 commit" text
+            assertContains "push 2026-12-08T10:03:00Z maint: 2 commit(s), forced" text
+        , testCase "state changes name who made them, ours included" $ do
+            let world =
+                    baseWorld
+                        { threads = threadsOf [thread 5 "me" PullThread ThreadClosed late, thread 6 "x" IssueThread ThreadOpen late]
+                        , timelines =
+                            timelinesOf
+                                [ (5, [entry 1 (Just "maint") (utc 10 1) StateMerged])
+                                , (6, [entry 2 (Just "me") (utc 10 2) StateClosed, entry 3 (Just "x") (utc 10 3) StateReopened])
+                                ]
+                        }
+            (report, _, _) <- check world baseInput {extra = [ForgeNumber 6]} emptyState
+            let text = renderWatch report
+            assertContains "== #5\nstate merged 2026-12-08T10:01:00Z by maint" text
+            assertContains "state closed 2026-12-08T10:02:00Z by me\nstate reopened 2026-12-08T10:03:00Z by x" text
+        , testCase "others' new reviews, with their diff-line comments; old and our reviews are not" $ do
+            let carol = (reviewBy 10 "carol" ChangesRequested (Just $ fullSha "aa") (utc 10 5)) {codeComments = 2}
+                world =
+                    baseWorld
+                        { threads = threadsOf [thread 5 "me" PullThread ThreadOpen late]
+                        , reviews =
+                            Map.fromList
+                                [
+                                    ( (upstream, ForgeNumber 5)
+                                    ,
+                                        [ reviewBy 9 "carol" Approved (Just $ fullSha "aa") (utc 9 0)
+                                        , carol
+                                        , reviewBy 11 "me" Commented (Just $ fullSha "aa") (utc 10 6)
+                                        , (reviewBy 12 "dave" PendingReview Nothing (utc 10 7)) {submittedAt = Nothing}
+                                        ]
+                                    )
+                                ]
+                        , reviewComments =
+                            Map.fromList
+                                [
+                                    ( (upstream, ForgeNumber 5, ReviewId 10)
+                                    ,
+                                        [ lineComment 1 10 "carol" "src/a.rs" (OnNewLine 11) 0 "here" (utc 10 4)
+                                        , lineComment 2 10 "carol" "src/a.rs" (OnOldLine 40) 1 "gone" (utc 10 4)
+                                        ]
+                                    )
+                                ]
+                        }
+            (report, _, calls) <- check world baseInput {sinceOverride = Just $ utc 10 0} emptyState
+            let text = renderWatch report
+            assertContains "review 2026-12-08T10:05:00Z carol CHANGES_REQUESTED: review 10\nline 2026-12-08T10:04:00Z carol src/a.rs:11: here\nline 2026-12-08T10:04:00Z carol src/a.rs:40 (old): gone" text
+            assertNotContains ": review 9\n" text
+            assertNotContains ": review 11\n" text
+            assertNotContains "dave" text
+            [r | ListedReviewComments _ r <- calls] @?= [ReviewId 10]
+        , testCase "a failed call fails the check" $ do
+            let world = baseWorld {blockedBy = Just $ ServerError (apiPath ["user"]) 502}
+                (result, _, _) = runPureEff $ runFake world $ program baseInput emptyState
+            assertLeft result >>= (@?= WatchApi (ServerError (apiPath ["user"]) 502))
+        ]
+
+
+-- | One check through the real interpreters on the local server, serving
+-- the fixtures; the fake, holding the same fixtures, gives the same
+-- report and state.
+throughTheServer :: TestTree
+throughTheServer =
+    testCase "watchOnce through the real interpreters matches the fake on the fixtures" $ do
+        pullRaw <- fixtureFile "pull-branch.json"
+        threadsRaw <- fixtureFile "issues-updated.json"
+        timelineRaw <- fixtureFile "timeline.json"
+        reviewsRaw <- fixtureFile "reviews.json"
+        commentsRaw <- fixtureFile "review-comments.json"
+        open <- decoded decodePull pullRaw
+        threads <- decoded (arrayOf decodeThread) threadsRaw
+        timeline <- decoded (arrayOf decodeTimelineEntry) timelineRaw
+        reviews <- decoded (arrayOf decodeReview) reviewsRaw
+        comments <- decoded (arrayOf decodeReviewComment) commentsRaw
+        let me = Login "author-a"
+            input =
+                WatchInput
+                    { repo = upstream
+                    , owner = me
+                    , watchlist = []
+                    , extra = [ForgeNumber 14]
+                    , now = utc 12 0
+                    , sinceOverride = Just $ utc 0 0
+                    }
+            world =
+                emptyWorld
+                    { user = Right me
+                    , pulls = Map.fromList [(upstream, [open])]
+                    , threads = Map.fromList [(upstream, threads)]
+                    , timelines = Map.fromList [((upstream, ForgeNumber 12), timeline)]
+                    , reviews = Map.fromList [((upstream, ForgeNumber 12), reviews)]
+                    , reviewComments = Map.fromList [((upstream, ForgeNumber 12, ReviewId 6495), comments)]
+                    }
+            listing = jsonReply status200 [("x-total-count", "1")]
+            counted n = jsonReply status200 [("x-total-count", n)]
+            handler r = pure $ case drop 2 r.path of
+                ["user"] -> jsonReply status200 [] "{\"login\":\"author-a\"}"
+                ["repos", "upstream", "game", "pulls"]
+                    | "poster=author-a" `BS.isInfixOf` r.query -> listing $ "[" <> pullRaw <> "]"
+                ["repos", "upstream", "game", "issues"] -> counted "3" threadsRaw
+                ["repos", "upstream", "game", "issues", "12", "timeline"] -> counted "9" timelineRaw
+                ["repos", "upstream", "game", "issues", _, "timeline"] -> counted "0" "null"
+                ["repos", "upstream", "game", "pulls", "12", "reviews"] -> counted "5" reviewsRaw
+                ["repos", "upstream", "game", "pulls", "12", "reviews", "6495", "comments"] -> counted "2" commentsRaw
+                _ -> jsonReply status404 [] "{\"message\":\"not found\"}"
+        real <- withFixture handler $ \port seen -> do
+            client <- testClient port (Just testToken)
+            (result, _) <-
+                runEff $
+                    runLogCollect $
+                        runServerHttp client $
+                            runPullsHttp client $
+                                runIssuesHttp client $
+                                    runTimelineHttp client $
+                                        runReviewsHttp client $
+                                            watchOnce input emptyState
+            requests <- seen
+            mapM_ (\req -> assertNotContains "404" $ T.pack $ show req.path) requests
+            pure result
+        let (fake, _, _) = runPureEff $ runFake world $ program input emptyState
+        real @?= fake
+        (report, _) <- assertRight real
+        let text = renderWatch report
+        -- 12 is ours and updated; 13 is someone else's; 14 is named.
+        map (.number) report.threads @?= [ForgeNumber 12]
+        assertContains "comment 2026-12-09T22:01:51Z reviewer-c: Did you try the other path?" text
+        assertContains "review 2026-12-09T17:49:49Z reviewer-b COMMENTED: " text
+        assertContains "push 2026-12-09T22:38:45Z person-e: 2 commit(s)" text
+        assertContains "state merged 2026-12-09T23:06:55Z by maintainer-d" text
+        -- The review's diff-line comments are ours, so not news.
+        assertNotContains "line " text
+
+
+-- | Run a check on the fake forge.
+check :: World -> WatchInput -> WatchState -> IO (WatchReport, WatchState, [FakeCall])
+check world input state = do
+    let (result, _, calls) = runPureEff $ runFake world $ program input state
+    (report, state') <- assertRight result
+    pure (report, state', calls)
+
+
+program
+    :: WatchInput
+    -> WatchState
+    -> Eff '[State World, State [FakeCall]] (Either WatchError (WatchReport, WatchState))
+program input state =
+    runServerFake $
+        runPullsFake $
+            runIssuesFake $
+                runTimelineFake $
+                    runReviewsFake $
+                        watchOnce input state
+
+
+-- | 'waitForNews' over scripted checks: the result, the checks made and
+-- the pauses taken.
+scripted :: [WatchReport] -> (Either () WatchReport, Int, Int)
+scripted reports =
+    let (result, (rest, pauses)) = S.runState (waitForNews pause next) (reports, 0 :: Int)
+     in (result, length reports - length rest, pauses)
+  where
+    pause = S.modify $ \(rs, p) -> (rs, p + 1)
+    next =
+        S.state $ \(rs, p) -> case rs of
+            r : more -> (Right r, (more, p))
+            [] -> (Left (), ([], p))
+
+
+-- | A world where we are @me@, with one open pull request of ours, 5, not
+-- updated.
+baseWorld :: World
+baseWorld = emptyWorld {user = Right $ Login "me", pulls = Map.fromList [(upstream, [pull 5 "me" Open (fullSha "aa") True])]}
+
+
+baseInput :: WatchInput
+baseInput =
+    WatchInput
+        { repo = upstream
+        , owner = Login "me"
+        , watchlist = []
+        , extra = []
+        , now = utc 12 0
+        , sinceOverride = Nothing
+        }
+
+
+-- | After every time the tests use for events.
+late :: UTCTime
+late = utc 23 0
+
+
+threadsOf :: [Thread] -> Map.Map RepoRef [Thread]
+threadsOf ts = Map.fromList [(upstream, ts)]
+
+
+timelinesOf :: [(Natural, [TimelineEntry])] -> Map.Map (RepoRef, ForgeNumber) [TimelineEntry]
+timelinesOf entries = Map.fromList [((upstream, ForgeNumber n), es) | (n, es) <- entries]
+
+
+reportWith :: [WatchItem] -> WatchReport
+reportWith items =
+    WatchReport
+        { since = utc 1 0
+        , watched = [ForgeNumber 1]
+        , threads = [ThreadNews (ForgeNumber 1) ne | Just ne <- [NE.nonEmpty items]]
+        , merges = []
+        }
+
+
+branch :: Text -> BranchName
+branch = BranchName
+
+
+decoded :: (Value -> Parser a) -> LBS.ByteString -> IO a
+decoded decode raw = do
+    value <- assertRight $ eitherDecode raw
+    assertRight $ parseEither decode value
+
+
+-- | Every non-null entry of an array, as a listing reads it.
+arrayOf :: (Value -> Parser a) -> Value -> Parser [a]
+arrayOf decode = Aeson.withArray "array" $ traverse decode . filter (/= Aeson.Null) . toList
+
+
+-- | A fresh directory under the system's temporary directory, removed
+-- after.
+withTempDir :: (FilePath -> IO a) -> IO a
+withTempDir = withSystemTempDirectory "larp-tools-test"

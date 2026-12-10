@@ -52,6 +52,7 @@ library:
         - containers < 1
         - cmdargs >= 0.10 && < 1
         - directory < 2
+        - filepath < 2
         - effectful-core >= 2.6 && < 3
         - http-client >= 0.7.17 && < 0.8
         - http-link-header >= 1.2 && < 2
@@ -63,6 +64,7 @@ library:
         - text >= 2 && < 3
         - time < 2
         - toml-parser >= 2 && < 3
+        - transformers < 1
         - typed-process < 1
 
 executables:
@@ -92,6 +94,8 @@ tests:
             - aeson
             - bytestring
             - containers
+            - temporary
+            - transformers
             - effectful-core
             - hedgehog >= 1.4 && < 2
             - http-client

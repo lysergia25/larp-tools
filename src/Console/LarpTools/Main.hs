@@ -6,9 +6,12 @@ module Console.LarpTools.Main
     ( run
     ) where
 
+import Control.Concurrent (threadDelay)
+import Control.Exception (IOException, try)
 import Control.Monad (when)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
+import Data.Time (getCurrentTime)
 import Data.Traversable (for)
 import Effectful (runEff)
 import System.Environment (getArgs)
@@ -18,10 +21,11 @@ import System.IO (stderr)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import LarpTools.Cli (Command (..), DoctorScope (..), Invocation (..), Parsed (..), parseArgs)
+import LarpTools.Cli (Command (..), DoctorScope (..), Invocation (..), Parsed (..), WatchOptions (..), parseArgs)
 import LarpTools.Config
     ( Config (..)
     , HostConfig (..)
+    , Repos (..)
     , defaultConfigPath
     , describeConfigError
     , hostList
@@ -31,16 +35,32 @@ import LarpTools.Config
     )
 import LarpTools.Config.Token (Token, readToken)
 import LarpTools.Doctor (DoctorInput (..), DoctorReport, TokenStatus (..), doctor, doctorPassed, renderDoctor)
+import LarpTools.Forge.Effect.Issues (runIssuesHttp)
+import LarpTools.Forge.Effect.Pulls (runPullsHttp)
+import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
 import LarpTools.Forge.Effect.Server (runServerHttp)
+import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
 import LarpTools.Forge.Http (Client, ClientSettings (..), newClient, systemClock)
 import LarpTools.Forge.Http.Retry (defaultRetryPolicy)
-import LarpTools.Forge.Types (HostId (..))
+import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..))
 import LarpTools.Git (runGitProcess)
 import LarpTools.Log (runLogStderr)
+import LarpTools.Watch
+    ( WatchError (..)
+    , WatchInput (..)
+    , describeWatchError
+    , parseWatchlist
+    , renderWatch
+    , waitForNews
+    , watchExitCode
+    , watchOnce
+    )
+import LarpTools.Watch.State (loadState, saveState, stateFilePath)
 
 
 -- | Run the tool with the process's arguments. Exit codes: 0 done and every
--- check passed, 1 a check failed, 2 a usage or config error.
+-- check passed, 1 a check failed (doctor) or the command failed (watch),
+-- 2 a usage or config error.
 run :: IO ()
 run =
     getArgs >>= \args -> case parseArgs args of
@@ -66,6 +86,59 @@ runInvocation invocation = do
                 T.putStr $ renderDoctor report
                 pure $ doctorPassed report
             exitWith $ if and passed then ExitSuccess else ExitFailure 1
+        Watch options -> watchHost invocation options selected
+
+
+-- | Run @watch@ on a host: one check, or checks every so many seconds
+-- until one is news. Each check loads the state, runs, and saves the
+-- state; a failed check leaves it as it was.
+watchHost :: Invocation -> WatchOptions -> HostConfig -> IO ()
+watchHost invocation options host = do
+    watchlist <- case options.watchlistFile of
+        Nothing -> pure []
+        Just file ->
+            try (T.readFile file) >>= \case
+                Left (e :: IOException) -> failWith $ "watch: --watchlist: " <> T.pack (show e)
+                Right text -> pure $ parseWatchlist text
+    found <- readToken host.tokenEnv host.tokenFrom
+    client <- clientFor host $ fst <$> either (const Nothing) Just found
+    statePath <- stateFilePath host.hostId
+    let check = do
+            now <- getCurrentTime
+            let input =
+                    WatchInput
+                        { repo = host.repos.upstream
+                        , owner = Login host.repos.fork.owner.unOwner
+                        , watchlist
+                        , extra = options.extra
+                        , now
+                        , sinceOverride = options.sinceTime
+                        }
+            loadState statePath >>= \case
+                Left why -> pure $ Left $ WatchStateUnreadable why
+                Right state ->
+                    runEff
+                        ( runLogStderr invocation.verbosity
+                            . runServerHttp client
+                            . runPullsHttp client
+                            . runIssuesHttp client
+                            . runTimelineHttp client
+                            . runReviewsHttp client
+                            $ watchOnce input state
+                        )
+                        >>= \case
+                            Left failure -> pure $ Left failure
+                            Right (report, state') ->
+                                either (Left . WatchStateUnwritable) (const $ Right report)
+                                    <$> saveState statePath state'
+    result <- case options.waitSeconds of
+        Nothing -> check
+        Just secs -> waitForNews (threadDelay $ fromIntegral secs * 1_000_000) check
+    case result of
+        Left failure -> do
+            T.hPutStrLn stderr $ "larp-tools: watch: " <> describeWatchError failure
+            exitWith $ ExitFailure $ watchExitCode failure
+        Right report -> T.putStr $ renderWatch report
 
 
 -- | Run the doctor's checks on one host, with that host's token.
