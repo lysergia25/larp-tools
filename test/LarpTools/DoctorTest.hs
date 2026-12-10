@@ -14,7 +14,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Assert (assertContains, assertRight)
-import LarpTools.Config (Config (..), HostConfig (..), Repos (..), parseConfig)
+import LarpTools.Config (Config (..), HostConfig (..), Repos (..), parseConfig, selectHost)
 import LarpTools.Config.Token (EnvVar (..), TokenError (..), TokenOrigin (..))
 import LarpTools.Doctor
     ( Check (..)
@@ -105,17 +105,18 @@ doctorInput token = do
         assertRight $
             parseConfig $
                 T.unlines
-                    [ "[host]"
-                    , "id = \"h\""
+                    [ "default-host = \"h\""
+                    , "[hosts.h]"
                     , "url = \"https://forge.test\""
                     , "token-env = \"T\""
-                    , "[repos]"
+                    , "[hosts.h.repos]"
                     , "upstream = \"o/u\""
                     , "fork = \"o/f\""
                     ]
+    host <- assertRight $ selectHost Nothing config.hosts
     -- The fake's remote is keyed by the URL the doctor derives.
-    repoGitUrl config.host.baseUrl config.repos.fork @?= "https://forge.test/o/f.git"
-    pure DoctorInput {configPath = "config.toml", config, token}
+    repoGitUrl host.baseUrl host.repos.fork @?= "https://forge.test/o/f.git"
+    pure DoctorInput {configPath = "config.toml", host, token}
 
 
 -- | The named check's outcome.

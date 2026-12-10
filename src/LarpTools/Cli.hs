@@ -7,6 +7,7 @@ in this module, and the rest of the tool sees only 'Invocation'.
 module LarpTools.Cli
     ( Invocation (..)
     , Command (..)
+    , DoctorScope (..)
     , Parsed (..)
     , parseArgs
     ) where
@@ -26,8 +27,10 @@ import System.Console.CmdArgs.Explicit
     )
 import System.Console.CmdArgs.Implicit (Ann, CmdArgs (..), cmdArgsMode_)
 
+import Data.Text qualified as T
 import System.Console.CmdArgs.Implicit qualified as CmdArgs
 
+import LarpTools.Forge.Types (HostId (..))
 import LarpTools.Log (Verbosity (..))
 import Paths_larp_tools (version)
 
@@ -36,6 +39,8 @@ import Paths_larp_tools (version)
 data Invocation = Invocation
     { configFile :: Maybe FilePath
     -- ^ Instead of the default config path.
+    , selectedHost :: Maybe HostId
+    -- ^ Instead of the config's default host.
     , verbosity :: Verbosity
     , command :: Command
     }
@@ -43,9 +48,18 @@ data Invocation = Invocation
 
 
 -- | The commands.
-data Command
+newtype Command
     = -- | Check config, token, git and the API, and report a challenge.
-      Doctor
+      Doctor DoctorScope
+    deriving stock (Eq, Show)
+
+
+-- | Which hosts @doctor@ checks.
+data DoctorScope
+    = -- | The one the run uses: @--host@, or the default.
+      SelectedHost
+    | -- | Every configured host.
+      AllHosts
     deriving stock (Eq, Show)
 
 
@@ -58,30 +72,45 @@ data Parsed
 
 -- | Parse the arguments; 'Left' carries cmdargs' message for a usage error.
 parseArgs :: [String] -> Either String Parsed
-parseArgs argv = toParsed <$> process argsMode argv
+parseArgs argv = process argsMode argv >>= toParsed
   where
     toParsed parsed = case (cmdArgsHelp parsed, cmdArgsVersion parsed) of
-        (Just help, _) -> ShowText help
-        (_, Just v) -> ShowText v
-        _ -> Run $ toInvocation $ cmdArgsValue parsed
+        (Just help, _) -> Right $ ShowText help
+        (_, Just v) -> Right $ ShowText v
+        _ -> Run <$> toInvocation (cmdArgsValue parsed)
 
 
 -- | cmdargs' view: one record per command.
 data Args = DoctorArgs
     { config :: Maybe FilePath
+    , host :: Maybe String
     , verbose :: Bool
+    , all_hosts :: Bool
     }
     deriving stock (Data, Show)
 
 
-toInvocation :: Args -> Invocation
+-- | The checks cmdargs cannot express: options that exclude each other.
+toInvocation :: Args -> Either String Invocation
 toInvocation = \case
-    DoctorArgs {config, verbose} ->
-        Invocation
-            { configFile = config
-            , verbosity = if verbose then Verbose else Quiet
-            , command = Doctor
-            }
+    DoctorArgs {config, host, verbose, all_hosts}
+        | all_hosts && isJust host -> Left "doctor: give --host or --all-hosts, not both"
+        | otherwise ->
+            Right $
+                common config host verbose $
+                    Doctor $
+                        if all_hosts then AllHosts else SelectedHost
+
+
+-- | The options every command shares, around its command.
+common :: Maybe FilePath -> Maybe String -> Bool -> Command -> Invocation
+common config host verbose command =
+    Invocation
+        { configFile = config
+        , selectedHost = HostId . T.pack <$> host
+        , verbosity = if verbose then Verbose else Quiet
+        , command
+        }
 
 
 -- | @larp-tools COMMAND ...@. cmdargs treats a one-element 'modes_' as a
@@ -119,12 +148,19 @@ commandMode = cmdArgsMode_
 doctorAnnotation :: Annotate Ann
 doctorAnnotation =
     record
-        DoctorArgs {config = Nothing, verbose = False}
-        [ config := Nothing
-            += CmdArgs.help "Config file (default: $XDG_CONFIG_HOME/larp-tools/config.toml)"
-            += CmdArgs.typFile
-        , verbose := False += CmdArgs.help "Log each request to stderr"
+        DoctorArgs {config = Nothing, host = Nothing, verbose = False, all_hosts = False}
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , all_hosts := False += CmdArgs.help "Check every configured host, not only one"
         ]
         += CmdArgs.help "Check the config, the token, git and the API; report a Cloudflare challenge"
         += CmdArgs.program "larp-tools doctor"
         += CmdArgs.summary ("larp-tools " <> showVersion version)
+
+
+-- | The shared options' help.
+configHelp, hostHelp, verboseHelp :: Ann
+configHelp = CmdArgs.help "Config file (default: $XDG_CONFIG_HOME/larp-tools/config.toml)"
+hostHelp = CmdArgs.help "The configured host to use (default: the config's default-host)"
+verboseHelp = CmdArgs.help "Log each request to stderr"

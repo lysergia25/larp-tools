@@ -1,10 +1,18 @@
-{- | The tool's configuration: one Forgejo host and the two repositories the
-work concerns, read from a TOML file. Every value is validated as it is
-read, and unknown keys are refused, so a typo fails at start rather than
+{- | The tool's configuration: the Forgejo hosts, each with the two
+repositories the work concerns there, and which host a run uses by
+default; read from a TOML file. Every value is validated as it is read,
+and unknown keys are refused, so a typo fails at start rather than
 silently falling back to a default. @config.example.toml@ shows every key.
+The first, single-host shape (@[host]@ and @[repos]@) is still read, as
+one host that is the default.
 -}
 module LarpTools.Config
     ( Config (..)
+    , Hosts
+    , mkHosts
+    , defaultHostId
+    , hostList
+    , selectHost
     , HostConfig (..)
     , Repos (..)
     , Spacing
@@ -19,8 +27,10 @@ module LarpTools.Config
     ) where
 
 import Control.Exception (IOException, try)
+import Control.Monad (when)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (fromMaybe)
+import Data.Map.Strict (Map)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime)
 import Data.Version (showVersion)
@@ -31,13 +41,16 @@ import Toml.Schema
     , Matcher
     , ParseTable
     , Value'
+    , mapOf
     , optKeyOf
     , parseTableFromValue
     , reqKey
     , reqKeyOf
     )
+import Toml.Schema.ParseTable (KeyAlt (..), liftMatcher, pickKey)
 
 import Data.List.NonEmpty qualified as NE
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
@@ -55,16 +68,62 @@ import Paths_larp_tools (version)
 
 
 -- | The whole file.
-data Config = Config
-    { host :: HostConfig
-    , repos :: Repos
+newtype Config = Config
+    { hosts :: Hosts
     }
     deriving stock (Eq, Show)
 
 
--- | The forge host (the @[host]@ table).
+-- | The configured hosts and the default among them; built by 'mkHosts',
+-- so the default is always one of the hosts.
+data Hosts = Hosts
+    { byId :: Map Text HostConfig
+    , defaultId :: HostId
+    }
+    deriving stock (Eq, Show)
+
+
+-- | Hosts from their configs and the default's id. Refuses a repeated id
+-- and a default that names no host.
+mkHosts :: NonEmpty HostConfig -> HostId -> Either Text Hosts
+mkHosts configs defaultId
+    | Map.size byId /= length configs = Left "a host id is given twice"
+    | not (Map.member defaultId.unHostId byId) =
+        Left $ "default-host " <> defaultId.unHostId <> " is not a host; " <> knownIds byId
+    | otherwise = Right Hosts {byId, defaultId}
+  where
+    byId = Map.fromList [(c.hostId.unHostId, c) | c <- NE.toList configs]
+
+
+-- | The host a run uses when @--host@ is not given.
+defaultHostId :: Hosts -> HostId
+defaultHostId hosts = hosts.defaultId
+
+
+-- | Every host, by id.
+hostList :: Hosts -> NonEmpty HostConfig
+hostList hosts = NE.fromList $ Map.elems hosts.byId
+
+
+-- | The named host, or the default for 'Nothing'. An unknown id is
+-- 'UnknownHost', listing the known ones.
+selectHost :: Maybe HostId -> Hosts -> Either ConfigError HostConfig
+selectHost wanted hosts =
+    maybe (Left $ UnknownHost hostId $ map HostId $ Map.keys hosts.byId) Right $
+        Map.lookup hostId.unHostId hosts.byId
+  where
+    hostId = fromMaybe hosts.defaultId wanted
+
+
+-- | "known hosts: a, b".
+knownIds :: Map Text a -> Text
+knownIds byId = "known hosts: " <> T.intercalate ", " (Map.keys byId)
+
+
+-- | One forge host (a @[hosts.<id>]@ table) and its repositories.
 data HostConfig = HostConfig
     { hostId :: HostId
+    -- ^ The table's key; error messages use it.
     , baseUrl :: BaseUrl
     , tokenEnv :: EnvVar
     -- ^ The variable that holds the token; the token itself is never in
@@ -73,11 +132,12 @@ data HostConfig = HostConfig
     -- ^ Where to look for that variable, in order.
     , userAgent :: UserAgent
     , spacing :: Spacing
+    , repos :: Repos
     }
     deriving stock (Eq, Show)
 
 
--- | The repositories (the @[repos]@ table).
+-- | A host's repositories (its @repos@ table).
 data Repos = Repos
     { upstream :: RepoRef
     -- ^ Where pull requests go.
@@ -122,6 +182,8 @@ data ConfigError
     | ConfigUnreadable FilePath Text
     | -- | The file is not valid TOML, or not the schema; every problem found.
       ConfigInvalid FilePath [Text]
+    | -- | @--host@ named no configured host: the name, then the known ones.
+      UnknownHost HostId [HostId]
     deriving stock (Eq, Show)
 
 
@@ -131,6 +193,11 @@ describeConfigError = \case
     ConfigMissing path -> "no config at " <> T.pack path <> " (see config.example.toml)"
     ConfigUnreadable path why -> T.pack path <> ": " <> why
     ConfigInvalid path problems -> T.intercalate "\n" $ map ((T.pack path <> ": ") <>) problems
+    UnknownHost wanted known ->
+        "no host "
+            <> wanted.unHostId
+            <> " in the config; known hosts: "
+            <> T.intercalate ", " (map (.unHostId) known)
 
 
 -- | Read and validate the file.
@@ -159,23 +226,57 @@ newtype ConfigFile = ConfigFile Config
 
 
 instance FromValue ConfigFile where
-    fromValue =
-        parseTableFromValue $
-            fmap ConfigFile $
-                Config
-                    <$> reqKeyOf "host" (parseTableFromValue hostTable)
-                    <*> reqKeyOf "repos" (parseTableFromValue reposTable)
+    fromValue = parseTableFromValue $ ConfigFile <$> configTable
 
 
-hostTable :: ParseTable l HostConfig
-hostTable = do
+-- | The current shape (@default-host@ and @[hosts.<id>]@ tables), or the
+-- first one (@[host]@ with an @id@, and @[repos]@) read as a single host
+-- that is the default.
+configTable :: ParseTable l Config
+configTable =
+    pickKey
+        [ Key "hosts" $ pure . Left
+        , Key "host" $ pure . Right
+        , Else $ fail "give default-host and [hosts.<id>] tables (see config.example.toml)"
+        ]
+        >>= \case
+            Left hostsValue -> do
+                legacy <- optKeyOf "host" $ const $ pure ()
+                when (isJust legacy) $
+                    fail "give [hosts.<id>] tables or the single-host [host] table, not both"
+                defaultId <- HostId <$> reqKey "default-host"
+                byKey <- liftMatcher $ mapOf (\_ key -> pure key) (parseTableFromValue . hostTable . HostId) hostsValue
+                configs <- maybe (fail "[hosts] is empty: give at least one host") pure $ NE.nonEmpty $ Map.elems byKey
+                either (fail . T.unpack) (pure . Config) $ mkHosts configs defaultId
+            Right hostValue -> do
+                repos <- reqKeyOf "repos" $ parseTableFromValue reposTable
+                config <- liftMatcher $ parseTableFromValue (legacyHostTable repos) hostValue
+                either (fail . T.unpack) (pure . Config) $ mkHosts (config :| []) config.hostId
+
+
+-- | A @[hosts.<id>]@ table: the connection keys and a @repos@ table.
+hostTable :: HostId -> ParseTable l HostConfig
+hostTable hostId = do
+    repos <- reqKeyOf "repos" $ parseTableFromValue reposTable
+    hostFields hostId repos
+
+
+-- | The first shape's @[host]@ table, which names itself with @id@.
+legacyHostTable :: Repos -> ParseTable l HostConfig
+legacyHostTable repos = do
     hostId <- HostId <$> reqKey "id"
+    hostFields hostId repos
+
+
+-- | The keys every host table has.
+hostFields :: HostId -> Repos -> ParseTable l HostConfig
+hostFields hostId repos = do
     baseUrl <- reqKeyOf "url" $ validated mkBaseUrl
     tokenEnv <- EnvVar <$> reqKey "token-env"
     tokenFrom <- fromMaybe (FromEnv :| []) <$> optKeyOf "token-from" tokenOrigins
     userAgent <- fromMaybe defaultUserAgent <$> optKeyOf "user-agent" (validated mkUserAgent)
     spacing <- fromMaybe minimumSpacing <$> optKeyOf "spacing-ms" spacingFromMs
-    pure HostConfig {hostId, baseUrl, tokenEnv, tokenFrom, userAgent, spacing}
+    pure HostConfig {hostId, baseUrl, tokenEnv, tokenFrom, userAgent, spacing, repos}
 
 
 -- | @token-from@: a non-empty list of @"env"@ and @"zshrc-local"@.

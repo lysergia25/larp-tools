@@ -5,8 +5,14 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
 
 - Repository: this checkout; remote `origin` is
   `https://larp.exzotikfruit.com/user01/larp-tools.git` (Forgejo).
-- The forge: `https://larp.exzotikfruit.com`, API under `/api/v1`. Upstream
-  is `larpcity/larp`, the owner's fork `user01/larp`.
+- The forges: the config names several hosts (`[hosts.<id>]`) and a
+  `default-host`; `--host ID` picks another for one run. Today `exzotik`
+  (`https://larp.exzotikfruit.com`: upstream `larpcity/larp`, the owner's
+  fork `user01/larp`) is the default, and `gtahub` (`https://git.gtahub.st`:
+  upstream `gamingwithhomie69/larpcity`, fork `Lysergia/larpcity`) is the
+  other. API under `/api/v1` on each.
+- `README.md` is for people installing and running the tool; keep its
+  command list and install steps current too.
 - Keep this file current in the same commit as any change it describes.
 
 ## Rules
@@ -22,8 +28,11 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
   Cloudflare in front of the host challenges curl's default agent, no
   agent, and browser agents (`cf-mitigated: challenge`, HTTP 403). Never
   send a browser-like agent; config validation refuses one.
-- Forgejo only: one host, one `ForgeNumber`. No GitHub API, no number
-  mapping.
+- Forgejo only: one host per run, one `ForgeNumber`. No GitHub API, no
+  number mapping. gtahub renumbered imported pull requests above GitHub's
+  #4064 by +1 (exzotik keeps GitHub's numbers); no command needs that yet,
+  so the config has no field for it. A command that turns imported text's
+  numbers into links adds a per-host field then.
 - Writes to the forge (POST, PATCH, PUT, DELETE) need the owner's go. Live
   checks are GETs, few, spaced at least 0.3 s apart.
 
@@ -33,6 +42,7 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
 flake.nix  flake.lock        every build, check, formatter and the dev shell
 package.yaml                 hpack; larp-tools.cabal is generated and committed
 config.example.toml          every config key, with its meaning
+README.md                    for people: commands, install, configure
 app/Main.hs                  calls Console.LarpTools.Main.run
 src/                         the library (tour below)
 test/                        one tasty suite; fixtures in test/fixtures/
@@ -43,9 +53,10 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
 ## Architecture, top down
 
 - `Console.LarpTools.Main`: parse the command line (`LarpTools.Cli`), load
-  the config (`LarpTools.Config`) and the token, build the real
-  interpreters, run the command, print, exit (0 ok, 1 a check failed, 2
-  usage or config error).
+  the config (`LarpTools.Config`), select the host (`selectHost`: `--host`
+  or `default-host`; an unknown id lists the known ones), read that host's
+  token, build the real interpreters, run the command, print, exit (0 ok,
+  1 a check failed, 2 usage or config error).
 - Commands are functions over effects. `LarpTools.Doctor.doctor` needs
   `Server` and `Git` and nothing else, so it cannot touch pulls, reviews or
   releases. Commands return typed reports; rendering is a separate pure
@@ -102,6 +113,10 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
   heads whose repository is gone; `Publication` and `Channel` are the two
   independent release flags. Unknown enum values fail decoding by name.
 - Config keys are closed: an unknown key is an error, not a warning.
+  `Hosts` is built only by `mkHosts`, so the default is always a host.
+  The first single-host shape (`[host]` with `id`, and `[repos]`) still
+  parses, as one host that is the default; a file mixing both shapes is
+  refused.
 
 ## Checks
 
@@ -118,8 +133,8 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
   `cargo clippy --workspace --all-targets -- -D warnings`. GHC does not
   recompile for a flag change: add `-fforce-recomp` when checking with
   `--ghc-options=-Werror` locally.
-- Live: `larp-tools doctor --config config.example.toml` (two GETs and one
-  `git ls-remote`).
+- Live: `larp-tools doctor --all-hosts --config config.example.toml` (per
+  host, two GETs and one `git ls-remote`).
 
 ## Tests
 

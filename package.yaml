@@ -49,6 +49,7 @@ library:
         - aeson >= 2.2 && < 3
         - bytestring < 1
         - case-insensitive < 2
+        - containers < 1
         - cmdargs >= 0.10 && < 1
         - directory < 2
         - effectful-core >= 2.6 && < 3

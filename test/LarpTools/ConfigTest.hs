@@ -1,5 +1,7 @@
-{- | The config file: the example parses, and each validation refuses what
-it should with the same file otherwise valid (the positive control).
+{- | The config file: the example parses, the first single-host shape still
+does, hosts are selected by id with the default as fallback, and each
+validation refuses what it should with the same file otherwise valid (the
+positive control).
 -}
 module LarpTools.ConfigTest
     ( tests
@@ -17,11 +19,17 @@ import Data.Text.IO qualified as T
 import LarpTools.Assert (assertContains, assertLeft, assertRight)
 import LarpTools.Config
     ( Config (..)
+    , ConfigError (..)
     , HostConfig (..)
     , Repos (..)
+    , defaultHostId
     , defaultUserAgent
+    , describeConfigError
+    , hostList
     , minimumSpacing
+    , mkHosts
     , parseConfig
+    , selectHost
     , spacingSeconds
     )
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
@@ -41,14 +49,53 @@ tests =
         [ testCase "the example config parses to its values" $ do
             text <- T.readFile "config.example.toml"
             config <- assertRight $ parseConfig text
-            config.host.hostId @?= HostId "exzotik"
-            renderBaseUrl config.host.baseUrl @?= "https://larp.exzotikfruit.com"
-            config.host.tokenEnv @?= EnvVar "LARP_TOKEN"
-            config.host.tokenFrom @?= FromEnv :| [FromZshrcLocal]
-            config.host.userAgent @?= defaultUserAgent
-            config.host.spacing @?= minimumSpacing
-            config.repos.upstream @?= repo "larpcity/larp"
-            config.repos.fork @?= repo "user01/larp"
+            defaultHostId config.hosts @?= HostId "exzotik"
+            fmap (.hostId) (hostList config.hosts) @?= HostId "exzotik" :| [HostId "gtahub"]
+            exzotik <- assertRight $ selectHost Nothing config.hosts
+            exzotik.hostId @?= HostId "exzotik"
+            renderBaseUrl exzotik.baseUrl @?= "https://larp.exzotikfruit.com"
+            exzotik.tokenEnv @?= EnvVar "LARP_TOKEN"
+            exzotik.tokenFrom @?= FromEnv :| [FromZshrcLocal]
+            exzotik.userAgent @?= defaultUserAgent
+            exzotik.spacing @?= minimumSpacing
+            exzotik.repos.upstream @?= repo "larpcity/larp"
+            exzotik.repos.fork @?= repo "user01/larp"
+            gtahub <- assertRight $ selectHost (Just $ HostId "gtahub") config.hosts
+            renderBaseUrl gtahub.baseUrl @?= "https://git.gtahub.st"
+            gtahub.tokenEnv @?= EnvVar "GTAHUB_TOKEN"
+            gtahub.repos.upstream @?= repo "gamingwithhomie69/larpcity"
+            gtahub.repos.fork @?= repo "Lysergia/larpcity"
+        , testCase "the first single-host shape reads as one host that is the default" $ do
+            text <- T.readFile "test/fixtures/config-single-host.toml"
+            config <- assertRight $ parseConfig text
+            fmap (.hostId) (hostList config.hosts) @?= HostId "exzotik" :| []
+            host <- assertRight $ selectHost Nothing config.hosts
+            host.hostId @?= HostId "exzotik"
+            host.repos.fork @?= repo "user01/larp"
+            void (assertRight (selectHost (Just $ HostId "exzotik") config.hosts))
+        , testCase "both shapes at once are refused" $ do
+            single <- T.readFile "test/fixtures/config-single-host.toml"
+            errs <- assertLeft $ parseConfig $ single <> T.unlines ["[hosts.x]", "url = \"https://x.test\""]
+            assertContains "hosts" $ T.unlines errs
+        , testCase "an unknown --host is refused, listing the known hosts" $ do
+            config <- assertRight $ parseConfig twoHosts
+            err <- assertLeft $ selectHost (Just $ HostId "nope") config.hosts
+            err @?= UnknownHost (HostId "nope") [HostId "h", HostId "k"]
+            assertContains "known hosts: h, k" $ describeConfigError err
+            picked <- assertRight $ selectHost (Just $ HostId "k") config.hosts
+            picked.repos.fork @?= repo "o/k"
+            byDefault <- assertRight $ selectHost Nothing config.hosts
+            byDefault.hostId @?= HostId "h"
+        , testCase "a default-host that names no host is refused; a missing one too" $ do
+            errs <- assertLeft $ parseConfig $ T.replace "default-host = \"h\"" "default-host = \"z\"" minimal
+            assertContains "default-host z is not a host" $ T.unlines errs
+            void (assertLeft (parseConfig $ T.replace "default-host = \"h\"" "" minimal))
+        , testCase "mkHosts refuses one id twice; distinct ids pass (control)" $ do
+            config <- assertRight $ parseConfig twoHosts
+            let h :| rest = hostList config.hosts
+            errs <- assertLeft $ mkHosts (h :| [h]) h.hostId
+            assertContains "given twice" errs
+            void (assertRight (mkHosts (h :| rest) h.hostId))
         , testCase "the minimal config parses (positive control for the refusals)" $
             void (assertRight (parseConfig minimal))
         , testCase "an unknown key is refused, naming it" $ do
@@ -58,16 +105,16 @@ tests =
             mapM_
                 (\ua -> assertLeft $ parseConfig $ withHost $ "user-agent = \"" <> ua <> "\"")
                 ["Mozilla/5.0", "curl/8.0", "larp-tools/", "larp-tools/1 (Mozilla compatible)", "larp-tools/1 curl"]
-            config <- assertRight $ parseConfig $ withHost "user-agent = \"larp-tools/0.2\""
-            renderUserAgent config.host.userAgent @?= "larp-tools/0.2"
+            host <- onlyHost $ withHost "user-agent = \"larp-tools/0.2\""
+            renderUserAgent host.userAgent @?= "larp-tools/0.2"
         , testCase "the default user agent is larp-tools/<version>" $
             assertContains "larp-tools/0." $
                 renderUserAgent defaultUserAgent
         , testCase "spacing below 300 ms is refused; 300 ms is accepted" $ do
             errs <- assertLeft $ parseConfig $ withHost "spacing-ms = 299"
             assertContains "spacing-ms" $ T.unlines errs
-            config <- assertRight $ parseConfig $ withHost "spacing-ms = 300"
-            spacingSeconds config.host.spacing @?= 0.3
+            host <- onlyHost $ withHost "spacing-ms = 300"
+            spacingSeconds host.spacing @?= 0.3
         , testCase "plain http is refused except on a loopback host" $ do
             _ <- assertLeft $ parseConfig $ withUrl "http://forge.test"
             _ <- assertLeft $ parseConfig $ withUrl "https://forge.test/sub"
@@ -81,23 +128,45 @@ tests =
             _ <- assertLeft $ parseConfig $ T.replace "fork = \"o/f\"" "fork = \"of\"" minimal
             void (assertLeft (parseConfig $ T.replace "fork = \"o/f\"" "fork = \"o/f/x\"" minimal))
         ]
-  where
-    repo :: Text -> RepoRef
-    repo = either (error . T.unpack) id . parseRepoRef
+
+
+repo :: Text -> RepoRef
+repo = either (error . T.unpack) id . parseRepoRef
+
+
+-- | The default host of a file that must parse.
+onlyHost :: Text -> IO HostConfig
+onlyHost text = do
+    config <- assertRight $ parseConfig text
+    assertRight $ selectHost Nothing config.hosts
 
 
 -- | A valid file with only the required keys.
 minimal :: Text
 minimal =
     T.unlines
-        [ "[host]"
-        , "id = \"h\""
+        [ "default-host = \"h\""
+        , "[hosts.h]"
         , "url = \"https://forge.test\""
         , "token-env = \"T\""
-        , "[repos]"
+        , "[hosts.h.repos]"
         , "upstream = \"o/u\""
         , "fork = \"o/f\""
         ]
+
+
+-- | 'minimal' and a second host, @k@.
+twoHosts :: Text
+twoHosts =
+    minimal
+        <> T.unlines
+            [ "[hosts.k]"
+            , "url = \"https://other.test\""
+            , "token-env = \"K\""
+            , "[hosts.k.repos]"
+            , "upstream = \"o/u\""
+            , "fork = \"o/k\""
+            ]
 
 
 -- | 'minimal' with one more line in @[host]@.

@@ -24,7 +24,7 @@ import Effectful (Eff, (:>))
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 
-import LarpTools.Config (Config (..), HostConfig (..), Repos (..))
+import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Config.Token (EnvVar (..), TokenError, TokenOrigin, describeTokenError, renderTokenOrigin)
 import LarpTools.Forge.Effect.Server (Server, getCurrentUser, getServerVersion)
 import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
@@ -42,10 +42,11 @@ import LarpTools.Forge.Types
 import LarpTools.Git (Git, GitFailure, describeGitFailure, remoteHead)
 
 
--- | What the doctor starts from: a loaded config and the token lookup.
+-- | What the doctor starts from: the config file, the host it checks, and
+-- that host's token lookup.
 data DoctorInput = DoctorInput
     { configPath :: FilePath
-    , config :: Config
+    , host :: HostConfig
     , token :: TokenStatus
     }
 
@@ -81,7 +82,7 @@ data UserCheck
 -- @/version@, then @/user@ when there is a token and the API answered.
 doctor :: (Server :> es, Git :> es) => DoctorInput -> Eff es DoctorReport
 doctor input = do
-    git <- remoteHead $ repoGitUrl input.config.host.baseUrl input.config.repos.fork
+    git <- remoteHead $ repoGitUrl input.host.baseUrl input.host.repos.fork
     version <- getServerVersion
     user <- case (input.token, version) of
         (TokenMissing _, _) -> pure UserSkippedNoToken
@@ -123,7 +124,7 @@ checks report =
             Pass $ host.tokenEnv.unEnvVar <> " found (" <> renderTokenOrigin origin <> "; not shown)"
         TokenMissing errs -> Fail $ T.intercalate "; " $ map describeTokenError $ NE.toList errs
     , Check "git" $ case report.git of
-        Right sha -> Pass $ renderRepoRef report.input.config.repos.fork <> " HEAD " <> renderSha sha
+        Right sha -> Pass $ renderRepoRef host.repos.fork <> " HEAD " <> renderSha sha
         Left failure -> Fail $ describeGitFailure failure
     , Check "version" $ either apiFail (Pass . (.unServerVersion)) report.version
     , Check "user" $ case report.user of
@@ -134,7 +135,7 @@ checks report =
     , Check "challenge" challenge
     ]
   where
-    host = report.input.config.host
+    host = report.input.host
     apiFail = \case
         ChallengeBlocked _ -> Fail "challenged (see the challenge line)"
         failure -> Fail $ describeApiFailure failure

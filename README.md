@@ -1,0 +1,41 @@
+# larp-tools
+
+Tools for working on larp: a command-line client for the Forgejo hosts
+that serve larp, and the Rust A/B tools (`rust/`). It talks to a forge
+with an honest `larp-tools/<version>` User-Agent and never shows the
+token.
+
+## Commands
+
+- `larp-tools doctor [--host ID | --all-hosts]`: check the config, the
+  token, git and the API, and report a Cloudflare challenge.
+- `larp-tools --help` and `larp-tools COMMAND --help` list every option.
+  `--host ID` picks a configured host for one run.
+
+## Install and upgrade
+
+Nix is the install path; there is no Makefile.
+
+```sh
+nix profile add git+https://larp.exzotikfruit.com/user01/larp-tools#larp-tools
+# or from a local checkout:
+nix profile add git+file:///path/to/larp-tools#larp-tools
+# later:
+nix profile upgrade larp-tools
+```
+
+## Configure
+
+1. Copy `config.example.toml` to `~/.config/larp-tools/config.toml` and
+   edit it. It lists every host (`[hosts.<id>]`), each with its
+   repositories, and `default-host`. Unknown keys are errors.
+2. Put each host's token in the environment variable its `token-env`
+   names, either exported in the shell or in `~/.zshrc.local` (read when
+   `token-from` lists `zshrc-local`). The token never goes in the config.
+3. Run `larp-tools doctor` (or `doctor --all-hosts`): every line should
+   say `OK`.
+
+## Contributing
+
+`AGENTS.md` is the guide for contributors and agents: the rules, the
+architecture, where a change goes, and the checks (`nix flake check`).

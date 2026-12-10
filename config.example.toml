@@ -1,9 +1,12 @@
 # larp-tools configuration: copy to $XDG_CONFIG_HOME/larp-tools/config.toml,
 # or pass --config FILE. Unknown keys are errors.
 
-[host]
-# The name error messages use for this host.
-id = "exzotik"
+# The host a run uses unless --host ID names another.
+default-host = "exzotik"
+
+# One table per forge host; the table's name is the host's id, which
+# --host and error messages use.
+[hosts.exzotik]
 # The forge's web root: https, no path. The API is <url>/api/v1.
 url = "https://larp.exzotikfruit.com"
 # The variable that holds the API token. The token never goes in this file.
@@ -16,8 +19,17 @@ token-from = ["env", "zshrc-local"]
 # Optional. The least time between two requests, in ms; at least 300.
 # spacing-ms = 300
 
-[repos]
+[hosts.exzotik.repos]
 # Where pull requests go.
 upstream = "larpcity/larp"
 # The owner's fork: branches and releases.
 fork = "user01/larp"
+
+[hosts.gtahub]
+url = "https://git.gtahub.st"
+token-env = "GTAHUB_TOKEN"
+token-from = ["env", "zshrc-local"]
+
+[hosts.gtahub.repos]
+upstream = "gamingwithhomie69/larpcity"
+fork = "Lysergia/larpcity"
