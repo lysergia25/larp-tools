@@ -27,7 +27,7 @@ import LarpTools.Doctor
     , doctorPassed
     , renderDoctor
     )
-import LarpTools.Fake (ServerCall (..), World (..), emptyWorld, runGitFake, runServerFake)
+import LarpTools.Fake (FakeCall (..), World (..), emptyWorld, runFake, runGitFake, runServerFake)
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Types (HostId (..), Login (..), ServerVersion (..), apiPath, mkSha, repoGitUrl)
 
@@ -95,8 +95,10 @@ healthy =
         }
 
 
-runDoctor :: World -> DoctorInput -> (DoctorReport, [ServerCall])
-runDoctor world input = runPureEff $ runGitFake world $ runServerFake world $ doctor input
+runDoctor :: World -> DoctorInput -> (DoctorReport, [FakeCall])
+runDoctor world input =
+    let (report, _, calls) = runPureEff $ runFake world $ runGitFake $ runServerFake $ doctor input
+     in (report, calls)
 
 
 doctorInput :: TokenStatus -> IO DoctorInput

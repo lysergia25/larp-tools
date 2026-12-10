@@ -1,6 +1,6 @@
 {- | Decoders from the forge's JSON into the closed types of
-"LarpTools.Forge.Pull", "LarpTools.Forge.Review" and
-"LarpTools.Forge.Release". The forge's schema marks no field required, so
+"LarpTools.Forge.Pull", "LarpTools.Forge.Review", "LarpTools.Forge.Issue",
+"LarpTools.Forge.Timeline" and "LarpTools.Forge.Release". The forge's schema marks no field required, so
 each decoder states what it needs; a missing field, an unknown enum value
 or an impossible combination fails with the field and value named. Fields
 the tool does not use are ignored, so new server fields do not break it.
@@ -11,6 +11,10 @@ domain types stay free of one wire format.
 module LarpTools.Forge.Wire
     ( decodePull
     , decodeReview
+    , decodeReviewComment
+    , decodeThread
+    , decodeIssueComment
+    , decodeTimelineEntry
     , decodeRelease
     , decodeLogin
     , decodeServerVersion
@@ -20,13 +24,23 @@ import Control.Monad (when)
 import Data.Aeson (Object, Value (..), withObject, (.:), (.:?))
 import Data.Aeson.Types (Parser)
 import Data.Foldable (toList)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import Numeric.Natural (Natural)
 
+import Data.Aeson qualified as Aeson (eitherDecodeStrict)
 import Data.Aeson.Types qualified as Aeson
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 
+import LarpTools.Forge.Issue
+    ( CommentId (..)
+    , IssueComment (..)
+    , Thread (..)
+    , ThreadKind (..)
+    , ThreadState (..)
+    )
 import LarpTools.Forge.Pull
     ( BranchHead (..)
     , Head (..)
@@ -41,10 +55,21 @@ import LarpTools.Forge.Release
     , Release (..)
     )
 import LarpTools.Forge.Review
-    ( Review (..)
+    ( PostedLine (..)
+    , Review (..)
+    , ReviewComment (..)
+    , ReviewCommentId (..)
     , ReviewId (..)
     , ReviewState (..)
     , Reviewer (..)
+    )
+import LarpTools.Forge.Timeline
+    ( OtherKind
+    , Push (..)
+    , TimelineEntry (..)
+    , TimelineEvent (..)
+    , TimelineId (..)
+    , otherKindName
     )
 import LarpTools.Forge.Types
     ( BranchName (..)
@@ -135,15 +160,117 @@ decodeReview = withObject "PullReview" $ \o -> do
     commit <- o .:? "commit_id" >>= traverse decodeSha . emptyAsNothing
     stale <- o .: "stale"
     dismissed <- o .: "dismissed"
-    submittedAt <- o .:? "submitted_at" >>= traverse submitted . emptyAsNothing
-    pure Review {reviewId, reviewer, state, commit, stale, dismissed, submittedAt}
+    submittedAt <- o .:? "submitted_at" >>= traverse decodeTime . emptyAsNothing
+    body <- o .: "body"
+    codeComments <- o .: "comments_count" >>= natural "comments_count"
+    url <- o .: "html_url"
+    pure
+        Review
+            { reviewId
+            , reviewer
+            , state
+            , commit
+            , stale
+            , dismissed
+            , submittedAt
+            , body
+            , codeComments
+            , url
+            }
   where
     -- The forge writes absent strings as "" (Go's zero value).
     emptyAsNothing = \case
         Just "" -> Nothing
         other -> other
-    submitted :: Text -> Parser UTCTime
-    submitted = Aeson.parseJSON . String
+
+
+-- | One comment on a diff line
+-- (@GET /repos/{owner}/{repo}/pulls/{index}/reviews/{id}/comments@). The
+-- forge puts a new-file line in @position@ and a removed line in
+-- @original_position@, leaving the other 0.
+decodeReviewComment :: Value -> Parser ReviewComment
+decodeReviewComment = withObject "PullReviewComment" $ \o -> do
+    commentId <- ReviewCommentId <$> o .: "id"
+    review <- ReviewId <$> o .: "pull_request_review_id"
+    author <- o .: "user" >>= decodeLogin
+    body <- o .: "body"
+    path <- o .: "path"
+    newLine <- o .: "position" >>= natural "position"
+    oldLine <- o .: "original_position" >>= natural "original_position"
+    line <- case (newLine, oldLine) of
+        (n, 0) | n > 0 -> pure $ OnNewLine n
+        (0, n) | n > 0 -> pure $ OnOldLine n
+        _ -> fail $ "position and original_position: one must be set, got " <> show (newLine, oldLine)
+    extraLines <- o .: "extra_lines_count" >>= natural "extra_lines_count"
+    createdAt <- o .: "created_at" >>= decodeTime
+    url <- o .: "html_url"
+    pure ReviewComment {commentId, review, author, body, path, line, extraLines, createdAt, url}
+
+
+-- | An issue or pull request in a listing
+-- (@GET /repos/{owner}/{repo}/issues@): a pull request carries a
+-- @pull_request@ object.
+decodeThread :: Value -> Parser Thread
+decodeThread = withObject "Issue" $ \o -> do
+    number <- ForgeNumber <$> o .: "number"
+    author <- o .: "user" >>= decodeLogin
+    pull <- o .:? "pull_request"
+    let kind = maybe IssueThread (const PullThread) (pull :: Maybe Value)
+    state <-
+        o .: "state" >>= \case
+            "open" -> pure ThreadOpen
+            "closed" -> pure ThreadClosed
+            other -> fail $ "state: unknown value " <> show (other :: Text)
+    updatedAt <- o .: "updated_at" >>= decodeTime
+    pure Thread {number, author, kind, state, updatedAt}
+
+
+-- | A comment in a thread (@GET /repos/{owner}/{repo}/issues/{index}/comments@).
+decodeIssueComment :: Value -> Parser IssueComment
+decodeIssueComment = withObject "Comment" $ \o -> do
+    commentId <- CommentId <$> o .: "id"
+    author <- o .: "user" >>= decodeLogin
+    body <- o .: "body"
+    createdAt <- o .: "created_at" >>= decodeTime
+    url <- o .: "html_url"
+    pure IssueComment {commentId, author, body, createdAt, url}
+
+
+-- | One timeline entry (@GET /repos/{owner}/{repo}/issues/{index}/timeline@).
+-- A push's commits are JSON inside the entry's body.
+decodeTimelineEntry :: Value -> Parser TimelineEntry
+decodeTimelineEntry = withObject "TimelineComment" $ \o -> do
+    entryId <- TimelineId <$> o .: "id"
+    actor <- o .:? "user" >>= traverse decodeLogin . nonNull
+    at <- o .: "created_at" >>= decodeTime
+    url <- fromMaybe "" <$> o .:? "html_url"
+    kind <- o .: "type"
+    body <- fromMaybe "" <$> o .:? "body"
+    event <- case kind of
+        "comment" -> pure $ CommentAdded body
+        "review" -> ReviewSubmitted . ReviewId <$> o .: "review_id"
+        "pull_push" -> HeadPushed <$> decodePush body
+        "close" -> pure StateClosed
+        "reopen" -> pure StateReopened
+        "merge_pull" -> pure StateMerged
+        other -> maybe (fail $ "timeline type: unknown value " <> show other) (pure . OtherEvent) $ lookup other otherKinds
+    pure TimelineEntry {entryId, actor, at, url, event}
+  where
+    nonNull = \case
+        Just Null -> Nothing
+        other -> other
+    otherKinds :: [(Text, OtherKind)]
+    otherKinds = [(otherKindName k, k) | k <- [minBound .. maxBound]]
+
+
+-- | A @pull_push@ entry's body: @{"is_force_push":..,"commit_ids":[..]}@.
+decodePush :: Text -> Parser Push
+decodePush body = case Aeson.eitherDecodeStrict (TE.encodeUtf8 body) of
+    Left why -> fail $ "pull_push body: " <> why
+    Right value -> flip (withObject "PushActionContent") value $ \o -> do
+        forced <- o .: "is_force_push"
+        commits <- o .: "commit_ids" >>= traverse decodeSha
+        pure Push {forced, commits}
 
 
 -- | A review comes from its user, or from a team for a team request.
@@ -210,6 +337,18 @@ decodeLogin = withObject "User" $ \o -> do
 -- | @GET /version@.
 decodeServerVersion :: Value -> Parser ServerVersion
 decodeServerVersion = withObject "ServerVersion" $ fmap ServerVersion . (.: "version")
+
+
+-- | A time in the forge's RFC 3339 form.
+decodeTime :: Text -> Parser UTCTime
+decodeTime = Aeson.parseJSON . String
+
+
+-- | A count or line number, refusing a negative value by field name.
+natural :: Aeson.Key -> Integer -> Parser Natural
+natural key n
+    | n < 0 = fail $ show key <> ": negative value " <> show n
+    | otherwise = pure $ fromInteger n
 
 
 -- | A full commit id.

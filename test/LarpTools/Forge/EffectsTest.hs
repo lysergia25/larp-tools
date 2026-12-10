@@ -1,6 +1,8 @@
 {- | The effects' real interpreters against a local server answer as their
 fakes do for the same world, so tests written on the fakes hold for the
-forge. Each case runs one program through both and compares.
+forge. Each case runs one program through both and compares; where the
+forge filters by a query (a time, a poster), the local server checks the
+query it got and the fake's filter is exercised with a decoy.
 -}
 module LarpTools.Forge.EffectsTest
     ( tests
@@ -8,9 +10,12 @@ module LarpTools.Forge.EffectsTest
 
 import Data.Aeson (Value, eitherDecode)
 import Data.Aeson.Types (Parser, parseEither)
-import Effectful (Eff, runEff, (:>))
+import Data.Foldable (toList)
+import Data.Time (UTCTime (..), fromGregorian)
+import Effectful (Eff, IOE, runEff, runPureEff, (:>))
+import Effectful.State.Static.Local (State)
 import Network.HTTP.Types (status200, status404)
-import Network.Wai (Response)
+import Network.Wai (Response, responseLBS)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
 
@@ -19,19 +24,46 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as LBS
 import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 
 import LarpTools.Assert (assertRight)
-import LarpTools.Fake (World (..), emptyWorld, runLogCollect, runPullsFake, runReleasesFake, runReviewsFake)
+import LarpTools.Fake
+    ( FakeCall
+    , World (..)
+    , emptyWorld
+    , runFake
+    , runIssuesFake
+    , runLogCollect
+    , runPullsFake
+    , runReleasesFake
+    , runReviewsFake
+    , runTimelineFake
+    )
 import LarpTools.Fixture (Recorded (..), fixtureFile, jsonReply, testClient, withFixture)
-import LarpTools.Forge.Effect.Pulls (Pulls, getPull, listPulls, runPullsHttp)
+import LarpTools.Forge.Effect.Issues (Issues, listIssueComments, listUpdatedSince, runIssuesHttp)
+import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, listPulls, runPullsHttp)
 import LarpTools.Forge.Effect.Releases (Releases, getReleaseByTag, runReleasesHttp)
-import LarpTools.Forge.Effect.Reviews (Reviews, listReviews, runReviewsHttp)
+import LarpTools.Forge.Effect.Reviews (Reviews, getReview, listReviewComments, listReviews, runReviewsHttp)
+import LarpTools.Forge.Effect.Timeline (Timeline, getTimeline, runTimelineHttp)
 import LarpTools.Forge.Error (ApiFailure)
-import LarpTools.Forge.Pull (PullFilter (..), PullRequest)
+import LarpTools.Forge.Http (Client)
+import LarpTools.Forge.Issue (IssueComment, Thread)
+import LarpTools.Forge.Pull (PullFilter (..), PullQuery (..), PullRequest)
 import LarpTools.Forge.Release (Release)
-import LarpTools.Forge.Review (Review)
-import LarpTools.Forge.Types (ForgeNumber (..), Owner (..), RepoName (..), RepoRef (..), Tag (..))
-import LarpTools.Forge.Wire (decodePull, decodeRelease, decodeReview)
+import LarpTools.Forge.Review (Review, ReviewComment, ReviewId (..))
+import LarpTools.Forge.Timeline (TimelineEntry)
+import LarpTools.Forge.Types (ForgeNumber (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Tag (..))
+import LarpTools.Forge.Wire
+    ( decodeIssueComment
+    , decodePull
+    , decodeRelease
+    , decodeReview
+    , decodeReviewComment
+    , decodeThread
+    , decodeTimelineEntry
+    )
+import LarpTools.Log (Log)
 
 
 tests :: TestTree
@@ -47,43 +79,127 @@ tests =
                     _ -> missing
                 program :: (Pulls :> es) => Eff es (Either ApiFailure PullRequest, Either ApiFailure PullRequest)
                 program = (,) <$> getPull repo (ForgeNumber 12) <*> getPull repo (ForgeNumber 13)
-            fake <- runEff $ runPullsFake world program
-            real <- withFixture handler $ \port _ -> do
-                client <- testClient port Nothing
-                fst <$> runEff (runLogCollect $ runPullsHttp client program)
-            real @?= fake
-            fst fake @?= Right pull
-        , testCase "listPulls: the forge's state filter matches the fake's" $ do
+            real <- viaServer handler $ \client -> runPullsHttp client program
+            real @?= fake world (runPullsFake program)
+            fst real @?= Right pull
+        , testCase "listPulls: the forge's state and poster filters match the fake's" $ do
             openRaw <- fixtureFile "pull-branch.json"
             mergedRaw <- fixtureFile "pull-import.json"
             open <- decoded decodePull openRaw
             merged <- decoded decodePull mergedRaw
             let world = emptyWorld {pulls = Map.fromList [(repo, [open, merged])]}
                 handler r
+                    | "poster=author-a" `BS.isInfixOf` r.query && "state=all" `BS.isInfixOf` r.query =
+                        pure $ listing [openRaw, mergedRaw]
+                    | "poster=" `BS.isInfixOf` r.query = pure $ listing []
                     | "state=open" `BS.isInfixOf` r.query = pure $ listing [openRaw]
                     | "state=closed" `BS.isInfixOf` r.query = pure $ listing [mergedRaw]
                     | otherwise = pure $ listing [openRaw, mergedRaw]
+                queries =
+                    [PullQuery which Nothing | which <- [OnlyOpen, OnlyClosed, AnyState]]
+                        <> [PullQuery AnyState (Just $ Login "author-a"), PullQuery AnyState (Just $ Login "nobody")]
                 program :: (Pulls :> es) => Eff es [Either ApiFailure [PullRequest]]
-                program = mapM (listPulls repo) [OnlyOpen, OnlyClosed, AnyState]
-            fake <- runEff $ runPullsFake world program
-            real <- withFixture handler $ \port _ -> do
-                client <- testClient port Nothing
-                fst <$> runEff (runLogCollect $ runPullsHttp client program)
-            real @?= fake
-            fake @?= [Right [open], Right [merged], Right [open, merged]]
-        , testCase "listReviews: the same reviews in the same order" $ do
+                program = mapM (listPulls repo) queries
+            real <- viaServer handler $ \client -> runPullsHttp client program
+            real @?= fake world (runPullsFake program)
+            real @?= [Right [open], Right [merged], Right [open, merged], Right [open, merged], Right []]
+        , testCase "getDiff: the text as sent, and missing as NotFound at the same path" $ do
+            let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+                world = emptyWorld {diffs = Map.fromList [((repo, ForgeNumber 12), diff)]}
+                handler r = pure $ case r.path of
+                    ["api", "v1", "repos", "upstream", "game", "pulls", "12.diff"] ->
+                        responseLBS status200 [("content-type", "text/plain; charset=utf-8")] $
+                            LBS.fromStrict $
+                                TE.encodeUtf8 diff
+                    _ -> missing
+                program :: (Pulls :> es) => Eff es [Either ApiFailure T.Text]
+                program = mapM (getDiff repo . ForgeNumber) [12, 13]
+            real <- viaServer handler $ \client -> runPullsHttp client program
+            real @?= fake world (runPullsFake program)
+            take 1 real @?= [Right diff]
+        , testCase "listReviews, getReview, listReviewComments: the same answers" $ do
             raw <- fixtureFile "reviews.json"
-            reviews <- decoded (Aeson.withArray "reviews" $ traverse decodeReview . foldr (:) []) raw
-            let world = emptyWorld {reviews = Map.fromList [((repo, ForgeNumber 12), reviews)]}
-                handler _ = pure $ jsonReply status200 [("x-total-count", "5")] raw
-                program :: (Reviews :> es) => Eff es (Either ApiFailure [Review])
-                program = listReviews repo (ForgeNumber 12)
-            fake <- runEff $ runReviewsFake world program
-            real <- withFixture handler $ \port _ -> do
-                client <- testClient port Nothing
-                fst <$> runEff (runLogCollect $ runReviewsHttp client program)
-            real @?= fake
-            fake @?= Right reviews
+            reviews <- decoded (arrayOf decodeReview) raw
+            commentsRaw <- fixtureFile "review-comments.json"
+            comments <- decoded (arrayOf decodeReviewComment) commentsRaw
+            let world =
+                    emptyWorld
+                        { reviews = Map.fromList [((repo, ForgeNumber 12), reviews)]
+                        , reviewComments = Map.fromList [((repo, ForgeNumber 12, ReviewId 6495), comments)]
+                        }
+                handler r = pure $ case r.path of
+                    ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews"] ->
+                        jsonReply status200 [("x-total-count", "5")] raw
+                    ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews", "6496"] ->
+                        ok $ Aeson.encode $ (!! 1) <$> (Aeson.decode raw :: Maybe [Value])
+                    ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews", "6495", "comments"] ->
+                        jsonReply status200 [("x-total-count", "2")] commentsRaw
+                    ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews", "6496", "comments"] ->
+                        jsonReply status200 [("x-total-count", "0")] "[]"
+                    _ -> missing
+                program
+                    :: (Reviews :> es)
+                    => Eff
+                        es
+                        ( Either ApiFailure [Review]
+                        , [Either ApiFailure Review]
+                        , [Either ApiFailure [ReviewComment]]
+                        )
+                program =
+                    (,,)
+                        <$> listReviews repo (ForgeNumber 12)
+                        <*> mapM (getReview repo (ForgeNumber 12) . ReviewId) [6496, 7000]
+                        <*> mapM (listReviewComments repo (ForgeNumber 12) . ReviewId) [6495, 6496, 7000]
+            real <- viaServer handler $ \client -> runReviewsHttp client program
+            real @?= fake world (runReviewsFake program)
+            let (listed, _, inline) = real
+            listed @?= Right reviews
+            take 1 inline @?= [Right comments]
+        , testCase "listUpdatedSince: sends state=all and the time; the fake filters by it" $ do
+            raw <- fixtureFile "issues-updated.json"
+            threads <- decoded (arrayOf decodeThread) raw
+            let world = emptyWorld {threads = Map.fromList [(repo, threads)]}
+                handler r
+                    | r.path == ["api", "v1", "repos", "upstream", "game", "issues"]
+                    , "state=all" `BS.isInfixOf` r.query
+                    , "since=2026-12-01T00%3A00%3A00Z" `BS.isInfixOf` r.query =
+                        pure $ jsonReply status200 [("x-total-count", "3")] raw
+                    | otherwise = pure missing
+                program :: (Issues :> es) => Eff es (Either ApiFailure [Thread])
+                program = listUpdatedSince repo early
+            real <- viaServer handler $ \client -> runIssuesHttp client program
+            real @?= fake world (runIssuesFake program)
+            length <$> real @?= Right 3
+            -- The decoy: a later time leaves them all out on the fake.
+            fake world (runIssuesFake $ listUpdatedSince repo late) @?= Right []
+        , testCase "listIssueComments: the same comments" $ do
+            raw <- fixtureFile "issue-comments.json"
+            comments <- decoded (arrayOf decodeIssueComment) raw
+            let world = emptyWorld {issueComments = Map.fromList [((repo, ForgeNumber 12), comments)]}
+                handler r = pure $ case r.path of
+                    ["api", "v1", "repos", "upstream", "game", "issues", "12", "comments"] ->
+                        jsonReply status200 [("x-total-count", "2")] raw
+                    _ -> missing
+                program :: (Issues :> es) => Eff es (Either ApiFailure [IssueComment])
+                program = listIssueComments repo (ForgeNumber 12)
+            real <- viaServer handler $ \client -> runIssuesHttp client program
+            real @?= fake world (runIssuesFake program)
+            length <$> real @?= Right 2
+        , testCase "getTimeline: sends the time; nulls are skipped as the fake has none" $ do
+            raw <- fixtureFile "timeline.json"
+            entries <- decoded (arrayOf' decodeTimelineEntry) raw
+            let world = emptyWorld {timelines = Map.fromList [((repo, ForgeNumber 12), entries)]}
+                handler r
+                    | r.path == ["api", "v1", "repos", "upstream", "game", "issues", "12", "timeline"]
+                    , "since=2026-12-01T00%3A00%3A00Z" `BS.isInfixOf` r.query =
+                        pure $ jsonReply status200 [("x-total-count", "9")] raw
+                    | otherwise = pure missing
+                program :: (Timeline :> es) => Eff es (Either ApiFailure [TimelineEntry])
+                program = getTimeline repo (ForgeNumber 12) early
+            real <- viaServer handler $ \client -> runTimelineHttp client program
+            real @?= fake world (runTimelineFake program)
+            length <$> real @?= Right 8
+            fake world (runTimelineFake $ getTimeline repo (ForgeNumber 12) late) @?= Right []
         , testCase "getReleaseByTag: found, and missing as NotFound at the same path" $ do
             raw <- fixtureFile "release.json"
             release <- decoded decodeRelease raw
@@ -96,15 +212,32 @@ tests =
                     (,)
                         <$> getReleaseByTag repo (Tag "v1.3.1-linux-rc.3")
                         <*> getReleaseByTag repo (Tag "v9")
-            fake <- runEff $ runReleasesFake world program
-            real <- withFixture handler $ \port _ -> do
-                client <- testClient port Nothing
-                fst <$> runEff (runLogCollect $ runReleasesHttp client program)
-            real @?= fake
-            fst fake @?= Right release
+            real <- viaServer handler $ \client -> runReleasesHttp client program
+            real @?= fake world (runReleasesFake program)
+            fst real @?= Right release
         ]
   where
     repo = RepoRef (Owner "upstream") (RepoName "game")
+    early = UTCTime (fromGregorian 2026 12 1) 0
+    late = UTCTime (fromGregorian 2027 1 1) 0
+
+
+-- | A program's result through the real interpreter on a local server.
+viaServer
+    :: (Recorded -> IO Response)
+    -> (Client -> Eff '[Log, IOE] a)
+    -> IO a
+viaServer handler program =
+    withFixture handler $ \port _ -> do
+        client <- testClient port Nothing
+        fst <$> runEff (runLogCollect $ program client)
+
+
+-- | A program's result on the fakes.
+fake :: World -> Eff '[State World, State [FakeCall]] a -> a
+fake world program =
+    let (a, _, _) = runPureEff $ runFake world program
+     in a
 
 
 ok :: LBS.ByteString -> Response
@@ -126,3 +259,13 @@ decoded :: (Value -> Parser a) -> LBS.ByteString -> IO a
 decoded decode raw = do
     value <- assertRight $ eitherDecode raw
     assertRight $ parseEither decode value
+
+
+-- | Every entry of an array.
+arrayOf :: (Value -> Parser a) -> Value -> Parser [a]
+arrayOf decode = Aeson.withArray "array" $ traverse decode . toList
+
+
+-- | Every non-null entry of an array, as a listing reads it.
+arrayOf' :: (Value -> Parser a) -> Value -> Parser [a]
+arrayOf' decode = Aeson.withArray "array" $ traverse decode . filter (/= Aeson.Null) . toList

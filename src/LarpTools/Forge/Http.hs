@@ -19,6 +19,8 @@ module LarpTools.Forge.Http
     , Query
     , getOne
     , getPages
+    , getText
+    , timeParam
     , pageSize
     ) where
 
@@ -35,7 +37,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
-import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
+import Data.Time (NominalDiffTime, UTCTime, addUTCTime, defaultTimeLocale, diffUTCTime, formatTime, getCurrentTime)
 import Effectful (Eff, IOE, liftIO, (:>))
 import Network.HTTP.Link (Link, LinkParam (Rel), href, linkParams, parseLinkHeaderBS)
 import Network.HTTP.Req
@@ -64,6 +66,7 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Text.Encoding.Error qualified as TE
 import Network.HTTP.Client qualified as Http
 import Network.HTTP.Req qualified as Req
 import Text.URI qualified as URI
@@ -150,6 +153,23 @@ getOne
 getOne client path query decode = do
     fetched <- fetch client path $ requestUri client path query
     pure $ fetched >>= decodeWith path decode . (.body)
+
+
+-- | A plain-text reply, such as a pull request's @.diff@; bytes that are
+-- not UTF-8 become U+FFFD.
+getText
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> ApiPath
+    -> Eff es (Either ApiFailure Text)
+getText client path =
+    fmap (TE.decodeUtf8With TE.lenientDecode . LBS.toStrict . (.body))
+        <$> fetch client path (requestUri client path [])
+
+
+-- | A time as a query value: RFC 3339 in UTC, whole seconds.
+timeParam :: UTCTime -> Text
+timeParam = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
 
 
 -- | Every entry of a paged listing, in order. @null@ entries, which the

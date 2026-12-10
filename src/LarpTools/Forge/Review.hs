@@ -7,8 +7,12 @@ module LarpTools.Forge.Review
     , ReviewId (..)
     , ReviewState (..)
     , Reviewer (..)
+    , ReviewComment (..)
+    , ReviewCommentId (..)
+    , PostedLine (..)
     ) where
 
+import Data.Text (Text)
 import Data.Time (UTCTime)
 import Numeric.Natural (Natural)
 
@@ -30,6 +34,11 @@ data Review = Review
     -- ^ The head has moved since.
     , dismissed :: Bool
     , submittedAt :: Maybe UTCTime
+    , body :: Text
+    , codeComments :: Natural
+    -- ^ How many comments on diff lines the review holds.
+    , url :: Text
+    -- ^ The review on the web.
     }
     deriving stock (Eq, Show)
 
@@ -54,4 +63,33 @@ data ReviewState
 data Reviewer
     = ByUser Login
     | ByTeam TeamName
+    deriving stock (Eq, Show)
+
+
+-- | A comment on a diff line, as a review holds it.
+data ReviewComment = ReviewComment
+    { commentId :: ReviewCommentId
+    , review :: ReviewId
+    , author :: Login
+    , body :: Text
+    , path :: Text
+    , line :: PostedLine
+    , extraLines :: Natural
+    -- ^ How many lines after 'line' the comment also covers.
+    , createdAt :: UTCTime
+    , url :: Text
+    }
+    deriving stock (Eq, Show)
+
+
+-- | The forge's id for a diff-line comment, unique per host.
+newtype ReviewCommentId = ReviewCommentId {unReviewCommentId :: Natural}
+    deriving stock (Eq, Ord, Show)
+
+
+-- | Where a diff-line comment sits: a line of the new file, or of the old
+-- one (a removed line).
+data PostedLine
+    = OnNewLine Natural
+    | OnOldLine Natural
     deriving stock (Eq, Show)

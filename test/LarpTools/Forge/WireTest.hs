@@ -9,6 +9,7 @@ module LarpTools.Forge.WireTest
 import Data.Aeson (Value, eitherDecode, object, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (Parser, parseEither)
+import Data.Foldable (toList)
 import Data.List (isInfixOf)
 import Data.Text (Text)
 import Hedgehog (forAll, property, (===))
@@ -21,9 +22,18 @@ import Hedgehog.Gen qualified as Gen
 
 import LarpTools.Assert (assertLeft, assertRight)
 import LarpTools.Fixture (fixtureFile)
+import LarpTools.Forge.Issue (IssueComment (..), Thread (..), ThreadKind (..), ThreadState (..))
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Release (Asset (..), AssetName (..), Channel (..), Publication (..), Release (..))
-import LarpTools.Forge.Review (Review (..), ReviewId (..), ReviewState (..), Reviewer (..))
+import LarpTools.Forge.Review
+    ( PostedLine (..)
+    , Review (..)
+    , ReviewComment (..)
+    , ReviewId (..)
+    , ReviewState (..)
+    , Reviewer (..)
+    )
+import LarpTools.Forge.Timeline (OtherKind (..), Push (..), TimelineEntry (..), TimelineEvent (..))
 import LarpTools.Forge.Types
     ( BranchName (..)
     , ForgeNumber (..)
@@ -34,9 +44,18 @@ import LarpTools.Forge.Types
     , RepoRef (..)
     , Tag (..)
     , TeamName (..)
+    , mkSha
     , renderSha
     )
-import LarpTools.Forge.Wire (decodePull, decodeRelease, decodeReview)
+import LarpTools.Forge.Wire
+    ( decodeIssueComment
+    , decodePull
+    , decodeRelease
+    , decodeReview
+    , decodeReviewComment
+    , decodeThread
+    , decodeTimelineEntry
+    )
 
 
 tests :: TestTree
@@ -124,8 +143,78 @@ tests =
                         , "state" .= wire
                         , "stale" .= False
                         , "dismissed" .= False
+                        , "body" .= ("" :: Text)
+                        , "comments_count" .= (0 :: Int)
+                        , "html_url" .= ("https://forge.test/r" :: Text)
                         ]
             ((.state) <$> parseEither decodeReview review) === Right state
+        , testCase "a review's body, comment count and link" $ do
+            reviews <- decodeFile "reviews.json" $ arrayOf decodeReview
+            map (.body) (take 2 reviews) @?= ["", "ok"]
+            map (.codeComments) reviews @?= [1, 0, 0, 0, 0]
+            map (.url) (take 1 reviews) @?= ["https://forge.test/upstream/game/pulls/12#issuecomment-26495"]
+        , testCase "diff-line comments: a new-file line, and a removed line with extra lines" $ do
+            comments <- decodeFile "review-comments.json" $ arrayOf decodeReviewComment
+            map (.line) comments @?= [OnNewLine 11, OnOldLine 40]
+            map (.extraLines) comments @?= [0, 1]
+            map (.path) comments @?= ["src/a.rs", "src/a.rs"]
+            map (.review) comments @?= [ReviewId 4342, ReviewId 4342]
+            map (.author) comments @?= [Login "author-a", Login "author-a"]
+        , testCase "a diff-line comment with neither position is refused" $ do
+            value <- editFile "review-comments.json" [] id
+            case value of
+                Aeson.Array items | first : _ <- toList items -> do
+                    let bad = case first of
+                            Aeson.Object o -> Aeson.Object $ KeyMap.insert "position" (Aeson.Number 0) o
+                            other -> other
+                    failsNaming "one must be set" decodeReviewComment bad
+                _ -> assertFailure "expected an array"
+        , testCase "threads: a pull request by its pull_request object, an issue without" $ do
+            threads <- decodeFile "issues-updated.json" $ arrayOf decodeThread
+            map (.number) threads @?= map ForgeNumber [12, 13, 14]
+            map (.kind) threads @?= [PullThread, PullThread, IssueThread]
+            map (.state) threads @?= [ThreadOpen, ThreadClosed, ThreadOpen]
+            map (.author) threads @?= [Login "author-a", Login "reviewer-b", Login "reviewer-c"]
+        , testCase "issue comments" $ do
+            comments <- decodeFile "issue-comments.json" $ arrayOf decodeIssueComment
+            map (.author) comments @?= [Login "reviewer-c", Login "author-a"]
+            map (.body) comments @?= ["Did you try the other path?", "Yes, both."]
+        , testCase "a timeline: comment, review, push, merge, close, reopen and others" $ do
+            entries <- decodeFile "timeline.json" $ arrayOf' decodeTimelineEntry
+            sha1 <- assertRight $ mkSha "5d773b796a0b2ede79936f9ef25ba1813332111f"
+            sha2 <- assertRight $ mkSha "6e884c8a7b1b3fdf8a0a47cb2b6ca2924443222a"
+            map (.event) entries
+                @?= [ CommentAdded "Did you try the other path?"
+                    , ReviewSubmitted (ReviewId 6495)
+                    , HeadPushed Push {forced = False, commits = [sha1, sha2]}
+                    , StateMerged
+                    , OtherEvent CommitRef
+                    , StateClosed
+                    , StateReopened
+                    , OtherEvent IssueRef
+                    ]
+            map (.actor) (take 3 entries) @?= map (Just . Login) ["reviewer-c", "reviewer-b", "person-e"]
+        , testCase "an unknown timeline type is refused, naming it" $ do
+            value <- editFile "timeline.json" [] id
+            case value of
+                Aeson.Array items | first : _ <- toList items -> do
+                    let bad = case first of
+                            Aeson.Object o -> Aeson.Object $ KeyMap.insert "type" "teleport" o
+                            other -> other
+                    failsNaming "\"teleport\"" decodeTimelineEntry bad
+                _ -> assertFailure "expected an array"
+        , testCase "every type Forgejo's timeline sends decodes" $ do
+            value <- editFile "timeline.json" [] id
+            first <- case value of
+                Aeson.Array items | Aeson.Object o : _ <- toList items -> pure o
+                _ -> assertFailure "expected an array of objects"
+            let withType name =
+                    Aeson.Object $
+                        KeyMap.insert "type" (Aeson.String name) $
+                            KeyMap.insert "review_id" (Aeson.Number 1) $
+                                KeyMap.insert "body" (Aeson.String pushBody) first
+                pushBody = "{\"is_force_push\":true,\"commit_ids\":[]}"
+            mapM_ (assertRight . parseEither decodeTimelineEntry . withType) forgejoTimelineTypes
         , testCase "a release with its assets" $ do
             release <- decodeFile "release.json" decodeRelease
             release.tag @?= Tag "v1.3.1-linux-rc.3"
@@ -141,6 +230,62 @@ tests =
             value <- editFile "release.json" [] $ KeyMap.delete "tag_name"
             failsNaming "tag_name" decodeRelease value
         ]
+
+
+-- | Forgejo's timeline types, as its @models/issues/comment.go@
+-- (@commentStrings@, branch v17.0/forgejo) lists them.
+forgejoTimelineTypes :: [Text]
+forgejoTimelineTypes =
+    [ "comment"
+    , "reopen"
+    , "close"
+    , "issue_ref"
+    , "commit_ref"
+    , "comment_ref"
+    , "pull_ref"
+    , "label"
+    , "milestone"
+    , "assignees"
+    , "change_title"
+    , "delete_branch"
+    , "start_tracking"
+    , "stop_tracking"
+    , "add_time_manual"
+    , "cancel_tracking"
+    , "added_deadline"
+    , "modified_deadline"
+    , "removed_deadline"
+    , "add_dependency"
+    , "remove_dependency"
+    , "code"
+    , "review"
+    , "lock"
+    , "unlock"
+    , "change_target_branch"
+    , "delete_time_manual"
+    , "review_request"
+    , "merge_pull"
+    , "pull_push"
+    , "project"
+    , "project_board"
+    , "dismiss_review"
+    , "change_issue_ref"
+    , "pull_scheduled_merge"
+    , "pull_cancel_scheduled_merge"
+    , "pin"
+    , "unpin"
+    , "action_aggregator"
+    ]
+
+
+-- | Every entry of an array.
+arrayOf :: (Value -> Parser a) -> Value -> Parser [a]
+arrayOf decode = Aeson.withArray "array" $ traverse decode . toList
+
+
+-- | Every non-null entry of an array, as a listing reads it.
+arrayOf' :: (Value -> Parser a) -> Value -> Parser [a]
+arrayOf' decode = Aeson.withArray "array" $ traverse decode . filter (/= Aeson.Null) . toList
 
 
 -- | A fixture decoded with a decoder.

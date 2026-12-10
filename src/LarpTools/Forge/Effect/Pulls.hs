@@ -7,18 +7,20 @@ module LarpTools.Forge.Effect.Pulls
     ( Pulls (..)
     , getPull
     , listPulls
+    , getDiff
     , runPullsHttp
     ) where
 
+import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
 import Data.Text qualified as T
 
 import LarpTools.Forge.Error (ApiFailure)
-import LarpTools.Forge.Http (Client, getOne, getPages)
-import LarpTools.Forge.Pull (PullFilter (..), PullRequest)
-import LarpTools.Forge.Types (ForgeNumber (..), RepoRef, apiPath, repoSegments)
+import LarpTools.Forge.Http (Client, getOne, getPages, getText)
+import LarpTools.Forge.Pull (PullFilter (..), PullQuery (..), PullRequest)
+import LarpTools.Forge.Types (ForgeNumber (..), Login (..), RepoRef, apiPath, repoSegments)
 import LarpTools.Forge.Wire (decodePull)
 import LarpTools.Log (Log)
 
@@ -26,7 +28,8 @@ import LarpTools.Log (Log)
 -- | The pull request operations.
 data Pulls :: Effect where
     GetPull :: RepoRef -> ForgeNumber -> Pulls m (Either ApiFailure PullRequest)
-    ListPulls :: RepoRef -> PullFilter -> Pulls m (Either ApiFailure [PullRequest])
+    ListPulls :: RepoRef -> PullQuery -> Pulls m (Either ApiFailure [PullRequest])
+    GetDiff :: RepoRef -> ForgeNumber -> Pulls m (Either ApiFailure Text)
 
 
 type instance DispatchOf Pulls = Dynamic
@@ -37,9 +40,14 @@ getPull :: (Pulls :> es) => RepoRef -> ForgeNumber -> Eff es (Either ApiFailure 
 getPull repo number = send $ GetPull repo number
 
 
--- | Every pull request in a state, newest first.
-listPulls :: (Pulls :> es) => RepoRef -> PullFilter -> Eff es (Either ApiFailure [PullRequest])
-listPulls repo which = send $ ListPulls repo which
+-- | Every pull request the query matches, newest first.
+listPulls :: (Pulls :> es) => RepoRef -> PullQuery -> Eff es (Either ApiFailure [PullRequest])
+listPulls repo query = send $ ListPulls repo query
+
+
+-- | A pull request's diff at its current head, as @git diff@ prints it.
+getDiff :: (Pulls :> es) => RepoRef -> ForgeNumber -> Eff es (Either ApiFailure Text)
+getDiff repo number = send $ GetDiff repo number
 
 
 -- | Answer from the forge.
@@ -47,8 +55,14 @@ runPullsHttp :: (IOE :> es, Log :> es) => Client -> Eff (Pulls : es) a -> Eff es
 runPullsHttp client = interpret_ $ \case
     GetPull repo number ->
         getOne client (apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber]) [] decodePull
-    ListPulls repo which ->
-        getPages client (apiPath $ repoSegments repo <> ["pulls"]) [("state", stateParam which)] decodePull
+    ListPulls repo query ->
+        getPages
+            client
+            (apiPath $ repoSegments repo <> ["pulls"])
+            (("state", stateParam query.state) : [("poster", p.unLogin) | Just p <- [query.poster]])
+            decodePull
+    GetDiff repo number ->
+        getText client (apiPath $ repoSegments repo <> ["pulls", T.pack (show number.unForgeNumber) <> ".diff"])
   where
     stateParam = \case
         OnlyOpen -> "open"

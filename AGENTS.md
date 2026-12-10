@@ -61,7 +61,9 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
   `Server` and `Git` and nothing else, so it cannot touch pulls, reviews or
   releases. Commands return typed reports; rendering is a separate pure
   function.
-- Effects (effectful, one per capability): `Pulls`, `Reviews`, `Releases`,
+- Effects (effectful, one per capability): `Pulls` (with the `.diff`),
+  `Reviews` (with each review's diff-line comments), `Issues` (threads
+  updated since a time, conversation comments), `Timeline`, `Releases`,
   `Server` in `LarpTools.Forge.Effect.*`, plus `Git` (`LarpTools.Git`) and
   `Log` (`LarpTools.Log`). Each has a real interpreter (`run*Http`,
   `runGitProcess`, `runLogStderr`) and a fake in `test/LarpTools/Fake.hs`.
@@ -73,7 +75,12 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
   retries: reads only, gateway errors and broken connections, never a
   challenge.
 - `LarpTools.Forge.Wire` decodes JSON into the closed types of
-  `LarpTools.Forge.Pull`, `.Review`, `.Release` and `.Types`.
+  `LarpTools.Forge.Pull`, `.Review`, `.Issue`, `.Timeline`, `.Release` and
+  `.Types`. Timeline types come from Forgejo's own list (`commentStrings`
+  in `models/issues/comment.go`); the ones no command acts on are the
+  closed `OtherKind`, and an unknown type fails by name. A diff-line
+  comment sits on a new-file line (`position`) or a removed one
+  (`original_position`), never both.
 - Failures: `ApiFailure` (`LarpTools.Forge.Error`) for every API call;
   each command wraps it in its own error type only where it calls the API.
 
@@ -142,7 +149,13 @@ rust/                        Cargo workspace: ab-common, ab-protocol,
   fragments (`test/LarpTools/Assert.hs`), never whole rendered output.
 - Fakes (`Fake.hs`) answer like the forge: a missing object is
   `NotFound` at the path the real interpreter asks; `blockedBy` fails
-  every call, as a challenged host does. `EffectsTest` runs each program
+  every call, as a challenged host does. They share a `World` in a state
+  effect (`runFake` returns the result, the world after, and the calls) and
+  log each call as a typed `FakeCall`, so tests count calls by
+  constructor.
+- Fixtures are real replies (GET on the configured hosts) with their keys
+  and shapes kept and every value made neutral: the repository is public,
+  so no real login, title, body or host appears in them. `EffectsTest` runs each program
   through the real interpreter on a local server and through the fake, and
   requires equal results.
 - The fixture server (`Fixture.hs`, warp) records every request, so tests
@@ -181,7 +194,7 @@ revisions that carry that directory. The workspace pins larp's toolchain
 
 ## Not built yet
 
-The `Issues` and `Timeline` effects, every write, and the commands after
-`doctor` (watch, review post, releases, notes, triage). In `rust/`: copying
+Every write, and the commands after `doctor` (watch, review post,
+releases, notes, triage). In `rust/`: copying
 `translate-native` into each revision's worktree, and the typed JSON
 adapter protocol with fixtures shared by both languages.

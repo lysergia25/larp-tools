@@ -8,6 +8,7 @@ module LarpTools.Forge.Pull
     , Head (..)
     , BranchHead (..)
     , PullFilter (..)
+    , PullQuery (..)
     ) where
 
 import Data.Text (Text)
@@ -75,3 +76,12 @@ data PullFilter
     | OnlyClosed
     | AnyState
     deriving stock (Eq, Show, Bounded, Enum)
+
+
+-- | A listing's filters.
+data PullQuery = PullQuery
+    { state :: PullFilter
+    , poster :: Maybe Login
+    -- ^ Only pull requests this user opened.
+    }
+    deriving stock (Eq, Show)
