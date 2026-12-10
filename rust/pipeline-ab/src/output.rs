@@ -72,8 +72,8 @@ fn number(fields: &[(&str, &str)], name: &str, line: &str) -> Result<u64, String
 }
 
 /// Reads a pass from the bench's standard output. Lines that are not the bench's are ignored
-/// (the test harness prints its own, and the start of the first line of the bench's); a pass without its result line, or whose creations do
-/// not add up to what it picked, is an error.
+/// (the test harness prints its own, and the start of the first line of the bench's); a pass
+/// without its result line, or whose creations do not add up to what it picked, is an error.
 pub fn parse_pass(stdout: &str) -> Result<PassOutput, String> {
     let mut pass = PassOutput::default();
     let (mut picked, mut result) = (None, false);
@@ -249,9 +249,8 @@ ok
         for printed in [
             "PIPELINE-AB-PICKED listed={listed} matching={matched} picked={} compute={computes}",
             "PIPELINE-AB-MADE us={us} ok={} kind={kind} samplers={samplers} key={}",
-            "PIPELINE-AB-RESULT loaded_with_blob={loaded} made_without_blob={made} wall_us={} \
-             threads={threads}",
-            "writes_left={writes_left}",
+            "PIPELINE-AB-RESULT loaded_with_blob={loaded} made_without_blob={made} wall_us={}",
+            "threads={threads} writes_left={writes_left}",
             "PIPELINE-AB-ADAPTER vendor={:04x} device={:04x} name={}",
         ] {
             assert!(

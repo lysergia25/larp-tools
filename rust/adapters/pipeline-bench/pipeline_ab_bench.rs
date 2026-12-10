@@ -161,8 +161,8 @@ fn bench() {
     let writes_left = blobs::queued_writes();
     blobs::end();
     println!(
-        "PIPELINE-AB-RESULT loaded_with_blob={loaded} made_without_blob={made} wall_us={} threads={threads} \
-         writes_left={writes_left}",
+        "PIPELINE-AB-RESULT loaded_with_blob={loaded} made_without_blob={made} wall_us={} \
+         threads={threads} writes_left={writes_left}",
         wall.as_micros()
     );
 }
@@ -173,7 +173,9 @@ fn adapter(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4,
     };
-    // SAFETY: plain calls on live objects.
+    // SAFETY: `device` is a live device the caller holds across the call; the factory and the
+    // adapter are COM objects these calls return, owned here and released when dropped; every
+    // call only reads, and nothing is kept past the block.
     let desc = unsafe {
         CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))

@@ -125,7 +125,8 @@ pub fn verdict(base: Spread, head: Spread) -> Verdict {
     }
 }
 
-/// Whether the head's median exceeds the base's by more than `threshold_tenths` tenths of a percent.
+/// Whether the head's median exceeds the base's by more than `threshold_tenths` tenths of a
+/// percent.
 pub fn slower_than(base: Spread, head: Spread, threshold_tenths: i64) -> bool {
     pct_tenths(base.median, head.median) > threshold_tenths
 }
