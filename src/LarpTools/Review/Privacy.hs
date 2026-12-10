@@ -1,5 +1,6 @@
-{- | The privacy scan a review passes before it is posted: no line of the
-body or of an inline comment may contain a configured term. Terms match
+{- | The privacy scan text passes before it is posted (a review's body and
+inline comments, a comment, a pull request's title and body, a
+dismissal's message): no line may contain a configured term. Terms match
 case-insensitively anywhere in a line; a term ending in @\\b@ matches
 only where no letter, digit or underscore follows, as grep's word
 boundary did in the old script. The terms are configuration
@@ -13,6 +14,7 @@ module LarpTools.Review.Privacy
     , Source (..)
     , PrivacyHit (..)
     , scan
+    , scanTitle
     , describeHit
     ) where
 
@@ -58,11 +60,12 @@ withoutTerm spelling terms
     | otherwise = Left $ "--allow names no configured privacy term: " <> spelling
 
 
--- | Where a hit is: a line of the body, or a line of a comment's body
--- (both counted from 1).
+-- | Where a hit is: a line of the body, a line of a comment's body (both
+-- counted from 1), or a title.
 data Source
     = BodyLine Int
     | CommentLine Int Int
+    | TitleText
     deriving stock (Eq, Show)
 
 
@@ -88,6 +91,11 @@ scan terms body comments =
         ]
 
 
+-- | A title that holds a term, with the first term it holds.
+scanTitle :: [Term] -> Text -> [PrivacyHit]
+scanTitle terms title = [PrivacyHit TitleText title term | term : _ <- [filter (`within` title) terms]]
+
+
 -- | Whether the term occurs in the line.
 within :: Term -> Text -> Bool
 within term line = any ends $ drop 1 $ T.splitOn term.core folded
@@ -97,12 +105,13 @@ within term line = any ends $ drop 1 $ T.splitOn term.core folded
     wordChar c = isAlphaNum c || c == '_'
 
 
--- | @body line N: TEXT@ or @comment N line M: TEXT@.
+-- | @body line N: TEXT@, @comment N line M: TEXT@ or @title: TEXT@.
 describeHit :: PrivacyHit -> Text
 describeHit hit = place <> ": " <> hit.line
   where
     place = case hit.source of
         BodyLine n -> "body line " <> tshow n
         CommentLine c n -> "comment " <> tshow c <> " line " <> tshow n
+        TitleText -> "title"
     tshow :: Int -> Text
     tshow = T.pack . show

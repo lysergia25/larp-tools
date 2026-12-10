@@ -3,6 +3,7 @@ module Main (main) where
 import Test.Tasty (defaultMain, testGroup)
 
 import LarpTools.CliTest qualified
+import LarpTools.CommentTest qualified
 import LarpTools.Config.TokenTest qualified
 import LarpTools.ConfigTest qualified
 import LarpTools.DoctorTest qualified
@@ -12,12 +13,16 @@ import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
 import LarpTools.GitTest qualified
+import LarpTools.Pull.DraftTest qualified
+import LarpTools.Pull.OpenTest qualified
 import LarpTools.Release.ChecksumTest qualified
 import LarpTools.Release.FetchBaseTest qualified
 import LarpTools.Release.PublishTest qualified
 import LarpTools.Release.SpecTest qualified
 import LarpTools.Review.DiffTest qualified
 import LarpTools.Review.PostTest qualified
+import LarpTools.Review.RequestTest qualified
+import LarpTools.Review.WrapTest qualified
 import LarpTools.WatchTest qualified
 
 
@@ -38,6 +43,11 @@ main =
             , LarpTools.WatchTest.tests
             , LarpTools.Review.DiffTest.tests
             , LarpTools.Review.PostTest.tests
+            , LarpTools.Review.WrapTest.tests
+            , LarpTools.Pull.DraftTest.tests
+            , LarpTools.Pull.OpenTest.tests
+            , LarpTools.CommentTest.tests
+            , LarpTools.Review.RequestTest.tests
             , LarpTools.GitTest.tests
             , LarpTools.Release.SpecTest.tests
             , LarpTools.Release.ChecksumTest.tests

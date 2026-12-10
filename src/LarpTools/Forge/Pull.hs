@@ -9,6 +9,7 @@ module LarpTools.Forge.Pull
     , BranchHead (..)
     , PullFilter (..)
     , PullQuery (..)
+    , NewPull (..)
     ) where
 
 import Data.Text (Text)
@@ -27,8 +28,12 @@ import LarpTools.Forge.Types
 data PullRequest = PullRequest
     { number :: ForgeNumber
     , title :: Text
+    , body :: Text
     , author :: Login
     , state :: PrState
+    , draft :: Bool
+    -- ^ The forge's reading of the title: it starts with one of the
+    -- instance's work-in-progress prefixes ("LarpTools.Pull.Draft").
     , head :: Head
     , baseRef :: BranchName
     , locked :: Bool
@@ -36,6 +41,8 @@ data PullRequest = PullRequest
     -- ^ The forge's last read; a conflict is two false reads in a row.
     , requestedReviewers :: [Login]
     , labels :: [LabelName]
+    , url :: Text
+    -- ^ The pull request on the web.
     }
     deriving stock (Eq, Show)
 
@@ -83,5 +90,23 @@ data PullQuery = PullQuery
     { state :: PullFilter
     , poster :: Maybe Login
     -- ^ Only pull requests this user opened.
+    , headBranch :: Maybe BranchName
+    -- ^ Only pull requests whose head branch has this name, in any
+    -- repository: the forge filters by name alone.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | A pull request to open from a branch of the host's fork into its
+-- upstream. The forge has no draft field: a draft is a title with a
+-- work-in-progress prefix ("LarpTools.Pull.Draft").
+data NewPull = NewPull
+    { headOwner :: Login
+    -- ^ The fork's owner: the forge finds that user's fork of the base
+    -- repository.
+    , headBranch :: BranchName
+    , base :: BranchName
+    , title :: Text
+    , body :: Text
     }
     deriving stock (Eq, Show)

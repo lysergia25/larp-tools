@@ -28,16 +28,22 @@ import Data.Text.IO qualified as T
 
 import LarpTools.Cli
     ( Command (..)
+    , CommentOptions (..)
     , DoctorScope (..)
     , FetchBaseOptions (..)
     , Invocation (..)
     , Parsed (..)
+    , PullOpenOptions (..)
+    , PullReadyOptions (..)
     , ReleaseAction (..)
     , ReleaseOptions (..)
+    , ReviewDismissOptions (..)
     , ReviewPostOptions (..)
+    , ReviewRequestOptions (..)
     , WatchOptions (..)
     , parseArgs
     )
+import LarpTools.Comment (CommentInput (..), commentExitCode, describeCommentError, postComment, renderCommentOutcome)
 import LarpTools.Config
     ( Config (..)
     , HostConfig (..)
@@ -53,13 +59,16 @@ import LarpTools.Config
 import LarpTools.Config.Token (Token, describeTokenError, readToken)
 import LarpTools.Doctor (DoctorInput (..), DoctorReport, TokenStatus (..), doctor, doctorPassed, renderDoctor)
 import LarpTools.Files (Files, runFilesIO)
+import LarpTools.Forge.Effect.CommentWrites (runCommentWritesHttp, runCommentWritesRefused)
 import LarpTools.Forge.Effect.Downloads (Downloads, runDownloadsHttp)
 import LarpTools.Forge.Effect.Issues (runIssuesHttp)
+import LarpTools.Forge.Effect.PullWrites (runPullWritesHttp, runPullWritesRefused)
 import LarpTools.Forge.Effect.Pulls (runPullsHttp)
 import LarpTools.Forge.Effect.Refs (Refs, runRefsHttp)
 import LarpTools.Forge.Effect.ReleaseWrites (runReleaseWritesHttp)
 import LarpTools.Forge.Effect.Releases (Releases, runReleasesHttp)
 import LarpTools.Forge.Effect.ReviewWrites (runReviewWritesHttp, runReviewWritesRefused)
+import LarpTools.Forge.Effect.ReviewerWrites (runReviewerWritesHttp, runReviewerWritesRefused)
 import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
 import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
@@ -68,6 +77,15 @@ import LarpTools.Forge.Http.Retry (defaultRetryPolicy)
 import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..), renderRepoRef)
 import LarpTools.Git (Git, runGitProcess)
 import LarpTools.Log (Log, runLogStderr)
+import LarpTools.Pull.Open
+    ( OpenInput (..)
+    , ReadyInput (..)
+    , describePullError
+    , openPull
+    , pullExitCode
+    , readyPull
+    )
+import LarpTools.Pull.Open qualified as Pull
 import LarpTools.Release.FetchBase (FetchInput (..), describeFetchBaseError, fetchBase, fetchExitCode, renderFetched)
 import LarpTools.Release.Publish
     ( CreateInput (..)
@@ -82,8 +100,10 @@ import LarpTools.Release.Publish
     )
 import LarpTools.Release.Spec (ReleaseSpec (..), defaultSpecPath, loadSpec)
 import LarpTools.Review.Comments (parseComments)
+import LarpTools.Review.Dismiss (DismissInput (..), describeDismissError, dismiss, dismissExitCode, renderDismissOutcome)
 import LarpTools.Review.Post (PostInput (..), describePostReviewError, postExitCode, postReview, renderOutcome, usableBody)
-import LarpTools.Review.Privacy (withoutTerm)
+import LarpTools.Review.Privacy (Term, withoutTerm)
+import LarpTools.Review.Request (RequestInput (..), describeRequestError, renderRequestOutcome, requestExitCode, requestReview)
 import LarpTools.Watch
     ( WatchError (..)
     , WatchInput (..)
@@ -130,6 +150,11 @@ runInvocation invocation = do
         ReviewPost options -> reviewHost invocation options config selected
         FetchBase options -> fetchBaseHost invocation options selected
         Release action options -> releaseHost invocation action options selected
+        PullOpen options -> pullOpenHost invocation options config selected
+        PullReady options -> pullReadyHost invocation options selected
+        CommentPost options -> commentHost invocation options config selected
+        ReviewRequest options -> reviewRequestHost invocation options selected
+        ReviewDismiss options -> reviewDismissHost invocation options config selected
 
 
 -- | Run @fetch-base@ on a host: the spec, then the command; one line per
@@ -280,8 +305,193 @@ reviewHost invocation options config host = do
             T.hPutStr stderr $ T.unlines $ map ("larp-tools: review post: " <>) $ T.lines $ describePostReviewError failure
             exitWith $ ExitFailure $ postExitCode failure
         Right outcome -> T.putStr $ renderOutcome outcome
-  where
-    floorSeconds t = t {utctDayTime = fromInteger $ floor $ utctDayTime t}
+
+
+-- | Run @pr open@ on a host: from its fork's branch into its upstream.
+pullOpenHost :: Invocation -> PullOpenOptions -> Config -> HostConfig -> IO ()
+pullOpenHost invocation options config host = do
+    terms <- configuredTerms "pr open" config
+    body <- readUtf8 "pr open" options.bodyFile
+    client <- writeClient "pr open" options.dryRun host
+    let input =
+            OpenInput
+                { upstream = host.repos.upstream
+                , fork = host.repos.fork
+                , headBranch = options.headBranch
+                , commit = options.commit
+                , base = options.base
+                , title = options.title
+                , body
+                , draft = options.draft
+                , terms
+                , dryRun = options.dryRun
+                }
+        writes
+            | options.dryRun = runPullWritesRefused
+            | otherwise = runPullWritesHttp client
+    result <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runServerHttp client
+            . runPullsHttp client
+            . runRefsHttp client
+            . writes
+            $ openPull input
+    pullResult "pr open" result
+
+
+-- | Run @pr ready@ on a host's upstream.
+pullReadyHost :: Invocation -> PullReadyOptions -> HostConfig -> IO ()
+pullReadyHost invocation options host = do
+    client <- writeClient "pr ready" options.dryRun host
+    let writes
+            | options.dryRun = runPullWritesRefused
+            | otherwise = runPullWritesHttp client
+    result <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runServerHttp client
+            . runPullsHttp client
+            . writes
+            $ readyPull ReadyInput {upstream = host.repos.upstream, number = options.number, dryRun = options.dryRun}
+    pullResult "pr ready" result
+
+
+-- | Print a @pr@ command's outcome, or its error and exit code.
+pullResult :: Text -> Either Pull.PullError Pull.Outcome -> IO ()
+pullResult name = \case
+    Left failure -> do
+        T.hPutStr stderr $ T.unlines $ map (("larp-tools: " <> name <> ": ") <>) $ T.lines $ describePullError failure
+        exitWith $ ExitFailure $ pullExitCode failure
+    Right outcome -> T.putStr $ Pull.renderOutcome outcome
+
+
+-- | Run @comment@ on a host's upstream.
+commentHost :: Invocation -> CommentOptions -> Config -> HostConfig -> IO ()
+commentHost invocation options config host = do
+    terms <- configuredTerms "comment" config
+    body <- readUtf8 "comment" options.bodyFile >>= maybe (failWith $ "comment: the body file is empty: " <> T.pack options.bodyFile) pure . usableBody
+    written <- floorSeconds <$> getModificationTime options.bodyFile
+    client <- writeClient "comment" options.dryRun host
+    let input =
+            CommentInput
+                { repo = host.repos.upstream
+                , number = options.number
+                , body
+                , bodyWrittenAt = written
+                , seenAfter = options.seenAfter
+                , terms
+                , dryRun = options.dryRun
+                }
+        writes
+            | options.dryRun = runCommentWritesRefused
+            | otherwise = runCommentWritesHttp client
+    result <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runServerHttp client
+            . runIssuesHttp client
+            . runReviewsHttp client
+            . writes
+            $ postComment input
+    case result of
+        Left failure -> do
+            T.hPutStr stderr $ T.unlines $ map ("larp-tools: comment: " <>) $ T.lines $ describeCommentError failure
+            exitWith $ ExitFailure $ commentExitCode failure
+        Right outcome -> T.putStr $ renderCommentOutcome outcome
+
+
+-- | Run @review request@ on a host's upstream.
+reviewRequestHost :: Invocation -> ReviewRequestOptions -> HostConfig -> IO ()
+reviewRequestHost invocation options host = do
+    client <- writeClient "review request" options.dryRun host
+    let input =
+            RequestInput
+                { repo = host.repos.upstream
+                , number = options.number
+                , users = options.users
+                , dismissedByPush = options.dismissedByPush
+                , dryRun = options.dryRun
+                }
+        writes
+            | options.dryRun = runReviewerWritesRefused
+            | otherwise = runReviewerWritesHttp client
+    result <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runPullsHttp client
+            . runReviewsHttp client
+            . writes
+            $ requestReview input
+    case result of
+        Left failure -> do
+            T.hPutStr stderr $ T.unlines $ map ("larp-tools: review request: " <>) $ T.lines $ describeRequestError failure
+            exitWith $ ExitFailure $ requestExitCode failure
+        Right outcome -> T.putStr $ renderRequestOutcome outcome
+
+
+-- | Run @review dismiss@ on a host's upstream.
+reviewDismissHost :: Invocation -> ReviewDismissOptions -> Config -> HostConfig -> IO ()
+reviewDismissHost invocation options config host = do
+    terms <- configuredTerms "review dismiss" config
+    message <- readUtf8 "review dismiss" options.messageFile
+    client <- writeClient "review dismiss" options.dryRun host
+    let input =
+            DismissInput
+                { repo = host.repos.upstream
+                , number = options.number
+                , review = options.review
+                , message
+                , terms
+                , dryRun = options.dryRun
+                }
+        writes
+            | options.dryRun = runReviewerWritesRefused
+            | otherwise = runReviewerWritesHttp client
+    result <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runServerHttp client
+            . runPullsHttp client
+            . runReviewsHttp client
+            . writes
+            $ dismiss input
+    case result of
+        Left failure -> do
+            T.hPutStr stderr $ T.unlines $ map ("larp-tools: review dismiss: " <>) $ T.lines $ describeDismissError failure
+            exitWith $ ExitFailure $ dismissExitCode failure
+        Right outcome -> T.putStr $ renderDismissOutcome outcome
+
+
+-- | The configured privacy terms, which every command that posts text
+-- needs.
+configuredTerms :: Text -> Config -> IO [Term]
+configuredTerms name config =
+    maybe (failWith $ name <> ": the config has no [review] privacy-terms") (pure . toList . (.privacyTerms)) config.review
+
+
+-- | A file's text, which must be UTF-8.
+readUtf8 :: Text -> FilePath -> IO Text
+readUtf8 name file =
+    try (BS.readFile file) >>= \case
+        Left (e :: IOException) -> failWith $ name <> ": " <> T.pack (show e)
+        Right raw -> either (const $ failWith $ name <> ": not UTF-8: " <> T.pack file) pure $ TE.decodeUtf8' raw
+
+
+-- | A client for a command that writes: the token is required unless
+-- the run is dry (a dry run reads with it if there is one).
+writeClient :: Text -> Bool -> HostConfig -> IO Client
+writeClient name dryRun host = do
+    found <- readToken host.tokenEnv host.tokenFrom
+    case found of
+        Right (t, _) -> clientFor host $ Just t
+        Left _ | dryRun -> clientFor host Nothing
+        Left errs -> failWith $ name <> ": no token: " <> T.intercalate "; " (map describeTokenError $ toList errs)
+
+
+-- | A file time to whole seconds, as the forge's times are.
+floorSeconds :: UTCTime -> UTCTime
+floorSeconds t = t {utctDayTime = fromInteger $ floor $ utctDayTime t}
 
 
 -- | Run @watch@ on a host: one check, or checks every so many seconds

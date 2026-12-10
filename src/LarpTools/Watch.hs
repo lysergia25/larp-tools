@@ -289,7 +289,7 @@ watchOnce
     -> Eff es (Either WatchError (WatchReport, WatchState))
 watchOnce input state = runExceptT $ do
     me <- api getCurrentUser
-    open <- api $ listPulls input.repo PullQuery {state = OnlyOpen, poster = Just input.owner}
+    open <- api $ listPulls input.repo PullQuery {state = OnlyOpen, poster = Just input.owner, headBranch = Nothing}
     updated <- api $ listUpdatedSince input.repo since
     let (_, polled) = pollPlan input open updated
     observed <- forM polled $ observeThread input me since state

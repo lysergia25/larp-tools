@@ -90,13 +90,17 @@ at every level:
   `Server` and `Git` and nothing else, so it cannot touch pulls, reviews or
   releases. Commands return typed reports; rendering is a separate pure
   function.
-- Effects (effectful, one per capability): `Pulls` (with the `.diff`),
-  `Reviews` (with each review's diff-line comments), `Issues` (threads
-  updated since a time, conversation comments), `Timeline`, `Releases`
-  (by tag, the listing, `releases/latest`), `Refs` (a tag's commit, a
-  branch's tip), `Server`, and the writes `ReviewWrites` and
-  `ReleaseWrites` (create, upload, delete an asset, edit title and body)
-  in `LarpTools.Forge.Effect.*`; `Downloads` (public URLs, never the
+- Effects (effectful, one per capability): `Pulls` (with the `.diff`, and
+  a listing by head branch name), `Reviews` (with each review's diff-line
+  comments), `Issues` (one thread, threads updated since a time,
+  conversation comments, one comment by id), `Timeline`, `Releases` (by
+  tag, the listing, `releases/latest`), `Refs` (a tag's commit, a
+  branch's tip), `Server`, and the writes `ReviewWrites`, `ReleaseWrites`
+  (create, upload, delete an asset, edit title and body), `PullWrites`
+  (open a pull request, edit its title), `CommentWrites` (a conversation
+  comment) and `ReviewerWrites` (ask for reviews, dismiss a review) in
+  `LarpTools.Forge.Effect.*`; each write effect has a `run*Refused`
+  interpreter that sends nothing, for `--dry-run`; `Downloads` (public URLs, never the
   token); plus `Git` (`LarpTools.Git`: a remote's HEAD, and in a local
   repository whether one commit is an ancestor of another and whether two
   trees match outside some paths), `Files` (`LarpTools.Files`: hash,
@@ -126,6 +130,10 @@ at every level:
   (`original_position`), never both.
 - Failures: `ApiFailure` (`LarpTools.Forge.Error`) for every API call;
   each command wraps it in its own error type only where it calls the API.
+  A failed write is sorted by `LarpTools.Forge.WriteFailure.classifyWrite`:
+  403 is `NotPermitted` ("not permitted for this account"), 401, 404,
+  409, 422 and a challenge are `NotWritten` (both exit 3), anything else
+  `MaybeWritten` (exit 5: check by hand).
 - A listing the forge answers with a bare `null` (the timeline does when
   nothing matches) is an empty page; its `x-total-count` is still checked.
 
@@ -224,6 +232,95 @@ digits, COMMENTS the script's JSON array (`path`, `line`, `side`
   could not be read.
 - Left: the login cache (`/user` is asked each run), and suggestion
   blocks' rendering on Forgejo is unverified (they post as text).
+
+## pr open and pr ready
+
+`LarpTools.Pull.Open` (with `LarpTools.Pull.Draft`). `larp-tools pr open
+--head BRANCH --base BASE --title T --body FILE --commit SHA [--draft]
+[--dry-run]` opens a pull request from the host's fork into its upstream;
+`pr ready [--dry-run] N` turns a draft of ours into a ready one.
+
+- Drafts: Forgejo has no draft field on create
+  (`CreatePullRequestOption`, `modules/structs/pull.go`); a pull request
+  is a draft when its title starts with one of the instance's prefixes,
+  by default `WIP:` and `[WIP]` without case
+  (`modules/setting/repository.go`, `HasWorkInProgressPrefix` in
+  `models/issues/pull.go`), and its `draft` field is that reading. `--draft`
+  puts `WIP: ` before the title; `ready` removes a default prefix and the
+  spaces after it. The read-back of `draft` catches an instance with
+  other prefixes.
+- `open`, before any request (`checkText`): the title on one line, no
+  spaces around it, no draft prefix of its own; the body one line per
+  paragraph; the privacy scan on both. Then (`planOpen`): the branch on
+  the fork at `--commit`, the base on the upstream, and no open pull
+  request from the fork's branch (the forge's `head=` filter matches the
+  name in any repository, imports included, so only `FromBranch` heads of
+  the fork count). The head goes as `owner:branch`.
+- `ready` (`planReady`): open, ours (`/user`), `draft` true, a default
+  prefix with something after it; the PATCH sends the title only (the
+  forge ignores an empty title silently).
+- Read-back (`comparePull`): state open, author, head (repository,
+  branch, commit), base, title, body (as `normalizeBody`), and `draft`.
+- Output: `PR #N draft|ready SHA BASE URL`. Exits (`pullExitCode`): 1 a
+  read failed (nothing written), 2 usage or a bad title or body, 3
+  refused (a gate, or the forge: nothing written), 4 privacy, 5 written
+  or maybe written and not as planned.
+
+## comment
+
+`LarpTools.Comment`. `larp-tools comment --body FILE [--seen-after TIME]
+[--dry-run] N` comments on issue or pull request N on the upstream.
+
+- Before any request: one line per paragraph, the privacy scan. Then the
+  thread (`issues/N`) must not be locked (the forge lets only writers
+  comment then), and others' activity since the body file's mtime must be
+  covered by `--seen-after`, as for `review post`
+  (`LarpTools.Review.Activity`: conversation comments, and on a pull
+  request reviews and others' diff-line comments).
+- Posted, then read back by id (`issues/comments/{id}`): ours, the body
+  as written. Output `COMMENT ID URL`. Exits (`commentExitCode`): 1 the
+  thread could not be read, 2 usage or a wrapped body, 3 locked or
+  refused, 4 privacy, 5 posted and not as written, 7 newer or unreadable
+  activity.
+
+## review request and review dismiss
+
+`LarpTools.Review.Request` and `LarpTools.Review.Dismiss`, on the
+upstream; both take `--dry-run`.
+
+- `review request [--dismissed-by-push] PR USER...`: asking a user again
+  clears the official mark of their earlier reviews (`AddReviewRequest`,
+  `models/issues/review.go`), so a user whose latest verdict (newest
+  approval, change request or request, dismissed or not, by id, as
+  `GetReviewByIssueIDAndUserID`) is a live approval is refused. With
+  `--dismissed-by-push` that verdict must be an approval or change
+  request that is stale or dismissed. The pull request must be open; its
+  author is refused (the forge says 422). Every refused user is named.
+- Its read-back: each user in the pull request's `requested_reviewers`
+  and their latest verdict a request. `requested_reviewers` alone lists
+  approvers too (`LoadRequestedReviewers`), so it cannot fail for them.
+  Output `REQUESTED USER... URL`.
+- `review dismiss --message FILE PR REVIEW-ID`: only on our open pull
+  requests, an approval or change request not yet dismissed (the forge
+  answers 403 for the others, so those are checked first and a 403 means
+  the account: only repository admins may dismiss, `dismissReview` in
+  `routers/api/v1/repo/pull_review.go`). The message: not empty, one
+  line per paragraph, the privacy scan. Read back `dismissed: true`.
+  Output `DISMISSED ID URL`.
+- Exits (`requestExitCode`, `dismissExitCode`): 1 a read failed, 2 usage
+  or a bad message, 3 refused (a rule, or the forge; a 403 is "not
+  permitted for this account"), 4 privacy, 5 sent and not as asked.
+
+## Text the tool posts
+
+- The privacy scan (`LarpTools.Review.Privacy`) covers every text the
+  tool sends: review bodies and comments, comments, pull request titles
+  and bodies, dismissal messages.
+- `LarpTools.Review.Wrap` refuses a body (not a review's, yet) whose
+  paragraphs are wrapped: Forgejo keeps a comment's line breaks. Fenced
+  and indented code, list items, quotes, headings, tables, rules and
+  HTML start their own lines; a plain line after prose, a list item or a
+  quote is a wrap.
 
 ## fetch-base
 
@@ -328,6 +425,8 @@ the snapshot's `inputs-dir`. It installs as a cabal data file
 - `ApiPath` holds path segments only: no host, query or credentials, so it
   is safe in logs and errors. `LogEvent` holds paths, counts and durations
   only, and download URLs without their query.
+- `NewPull` has no draft field: a draft is its title
+  (`LarpTools.Pull.Draft`).
 - `Verified` (`LarpTools.Release.Checksum`) has no exported constructor:
   only `verifyFile` (a `NonEmpty` of checksum sources, so never none) and
   `promote` make one. `DownloadUrl` is built only by `mkDownloadUrl`
@@ -380,7 +479,10 @@ the snapshot's `inputs-dir`. It installs as a cabal data file
   constructor.
 - The fake forge's writes behave as Forgejo's (a create joins our
   pending review if there is one; only a pending review can be
-  submitted); `quirks` make a stored review differ from what was sent, and
+  submitted; an open pull request reads as a draft by its title; a
+  request skips a user already asked; a dismissal takes only approvals and
+  change requests); `quirks` make a stored review, title, comment, request
+  or dismissal differ from what was sent, and
   `failOn` fails one kind of call, for the read-back and error paths. The
   fixture server records request bodies, so tests check POST payloads.
 - Fixtures are real replies (GET on the configured hosts) with their keys

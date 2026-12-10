@@ -23,6 +23,8 @@ data Thread = Thread
     , author :: Login
     , kind :: ThreadKind
     , state :: ThreadState
+    , locked :: Bool
+    -- ^ Only those who can write to the repository may comment.
     , updatedAt :: UTCTime
     }
     deriving stock (Eq, Show)

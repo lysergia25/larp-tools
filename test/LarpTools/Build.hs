@@ -72,20 +72,23 @@ pull n author state headSha mergeable =
     PullRequest
         { number = ForgeNumber n
         , title = "Pull request " <> T.pack (show n)
+        , body = "A description."
         , author = Login author
         , state
+        , draft = False
         , head = FromBranch BranchHead {repo = upstream, branch = BranchName "topic", sha = headSha}
         , baseRef = BranchName "main"
         , locked = False
         , mergeable
         , requestedReviewers = []
         , labels = []
+        , url = "https://forge.test/pulls/" <> T.pack (show n)
         }
 
 
 -- | A thread updated at a time.
 thread :: Natural -> Text -> ThreadKind -> ThreadState -> UTCTime -> Thread
-thread n author kind state updatedAt = Thread {number = ForgeNumber n, author = Login author, kind, state, updatedAt}
+thread n author kind state updatedAt = Thread {number = ForgeNumber n, author = Login author, kind, state, locked = False, updatedAt}
 
 
 -- | A submitted review by a user on a commit.

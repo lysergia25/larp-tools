@@ -17,7 +17,21 @@ token.
   BODY [COMMENTS]`: post a review safely: privacy scan, the pull request
   open and at HEAD, each comment on a line of the diff, no newer activity;
   posted pending, read back, submitted, read back. Needs `[review]
-  privacy-terms` in the config.
+  privacy-terms` in the config, as do `pr open`, `comment` and `review
+  dismiss`.
+- `larp-tools pr open --head BRANCH --base BASE --title T --body FILE
+  --commit SHA [--draft] [--dry-run]`: open a pull request from a branch
+  of the fork into upstream (a draft is a `WIP: ` title), after the
+  privacy scan and checks that the branch is at SHA and nothing is open
+  from it; read back. `pr ready N` makes a draft of ours ready.
+- `larp-tools comment --body FILE [--seen-after TIME] [--dry-run] N`:
+  comment on issue or pull request N: privacy scan, one line per
+  paragraph, not locked, no newer activity; read back.
+- `larp-tools review request [--dismissed-by-push] PR USER...` and
+  `review dismiss --message FILE PR REVIEW-ID`: ask for reviews (never
+  voiding an approval that stands) and dismiss a review on our own pull
+  request; each read back. A 403 is reported as not permitted for this
+  account.
 - `larp-tools fetch-base --into DIR [--only full|update] TAG`: download
   upstream's official Linux zips of release TAG from the host, without
   the token, and keep each only if the release's checksum file and notes

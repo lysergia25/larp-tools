@@ -13,6 +13,11 @@ module LarpTools.Cli
     , FetchBaseOptions (..)
     , ReleaseAction (..)
     , ReleaseOptions (..)
+    , PullOpenOptions (..)
+    , PullReadyOptions (..)
+    , CommentOptions (..)
+    , ReviewRequestOptions (..)
+    , ReviewDismissOptions (..)
     , Parsed (..)
     , parseArgs
     , parseTime
@@ -45,11 +50,12 @@ import System.Console.CmdArgs.Implicit qualified as CmdArgs
 import Data.Text (Text)
 
 import LarpTools.Forge.Release (ReleaseId (..))
-import LarpTools.Forge.Review (ReviewEvent (..))
+import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
 import LarpTools.Forge.Types
     ( BranchName (..)
     , ForgeNumber (..)
     , HostId (..)
+    , Login (..)
     , RepoRef
     , Sha
     , ShaPrefix
@@ -87,6 +93,16 @@ data Command
       FetchBase FetchBaseOptions
     | -- | Create, update or read back our release on the fork.
       Release ReleaseAction ReleaseOptions
+    | -- | Open a pull request from a branch of the fork.
+      PullOpen PullOpenOptions
+    | -- | Turn a draft of ours into a ready pull request.
+      PullReady PullReadyOptions
+    | -- | Comment in a thread's conversation.
+      CommentPost CommentOptions
+    | -- | Ask users to review a pull request.
+      ReviewRequest ReviewRequestOptions
+    | -- | Dismiss a review on one of our pull requests.
+      ReviewDismiss ReviewDismissOptions
     deriving stock (Eq, Show)
 
 
@@ -165,6 +181,60 @@ data ReleaseOptions = ReleaseOptions
     deriving stock (Eq, Show)
 
 
+-- | @pr open@'s options.
+data PullOpenOptions = PullOpenOptions
+    { headBranch :: BranchName
+    -- ^ A branch of the host's fork.
+    , commit :: Sha
+    -- ^ The branch must be at this commit.
+    , base :: BranchName
+    -- ^ A branch of the host's upstream.
+    , title :: Text
+    , bodyFile :: FilePath
+    , draft :: Bool
+    , dryRun :: Bool
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @pr ready@'s options.
+data PullReadyOptions = PullReadyOptions
+    { number :: ForgeNumber
+    , dryRun :: Bool
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @comment@'s options.
+data CommentOptions = CommentOptions
+    { number :: ForgeNumber
+    , bodyFile :: FilePath
+    , seenAfter :: Maybe UTCTime
+    , dryRun :: Bool
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @review request@'s options.
+data ReviewRequestOptions = ReviewRequestOptions
+    { number :: ForgeNumber
+    , users :: NonEmpty Login
+    , dismissedByPush :: Bool
+    , dryRun :: Bool
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @review dismiss@'s options.
+data ReviewDismissOptions = ReviewDismissOptions
+    { number :: ForgeNumber
+    , review :: ReviewId
+    , messageFile :: FilePath
+    , dryRun :: Bool
+    }
+    deriving stock (Eq, Show)
+
+
 -- | The outcome of parsing: run, or print help or the version and stop.
 data Parsed
     = Run Invocation
@@ -231,6 +301,45 @@ data Args
         , repo_dir :: Maybe FilePath
         , release_id :: Maybe Int
         , fork_guard :: Maybe String
+        }
+    | PullArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , action :: String
+        , pr_head :: Maybe String
+        , pr_base :: Maybe String
+        , pr_title :: Maybe String
+        , body_file :: Maybe FilePath
+        , commit_sha :: Maybe String
+        , pr_draft :: Bool
+        , dry_run :: Bool
+        , positional :: [String]
+        }
+    | CommentArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , body_file :: Maybe FilePath
+        , seen_after :: Maybe String
+        , dry_run :: Bool
+        , positional :: [String]
+        }
+    | ReviewRequestArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , dismissed_by_push :: Bool
+        , dry_run :: Bool
+        , positional :: [String]
+        }
+    | ReviewDismissArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , message_file :: Maybe FilePath
+        , dry_run :: Bool
+        , positional :: [String]
         }
     deriving stock (Data, Show)
 
@@ -319,7 +428,81 @@ toInvocation = \case
                 Release
                     releaseAction
                     ReleaseOptions {tag = Tag $ T.pack tagText, title = T.pack title, bodyFile, zipFile, commit, forkGuard}
+    PullArgs {config, host, verbose, action, pr_head, pr_base, pr_title, body_file, commit_sha, pr_draft, dry_run, positional} -> do
+        let prefix = "pr " <> action <> ": "
+            need flag = maybe (Left $ prefix <> "give " <> flag) Right
+            only flags = case [f | (f, True) <- flags] of
+                [] -> Right ()
+                extra -> Left $ prefix <> unwords extra <> " is not for " <> action
+        command <- case action of
+            "open" -> do
+                only [("PR", not $ null positional)]
+                headText <- need "--head" pr_head
+                baseText <- need "--base" pr_base
+                title <- T.pack <$> need "--title" pr_title
+                bodyFile <- need "--body" body_file
+                commitText <- need "--commit" commit_sha
+                commit <- either (Left . ((prefix <> "--commit: ") <>) . T.unpack) Right $ mkSha $ T.pack commitText
+                pure $
+                    PullOpen
+                        PullOpenOptions
+                            { headBranch = BranchName $ T.pack headText
+                            , commit
+                            , base = BranchName $ T.pack baseText
+                            , title
+                            , bodyFile
+                            , draft = pr_draft
+                            , dryRun = dry_run
+                            }
+            "ready" -> do
+                only
+                    [ ("--head", isJust pr_head)
+                    , ("--base", isJust pr_base)
+                    , ("--title", isJust pr_title)
+                    , ("--body", isJust body_file)
+                    , ("--commit", isJust commit_sha)
+                    , ("--draft", pr_draft)
+                    ]
+                number <- case positional of
+                    [n] -> pullNumber prefix n
+                    _ -> Left "usage: larp-tools pr ready [--dry-run] PR"
+                pure $ PullReady PullReadyOptions {number, dryRun = dry_run}
+            other -> Left $ "pr: open or ready, not " <> other
+        pure $ common config host verbose command
+    CommentArgs {config, host, verbose, body_file, seen_after, dry_run, positional} -> do
+        let usage = "usage: larp-tools comment --body FILE [--seen-after TIME] [--dry-run] N"
+        number <- case positional of
+            [n] -> pullNumber "comment: " n
+            _ -> Left usage
+        bodyFile <- maybe (Left $ "comment: give --body FILE; " <> usage) Right body_file
+        seenAfter <- traverse (\t -> maybe (Left $ "comment: --seen-after: not a time: " <> t) Right $ parseTime t) seen_after
+        pure $ common config host verbose $ CommentPost CommentOptions {number, bodyFile, seenAfter, dryRun = dry_run}
+    ReviewRequestArgs {config, host, verbose, dismissed_by_push, dry_run, positional} -> do
+        (n, names) <- case positional of
+            n : first : rest -> Right (n, first :| rest)
+            _ -> Left "usage: larp-tools review request [--dismissed-by-push] [--dry-run] PR USER..."
+        number <- pullNumber "review request: " n
+        pure $
+            common config host verbose $
+                ReviewRequest
+                    ReviewRequestOptions
+                        { number
+                        , users = Login . T.pack <$> names
+                        , dismissedByPush = dismissed_by_push
+                        , dryRun = dry_run
+                        }
+    ReviewDismissArgs {config, host, verbose, message_file, dry_run, positional} -> do
+        let usage = "usage: larp-tools review dismiss --message FILE [--dry-run] PR REVIEW-ID"
+        (number, review) <- case positional of
+            [n, r] -> do
+                number <- pullNumber "review dismiss: " n
+                rid <- maybe (Left $ "review dismiss: not a review id: " <> r) Right $ readMaybe r
+                pure (number, ReviewId rid)
+            _ -> Left usage
+        messageFile <- maybe (Left $ "review dismiss: give --message FILE; " <> usage) Right message_file
+        pure $ common config host verbose $ ReviewDismiss ReviewDismissOptions {number, review, messageFile, dryRun = dry_run}
   where
+    pullNumber prefix raw = maybe (Left $ prefix <> "not a number: " <> raw) (Right . ForgeNumber) $ readMaybe raw
     fetchUsage = "usage: larp-tools fetch-base --into DIR [--only full|update] [--upstream OWNER/NAME] TAG"
     repoArg what raw = either (Left . ((what <> ": ") <>) . T.unpack) Right $ parseRepoRef $ T.pack raw
     reviewUsage =
@@ -360,7 +543,7 @@ argsMode = parent
             { modeNames = ["larp-tools"]
             , modeHelp = "A Forgejo client for working on larp."
             , modeHelpSuffix = []
-            , modeGroupModes = toGroup [doctorMode, watchMode, reviewMode, fetchBaseMode, releaseMode]
+            , modeGroupModes = toGroup [doctorMode, watchMode, reviewMode, pullMode, commentMode, fetchBaseMode, releaseMode]
             , modeGroupFlags =
                 toGroup
                     [ flagHelpSimple $ \v -> v {cmdArgsHelp = Just $ show $ helpText [] HelpFormatDefault parent}
@@ -370,7 +553,7 @@ argsMode = parent
             , modeCheck = \v ->
                 if isJust (cmdArgsHelp v) || isJust (cmdArgsVersion v)
                     then Right v
-                    else Left "give a command (doctor, watch, review post, fetch-base, release); --help lists them"
+                    else Left "give a command (doctor, watch, review, pr, comment, fetch-base, release); --help lists them"
             }
     -- @release@ is a group of three commands with the same flags.
     releaseMode =
@@ -384,17 +567,31 @@ argsMode = parent
             }
     releaseSub name = (commandMode $ releaseAnnotation name) {modeNames = [name]}
     fetchBaseMode = (commandMode fetchBaseAnnotation) {modeNames = ["fetch-base"]}
-    -- @review@ is a group: its one command so far is @post@.
+    -- @review@ is a group: post, request, dismiss.
     reviewMode =
         postMode
             { modeNames = ["review"]
-            , modeHelp = "Reviews: post"
-            , modeGroupModes = toGroup [postMode]
+            , modeHelp = "Reviews: post, request, dismiss"
+            , modeGroupModes = toGroup [postMode, requestMode, dismissMode]
             , modeGroupFlags = toGroup []
             , modeArgs = ([], Nothing)
-            , modeCheck = const $ Left "give a review command (post)"
+            , modeCheck = const $ Left "give a review command (post, request, dismiss)"
             }
     postMode = (commandMode reviewPostAnnotation) {modeNames = ["post"]}
+    requestMode = (commandMode reviewRequestAnnotation) {modeNames = ["request"]}
+    dismissMode = (commandMode reviewDismissAnnotation) {modeNames = ["dismiss"]}
+    -- @pr@ is a group of two commands with the same flags.
+    pullMode =
+        (pullSub "open")
+            { modeNames = ["pr"]
+            , modeHelp = "Our pull requests: open, ready"
+            , modeGroupModes = toGroup $ map pullSub ["open", "ready"]
+            , modeGroupFlags = toGroup []
+            , modeArgs = ([], Nothing)
+            , modeCheck = const $ Left "give a pr command (open, ready)"
+            }
+    pullSub name = (commandMode $ pullAnnotation name) {modeNames = [name]}
+    commentMode = (commandMode commentAnnotation) {modeNames = ["comment"]}
     doctorMode = (commandMode doctorAnnotation) {modeNames = ["doctor"]}
     watchMode = (commandMode watchAnnotation) {modeNames = ["watch"]}
 
@@ -567,6 +764,136 @@ releaseAnnotation name =
             "Update our release of TAG: the tag's commit an ancestor of the new commit, play's tree unchanged outside the inputs folder, the branch at the new commit; upload the new zip, delete the other assets, replace title and body, read back. Exits as create"
         _ ->
             "Read our release of TAG back and compare it with the title, notes, zip and the tag's commit. Exits: 0 as expected, 1 different or unreadable, 2 usage"
+
+
+pullAnnotation :: String -> Annotate Ann
+pullAnnotation name =
+    record
+        PullArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , action = name
+            , pr_head = Nothing
+            , pr_base = Nothing
+            , pr_title = Nothing
+            , body_file = Nothing
+            , commit_sha = Nothing
+            , pr_draft = False
+            , dry_run = False
+            , positional = []
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , action := name += CmdArgs.ignore
+        , pr_head := Nothing += CmdArgs.name "head" += CmdArgs.explicit += CmdArgs.help "open: a branch of the host's fork" += CmdArgs.typ "BRANCH"
+        , pr_base := Nothing += CmdArgs.name "base" += CmdArgs.explicit += CmdArgs.help "open: a branch of the host's upstream" += CmdArgs.typ "BRANCH"
+        , pr_title := Nothing
+            += CmdArgs.name "title"
+            += CmdArgs.explicit
+            += CmdArgs.help "open: the title, without a draft prefix"
+            += CmdArgs.typ "TEXT"
+        , body_file := Nothing
+            += CmdArgs.name "body"
+            += CmdArgs.explicit
+            += CmdArgs.help "open: the description (UTF-8, one line per paragraph)"
+            += CmdArgs.typFile
+        , commit_sha := Nothing += CmdArgs.name "commit" += CmdArgs.explicit += CmdArgs.help "open: the branch must be at this commit" += CmdArgs.typ "SHA"
+        , pr_draft := False += CmdArgs.name "draft" += CmdArgs.explicit += CmdArgs.help "open: as a draft (the title gets \"WIP: \" before it)"
+        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
+        , positional := [] += CmdArgs.args += CmdArgs.typ (if name == "ready" then "PR" else "")
+        ]
+        += CmdArgs.help (pullHelp name)
+        += CmdArgs.program ("larp-tools pr " <> name)
+  where
+    pullHelp = \case
+        "open" ->
+            "Open a pull request from a branch of the host's fork into its upstream: title and body pass the privacy scan and have one line per paragraph, the branch is at the commit, the base exists, no open pull request comes from the branch; open it (a draft with --draft), read back. Prints PR #N draft|ready SHA BASE URL. Exits: 1 a read failed (nothing written), 2 usage or a bad title or body, 3 refused (nothing written; a 403 is not permitted for this account), 4 privacy, 5 written but not as planned (fix by hand)"
+        _ ->
+            "Turn a draft of ours into a ready pull request: open, ours, a draft by a WIP: or [WIP] prefix; send the title without it, read back. Exits as open"
+
+
+commentAnnotation :: Annotate Ann
+commentAnnotation =
+    record
+        CommentArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , body_file = Nothing
+            , seen_after = Nothing
+            , dry_run = False
+            , positional = []
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , body_file := Nothing
+            += CmdArgs.name "body"
+            += CmdArgs.explicit
+            += CmdArgs.help "The comment (UTF-8, one line per paragraph); others' activity after its mtime must have been read"
+            += CmdArgs.typFile
+        , seen_after := Nothing
+            += CmdArgs.help "Others' comments and reviews up to this ISO 8601 time have been read"
+            += CmdArgs.typ "TIME"
+        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
+        , positional := [] += CmdArgs.args += CmdArgs.typ "N"
+        ]
+        += CmdArgs.help
+            "Comment on issue or pull request N on the host's upstream: privacy scan, one line per paragraph, the thread not locked, no newer activity; post, read back. Prints COMMENT ID URL. Exits: 1 the thread could not be read, 2 usage or a wrapped body, 3 locked or refused (nothing posted; a 403 is not permitted for this account), 4 privacy, 5 posted but not as written (fix by hand), 7 newer activity"
+        += CmdArgs.program "larp-tools comment"
+
+
+reviewRequestAnnotation :: Annotate Ann
+reviewRequestAnnotation =
+    record
+        ReviewRequestArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , dismissed_by_push = False
+            , dry_run = False
+            , positional = []
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , dismissed_by_push := False
+            += CmdArgs.help "Re-ask reviewers our push dismissed: each one's latest approval or change request must be stale or dismissed"
+        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
+        , positional := [] += CmdArgs.args += CmdArgs.typ "PR USER..."
+        ]
+        += CmdArgs.help
+            "Ask users to review pull request PR on the host's upstream; never one whose approval stands (asking again would void it). Read back. Prints REQUESTED USER... URL. Exits: 1 a read failed, 2 usage, 3 refused (nothing sent; a 403 is not permitted for this account), 5 sent but not as asked (check by hand)"
+        += CmdArgs.program "larp-tools review request"
+
+
+reviewDismissAnnotation :: Annotate Ann
+reviewDismissAnnotation =
+    record
+        ReviewDismissArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , message_file = Nothing
+            , dry_run = False
+            , positional = []
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , message_file := Nothing
+            += CmdArgs.name "message"
+            += CmdArgs.explicit
+            += CmdArgs.help "Why: what the reviewer misread and the evidence (UTF-8, one line per paragraph)"
+            += CmdArgs.typFile
+        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
+        , positional := [] += CmdArgs.args += CmdArgs.typ "PR REVIEW-ID"
+        ]
+        += CmdArgs.help
+            "Dismiss an approval or change request on one of our open pull requests on the host's upstream, with a message; read back. Prints DISMISSED ID URL. Exits: 1 a read failed, 2 usage or a bad message, 3 refused (nothing sent; a 403 is not permitted for this account), 4 privacy, 5 sent but not dismissed (check by hand)"
+        += CmdArgs.program "larp-tools review dismiss"
 
 
 -- | The shared options' help.

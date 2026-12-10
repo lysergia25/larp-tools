@@ -53,7 +53,7 @@ import LarpTools.Forge.Effect.ReviewWrites (runReviewWritesHttp)
 import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
 import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Error (ApiFailure (..))
-import LarpTools.Forge.Pull (PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull (PrState (..), PullRequest (locked))
 import LarpTools.Forge.Review
     ( NewReview (..)
     , PostedLine (..)
@@ -548,6 +548,9 @@ newForge diff failPosts = do
             , "state" .= ("open" :: Text)
             , "merged" .= False
             , "is_locked" .= False
+            , "body" .= ("A description." :: Text)
+            , "draft" .= False
+            , "html_url" .= ("https://forge.test/pulls/7" :: Text)
             , "mergeable" .= True
             , "requested_reviewers" .= Aeson.Null
             , "labels" .= Aeson.Null

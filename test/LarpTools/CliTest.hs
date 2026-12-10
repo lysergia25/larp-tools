@@ -15,20 +15,25 @@ import Data.Text qualified as T
 
 import LarpTools.Cli
     ( Command (..)
+    , CommentOptions (..)
     , DoctorScope (..)
     , FetchBaseOptions (..)
     , Invocation (..)
     , Parsed (..)
+    , PullOpenOptions (..)
+    , PullReadyOptions (..)
     , ReleaseAction (..)
     , ReleaseOptions (..)
+    , ReviewDismissOptions (..)
     , ReviewPostOptions (..)
+    , ReviewRequestOptions (..)
     , WatchOptions (..)
     , parseArgs
     , parseTime
     )
 import LarpTools.Forge.Release (ReleaseId (..))
-import LarpTools.Forge.Review (ReviewEvent (..))
-import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Tag (..), renderRepoRef, renderSha, renderShaPrefix)
+import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Tag (..), renderRepoRef, renderSha, renderShaPrefix)
 import LarpTools.Log (Verbosity (..))
 import LarpTools.Release.Spec (AssetKind (..))
 
@@ -157,6 +162,49 @@ tests =
             void $ assertRight $ parseArgs $ ["release", "verify"] <> common'
         , testCase "review alone is a usage error" $
             void (assertLeft (parseArgs ["review"]))
+        , testCase "pr open with its flags; pr ready with a number" $ do
+            opened <- assertRight $ parseArgs ["pr", "open", "--head", "me/topic", "--base", "main", "--title", "Fix it", "--body", "b.md", "--commit", sha, "--draft", "--dry-run"]
+            case (.command) <$> invocationOf opened of
+                Just (PullOpen o) -> do
+                    (o.headBranch, o.base, o.title, o.bodyFile, o.draft, o.dryRun) @?= (BranchName "me/topic", BranchName "main", "Fix it", "b.md", True, True)
+                    renderSha o.commit @?= T.pack sha
+                other -> assertFailure $ "expected pr open, got " <> show other
+            plain <- assertRight $ parseArgs ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", sha]
+            case (.command) <$> invocationOf plain of
+                Just (PullOpen o) -> (o.draft, o.dryRun) @?= (False, False)
+                other -> assertFailure $ show other
+            readied <- assertRight $ parseArgs ["pr", "ready", "4887", "--dry-run"]
+            ((.command) <$> invocationOf readied) @?= Just (PullReady PullReadyOptions {number = ForgeNumber 4887, dryRun = True})
+        , testCase "pr refuses a missing flag, a short commit, a flag of the other command, and no command" $
+            mapM_
+                (assertLeft . parseArgs)
+                [ ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md"]
+                , ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", "4b250ee"]
+                , ["pr", "open", "--head", "h", "--base", "main", "--title", "T", "--body", "b.md", "--commit", sha, "12"]
+                , ["pr", "ready", "12", "--draft"]
+                , ["pr", "ready", "12", "--title", "T"]
+                , ["pr", "ready"]
+                , ["pr", "ready", "x"]
+                , ["pr"]
+                ]
+        , testCase "comment: the number, the body, --seen-after, --dry-run" $ do
+            parsed <- assertRight $ parseArgs ["comment", "--body", "c.md", "--seen-after", "2026-12-08T10:05:00Z", "--dry-run", "4021"]
+            case (.command) <$> invocationOf parsed of
+                Just (CommentPost o) -> do
+                    (o.number, o.bodyFile, o.dryRun) @?= (ForgeNumber 4021, "c.md", True)
+                    o.seenAfter @?= parseTime "2026-12-08T10:05:00Z"
+                other -> assertFailure $ show other
+            mapM_ (assertLeft . parseArgs) [["comment", "4021"], ["comment", "--body", "c.md"], ["comment", "--body", "c.md", "1", "2"]]
+        , testCase "review request and review dismiss" $ do
+            requested <- assertRight $ parseArgs ["review", "request", "--dismissed-by-push", "12", "alice", "bob"]
+            ((.command) <$> invocationOf requested)
+                @?= Just (ReviewRequest ReviewRequestOptions {number = ForgeNumber 12, users = Login "alice" :| [Login "bob"], dismissedByPush = True, dryRun = False})
+            dismissed <- assertRight $ parseArgs ["review", "dismiss", "--message", "m.md", "12", "6495", "--dry-run"]
+            ((.command) <$> invocationOf dismissed)
+                @?= Just (ReviewDismiss ReviewDismissOptions {number = ForgeNumber 12, review = ReviewId 6495, messageFile = "m.md", dryRun = True})
+            mapM_
+                (assertLeft . parseArgs)
+                [["review", "request", "12"], ["review", "dismiss", "12", "6495"], ["review", "dismiss", "--message", "m", "12"]]
         , testCase "no command and an unknown command are usage errors" $ do
             _ <- assertLeft $ parseArgs []
             void (assertLeft (parseArgs ["bogus"]))

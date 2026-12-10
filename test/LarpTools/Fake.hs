@@ -18,6 +18,9 @@ module LarpTools.Fake
     , runIssuesFake
     , runTimelineFake
     , runReviewWritesFake
+    , runPullWritesFake
+    , runCommentWritesFake
+    , runReviewerWritesFake
     , WriteQuirk (..)
     , runReleasesFake
     , runRefsFake
@@ -48,20 +51,23 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 
 import LarpTools.Files (FileFailure (..), Files (..))
+import LarpTools.Forge.Effect.CommentWrites (CommentWrites (..))
 import LarpTools.Forge.Effect.Downloads (Downloads (..))
 import LarpTools.Forge.Effect.Issues (Issues (..))
+import LarpTools.Forge.Effect.PullWrites (PullWrites (..))
 import LarpTools.Forge.Effect.Pulls (Pulls (..))
 import LarpTools.Forge.Effect.Refs (Refs (..))
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites (..))
 import LarpTools.Forge.Effect.Releases (Releases (..))
 import LarpTools.Forge.Effect.ReviewWrites (ReviewWrites (..))
+import LarpTools.Forge.Effect.ReviewerWrites (ReviewerWrites (..))
 import LarpTools.Forge.Effect.Reviews (Reviews (..))
 import LarpTools.Forge.Effect.Server (Server (..))
 import LarpTools.Forge.Effect.Timeline (Timeline (..))
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
-import LarpTools.Forge.Issue (IssueComment, Thread (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
+import LarpTools.Forge.Issue (CommentId (..), IssueComment (..), Thread (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), NewPull (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
 import LarpTools.Forge.Release
     ( Asset (..)
     , AssetId (..)
@@ -91,7 +97,8 @@ import LarpTools.Forge.Types
     ( BranchName (..)
     , ForgeNumber (..)
     , Login (..)
-    , RepoRef
+    , Owner (..)
+    , RepoRef (..)
     , ServerVersion
     , Sha
     , Tag (..)
@@ -101,6 +108,7 @@ import LarpTools.Forge.Types
     )
 import LarpTools.Git (Git (..), GitFailure (..))
 import LarpTools.Log (Log (..), LogEvent)
+import LarpTools.Pull.Draft (hasDraftPrefix)
 import LarpTools.Release.Sha256 (sha256Strict)
 import LarpTools.Review.Diff (Side (..), positionExtraLines, positionLine, positionPath, positionSide)
 
@@ -154,6 +162,17 @@ data WriteQuirk
       StoreReleaseBodyAs Text
     | -- | An uploaded asset serves these bytes added to the file's.
       CorruptUploads ByteString
+    | -- | An opened or edited pull request stores this title instead.
+      StorePullTitleAs Text
+    | -- | The instance knows no draft prefix: no pull request reads as a
+      -- draft.
+      NoDraftPrefixes
+    | -- | A comment stores this body instead.
+      StoreCommentBodyAs Text
+    | -- | A review request answers as done but stores nothing.
+      RequestsIgnored
+    | -- | A dismissal answers as done but changes nothing.
+      DismissalsIgnored
     deriving stock (Eq, Show)
 
 
@@ -210,6 +229,13 @@ data FakeCall
     | DeletedAsset ReleaseId AssetId
     | EditedRelease ReleaseId ReleaseEdit
     | Downloaded Text
+    | GotThread ForgeNumber
+    | GotIssueComment CommentId
+    | CreatedPull NewPull
+    | EditedPullTitle ForgeNumber Text
+    | CreatedComment ForgeNumber Text
+    | RequestedReviews ForgeNumber [Login]
+    | DismissedReview ForgeNumber ReviewId Text
     deriving stock (Eq, Show)
 
 
@@ -252,7 +278,14 @@ runPullsFake = interpret_ $ \case
   where
     inRepo repo world = Map.findWithDefault [] repo world.pulls
     matches query pull =
-        stateMatches query.state pull.state && maybe True (== pull.author) query.poster
+        stateMatches query.state pull.state
+            && maybe True (== pull.author) query.poster
+            && maybe True (\b -> headBranchName pull == Just b) query.headBranch
+    -- The forge matches the head branch's name in any repository.
+    headBranchName pull = case pull.head of
+        FromBranch b -> Just b.branch
+        HeadRepoGone b _ -> Just b
+        FrozenImport _ -> Nothing
     stateMatches = \case
         OnlyOpen -> (== Open)
         OnlyClosed -> (/= Open)
@@ -366,6 +399,187 @@ runReviewWritesFake = interpret_ $ \case
         apiPath $ repoSegments repo <> ["pulls", numberText number, "reviews", T.pack $ show rid.unReviewId]
 
 
+-- | Write pull requests as the forge does: an open one is refused (409)
+-- when an open one from the same branch into the same base exists, and
+-- needs the head owner's branch and the base branch; its draft reading
+-- comes from the title. An empty title edit is ignored, as the forge
+-- ignores it.
+runPullWritesFake :: (FakeForge es) => Eff (PullWrites : es) a -> Eff es a
+runPullWritesFake = interpret_ $ \case
+    CreatePull repo new -> fakeWrite (CreatedPull new) $ \world -> do
+        me <- world.user
+        let path = apiPath $ repoSegments repo <> ["pulls"]
+            existing = Map.findWithDefault [] repo world.pulls
+            heads = [(r, sha) | ((r, b), sha) <- Map.toList world.branches, r.owner.unOwner == new.headOwner.unLogin, b == new.headBranch]
+        (fork, tip) <- case heads of
+            h : _ -> Right h
+            [] -> Left $ NotFound path
+        case () of
+            _
+                | not $ Map.member (repo, new.base) world.branches -> Left $ NotFound path
+                | any (sameHead fork) existing -> Left $ Rejected path 409 "pull request already exists for these targets"
+                | otherwise -> do
+                    let number = ForgeNumber $ 1 + maximum (99 : [n | p <- concat (Map.elems world.pulls), let ForgeNumber n = p.number])
+                        title = storedTitle world new.title
+                        pull =
+                            PullRequest
+                                { number
+                                , title
+                                , body = new.body
+                                , author = me
+                                , state = Open
+                                , draft = readsAsDraft world title
+                                , head = FromBranch BranchHead {repo = fork, branch = new.headBranch, sha = tip}
+                                , baseRef = new.base
+                                , locked = False
+                                , mergeable = True
+                                , requestedReviewers = []
+                                , labels = []
+                                , url = "https://forge.test/pulls/" <> numberText number
+                                }
+                    Right (pull, world {pulls = Map.insert repo (existing <> [pull]) world.pulls})
+      where
+        sameHead fork p =
+            p.state == Open && p.baseRef == new.base && case p.head of
+                FromBranch b -> b.repo == fork && b.branch == new.headBranch
+                _ -> False
+    EditPullTitle repo number title -> fakeWrite (EditedPullTitle number title) $ \world ->
+        withPull repo number [] world $ \pull ->
+            let stored = storedTitle world title
+                edited
+                    | T.null title = pull
+                    | otherwise = pull {title = stored, draft = readsAsDraft world stored}
+             in Right (edited, replacePull repo edited world)
+  where
+    storedTitle world title = last $ title : [t | StorePullTitleAs t <- world.quirks]
+    readsAsDraft world title = NoDraftPrefixes `notElem` world.quirks && hasDraftPrefix title
+
+
+-- | Comment as the forge does: on a thread in the world (an issue or a
+-- pull request); a locked one is refused (403) for us.
+runCommentWritesFake :: (FakeForge es) => Eff (CommentWrites : es) a -> Eff es a
+runCommentWritesFake = interpret_ $ \case
+    CreateComment repo number body -> fakeWrite (CreatedComment number body) $ \world -> do
+        me <- world.user
+        let path = apiPath $ repoSegments repo <> ["issues", numberText number, "comments"]
+        thread <- case filter ((== number) . (.number)) (Map.findWithDefault [] repo world.threads) of
+            t : _ -> Right t
+            [] -> Left $ NotFound path
+        if thread.locked
+            then Left $ Forbidden path "You cannot change a locked issue."
+            else do
+                let cid = CommentId $ 1 + maximum (500 : [i | c <- concat (Map.elems world.issueComments), let CommentId i = c.commentId])
+                    comment =
+                        IssueComment
+                            { commentId = cid
+                            , author = me
+                            , body = last $ body : [b | StoreCommentBodyAs b <- world.quirks]
+                            , createdAt = UTCTime (fromGregorian 2026 12 8) 7200
+                            , url = "https://forge.test/ic/" <> T.pack (show cid.unCommentId)
+                            }
+                Right (comment, world {issueComments = Map.insertWith (flip (<>)) (repo, number) [comment] world.issueComments})
+
+
+-- | Ask for and dismiss reviews as the forge does. A request validates
+-- every user first (the author is refused, 422), then adds a request for
+-- each user whose latest verdict is not one already, and lists them as
+-- requested. A dismissal takes an approval or change request on an open
+-- pull request (403 otherwise).
+runReviewerWritesFake :: (FakeForge es) => Eff (ReviewerWrites : es) a -> Eff es a
+runReviewerWritesFake = interpret_ $ \case
+    RequestReviewers repo number users -> fakeWrite (RequestedReviews number (toListNE users)) $ \world ->
+        withPull repo number ["requested_reviewers"] world $ \pull -> do
+            let path = apiPath $ repoSegments repo <> ["pulls", numberText number, "requested_reviewers"]
+                existing = Map.findWithDefault [] (repo, number) world.reviews
+                verdict u =
+                    listToMaybe $
+                        reverse
+                            [ r
+                            | r <- existing
+                            , r.reviewer == ByUser u
+                            , r.state `elem` [Approved, ChangesRequested, ReviewRequested]
+                            ]
+                fresh = [u | u <- toListNE users, fmap (.state) (verdict u) /= Just ReviewRequested]
+                firstId = 1 + maximum (99 : [i | r <- concat (Map.elems world.reviews), let ReviewId i = r.reviewId])
+                made =
+                    [ Review
+                        { reviewId = ReviewId i
+                        , reviewer = ByUser u
+                        , state = ReviewRequested
+                        , commit = Nothing
+                        , stale = False
+                        , dismissed = False
+                        , submittedAt = Nothing
+                        , body = ""
+                        , codeComments = 0
+                        , url = "https://forge.test/review/" <> T.pack (show i)
+                        }
+                    | (i, u) <- zip [firstId ..] fresh
+                    ]
+                listed = pull {requestedReviewers = pull.requestedReviewers <> [u | u <- fresh, u `notElem` pull.requestedReviewers]}
+            case () of
+                _
+                    | pull.author `elem` toListNE users -> Left $ Rejected path 422 "poster of pr can't be reviewer"
+                    | RequestsIgnored `elem` world.quirks -> Right (made, world)
+                    | otherwise ->
+                        Right
+                            ( made
+                            , (replacePull repo listed world)
+                                { reviews = Map.insert (repo, number) (existing <> made) world.reviews
+                                }
+                            )
+    DismissReview repo number rid message -> fakeWrite (DismissedReview number rid message) $ \world ->
+        withPull repo number ["reviews", T.pack (show rid.unReviewId), "dismissals"] world $ \pull -> do
+            let path = apiPath $ repoSegments repo <> ["pulls", numberText number, "reviews", T.pack (show rid.unReviewId), "dismissals"]
+                existing = Map.findWithDefault [] (repo, number) world.reviews
+            review <- case filter ((== rid) . (.reviewId)) existing of
+                r : _ -> Right r
+                [] -> Left $ NotFound path
+            case () of
+                _
+                    | review.state `notElem` [Approved, ChangesRequested] ->
+                        Left $ Forbidden path "not need to dismiss this review because it's type is not Approve or change request"
+                    | pull.state /= Open -> Left $ Forbidden path "not allow to dismiss a review on a closed pull request"
+                    | DismissalsIgnored `elem` world.quirks -> Right (review, world)
+                    | otherwise -> do
+                        let dismissed = review {dismissed = True}
+                        Right
+                            ( dismissed
+                            , world {reviews = Map.insert (repo, number) (map (\r -> if r.reviewId == rid then dismissed else r) existing) world.reviews}
+                            )
+  where
+    toListNE = foldr (:) []
+
+
+-- | A write: logged, then failed by 'blockedBy', 'failOn' or a
+-- 'WritesFail' quirk, or else applied to the world.
+fakeWrite :: (FakeForge es) => FakeCall -> (World -> Either ApiFailure (a, World)) -> Eff es (Either ApiFailure a)
+fakeWrite call change = do
+    modify (call :)
+    world :: World <- get
+    case world.blockedBy <|> world.failOn call <|> listToMaybe [f | WritesFail f <- world.quirks] of
+        Just failure -> pure $ Left failure
+        Nothing -> case change world of
+            Left failure -> pure $ Left failure
+            Right (a, world') -> do
+                modify (const world')
+                pure $ Right a
+
+
+-- | A pull request of the world, or 'NotFound' at the path of the write
+-- asking for it (the pull request's path and the rest).
+withPull :: RepoRef -> ForgeNumber -> [Text] -> World -> (PullRequest -> Either ApiFailure b) -> Either ApiFailure b
+withPull repo number rest world k = case filter ((== number) . (.number)) (Map.findWithDefault [] repo world.pulls) of
+    pull : _ -> k pull
+    [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["pulls", numberText number] <> rest
+
+
+-- | The world with a pull request replaced by its new version.
+replacePull :: RepoRef -> PullRequest -> World -> World
+replacePull repo pull world =
+    world {pulls = Map.adjust (map $ \p -> if p.number == pull.number then pull else p) repo world.pulls}
+
+
 -- | A pull request's head moved to a commit.
 moveHead :: ForgeNumber -> Sha -> PullRequest -> PullRequest
 moveHead number sha pull
@@ -376,9 +590,18 @@ moveHead number sha pull
         HeadRepoGone branch _ -> pull {head = HeadRepoGone branch sha}
 
 
--- | Answer from the world: threads updated at or after the time.
+-- | Answer from the world: one thread, threads updated at or after the
+-- time, a thread's comments, one comment by id.
 runIssuesFake :: (FakeForge es) => Eff (Issues : es) a -> Eff es a
 runIssuesFake = interpret_ $ \case
+    GetThread repo number -> answer (GotThread number) $ \world ->
+        case filter ((== number) . (.number)) (Map.findWithDefault [] repo world.threads) of
+            t : _ -> Right t
+            [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["issues", numberText number]
+    GetIssueComment repo cid -> answer (GotIssueComment cid) $ \world ->
+        case [c | ((r, _), cs) <- Map.toList world.issueComments, r == repo, c <- cs, c.commentId == cid] of
+            c : _ -> Right c
+            [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["issues", "comments", T.pack $ show cid.unCommentId]
     ListUpdatedSince repo since -> answer (ListedUpdated since) $ \world ->
         Right $ filter ((>= since) . (.updatedAt)) $ Map.findWithDefault [] repo world.threads
     ListIssueComments repo number -> answer (ListedIssueComments number) $ \world ->

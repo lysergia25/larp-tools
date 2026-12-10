@@ -47,7 +47,7 @@ module LarpTools.Review.Post
 import Control.Monad (forM, when)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
 import Data.Foldable (toList)
-import Data.List (delete, sortOn)
+import Data.List (delete)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
@@ -91,10 +91,10 @@ import LarpTools.Forge.Types
     , renderRepoRef
     , renderSha
     , renderShaPrefix
-    , renderTimestamp
     , shaHasPrefix
     )
 import LarpTools.Forge.Wire (encodeNewReview, encodeSubmission)
+import LarpTools.Review.Activity (ActivityItem (..), activityItems, describeActivity, reviewsToRead, unreadActivity)
 import LarpTools.Review.Comments (DraftComment (..), commentLabel)
 import LarpTools.Review.Diff
     ( DiffParseError
@@ -237,12 +237,6 @@ data Facts = Facts
     }
 
 
--- | Others' reviews with diff-line comments: their comments are activity
--- too.
-reviewsToRead :: Login -> [Review] -> [ReviewId]
-reviewsToRead me reviews = [r.reviewId | r <- reviews, r.reviewer /= ByUser me, r.codeComments > 0]
-
-
 -- | The review to post, or why not, checked in this order: an approval or
 -- change request on our own pull request (the forge refuses it); each
 -- comment's place in the diff; a pending review of ours already there
@@ -283,39 +277,10 @@ planReview input facts = do
     current = headSha facts.pull
 
 
--- | A comment, review or diff-line comment by someone.
-data ActivityItem = ActivityItem
-    { author :: Login
-    , at :: UTCTime
-    , text :: Text
-    , url :: Text
-    }
-    deriving stock (Eq, Show)
-
-
--- | Every submitted item, oldest first. Pending reviews and review
--- requests are not activity.
-activityItems :: [IssueComment] -> [Review] -> [ReviewComment] -> [ActivityItem]
-activityItems comments reviews lineComments =
-    sortOn (.at) $
-        [ActivityItem c.author c.createdAt c.body c.url | c <- comments]
-            <> [ ActivityItem who t r.body r.url
-               | r <- reviews
-               , r.state `elem` [Approved, ChangesRequested, Commented]
-               , ByUser who <- [r.reviewer]
-               , Just t <- [r.submittedAt]
-               ]
-            <> [ActivityItem c.author c.createdAt c.body c.url | c <- lineComments]
-
-
 -- | Others' items at or after the time the body was written must all be
 -- at or before @--seen-after@.
 newerActivity :: Login -> UTCTime -> Maybe UTCTime -> [ActivityItem] -> Either PostReviewError ()
-newerActivity me written seen items = case NE.nonEmpty [i | i <- items, i.author /= me, i.at >= written] of
-    Nothing -> Right ()
-    Just new
-        | Just s <- seen, maximum (fmap (.at) new) <= s -> Right ()
-        | otherwise -> Left $ NewerActivity new
+newerActivity me written seen = maybe (Right ()) (Left . NewerActivity) . unreadActivity me written seen
 
 
 -- | Right before a write: the pull request is still open, unlocked and at
@@ -489,16 +454,7 @@ describePostReviewError = \case
             <> " Submit or delete it on the forge first; not posting"
     ActivityUnreadable failure ->
         "could not read the pull request's comments and reviews; not posting: " <> describeApiFailure failure
-    NewerActivity items ->
-        T.unlines $
-            ( tshow (length items)
-                <> " comment(s) or review(s) by others since the body file was written;"
-                <> " read them, then rerun with --seen-after <time of the newest>; not posting:"
-            )
-                : concat
-                    [ ["  " <> i.author.unLogin <> " " <> renderTimestamp i.at <> " " <> i.url, "    " <> excerpt i.text]
-                    | i <- toList items
-                    ]
+    NewerActivity items -> T.unlines $ describeActivity "posting" items
     ChangedBeforeWrite pending planned state now ->
         "the pull request changed before posting (it is "
             <> stateName state
@@ -543,9 +499,6 @@ describePostReviewError = \case
         CommentMissing label -> "  " <> label <> ": no posted comment has this path, line, side and body"
         CommentCount want got -> "  " <> tshow want <> " comments planned, " <> tshow got <> " posted"
     firstLine = fromMaybe "" . listToMaybe . T.lines . normalizeBody
-    excerpt t =
-        let one = T.unwords $ T.words t
-         in if T.length one > 200 then T.take 200 one <> "..." else one
     reviewIdText rid = tshow rid.unReviewId
 
 

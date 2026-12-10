@@ -28,6 +28,11 @@ module LarpTools.Forge.Wire
     , encodeSubmission
     , encodeNewRelease
     , encodeReleaseEdit
+    , encodeNewPull
+    , encodeTitleEdit
+    , encodeNewComment
+    , encodeReviewRequest
+    , encodeDismissal
     ) where
 
 import Control.Monad (when)
@@ -54,6 +59,7 @@ import LarpTools.Forge.Issue
 import LarpTools.Forge.Pull
     ( BranchHead (..)
     , Head (..)
+    , NewPull (..)
     , PrState (..)
     , PullRequest (..)
     )
@@ -118,26 +124,32 @@ decodePull :: Value -> Parser PullRequest
 decodePull = withObject "PullRequest" $ \o -> do
     number <- ForgeNumber <$> o .: "number"
     title <- o .: "title"
+    body <- o .: "body"
     author <- o .: "user" >>= decodeLogin
     state <- prState =<< ((,) <$> o .: "state" <*> o .: "merged")
+    draft <- o .: "draft"
     headInfo <- o .: "head" >>= decodeHead
     baseRef <- o .: "base" >>= withObject "base" (fmap BranchName . (.: "ref"))
     locked <- o .: "is_locked"
     mergeable <- o .: "mergeable"
     requestedReviewers <- nullableList o "requested_reviewers" decodeLogin
     labels <- nullableList o "labels" $ withObject "Label" $ fmap LabelName . (.: "name")
+    url <- o .: "html_url"
     pure
         PullRequest
             { number
             , title
+            , body
             , author
             , state
+            , draft
             , head = headInfo
             , baseRef
             , locked
             , mergeable
             , requestedReviewers
             , labels
+            , url
             }
 
 
@@ -233,7 +245,8 @@ decodeReviewComment = withObject "PullReviewComment" $ \o -> do
 
 
 -- | An issue or pull request in a listing
--- (@GET /repos/{owner}/{repo}/issues@): a pull request carries a
+-- (@GET /repos/{owner}/{repo}/issues@) or alone
+-- (@GET /repos/{owner}/{repo}/issues/{index}@): a pull request carries a
 -- @pull_request@ object.
 decodeThread :: Value -> Parser Thread
 decodeThread = withObject "Issue" $ \o -> do
@@ -246,11 +259,14 @@ decodeThread = withObject "Issue" $ \o -> do
             "open" -> pure ThreadOpen
             "closed" -> pure ThreadClosed
             other -> fail $ "state: unknown value " <> show (other :: Text)
+    locked <- o .: "is_locked"
     updatedAt <- o .: "updated_at" >>= decodeTime
-    pure Thread {number, author, kind, state, updatedAt}
+    pure Thread {number, author, kind, state, locked, updatedAt}
 
 
--- | A comment in a thread (@GET /repos/{owner}/{repo}/issues/{index}/comments@).
+-- | A comment in a thread (@GET /repos/{owner}/{repo}/issues/{index}/comments@,
+-- @GET /repos/{owner}/{repo}/issues/comments/{id}@, and the answer to a
+-- new comment).
 decodeIssueComment :: Value -> Parser IssueComment
 decodeIssueComment = withObject "Comment" $ \o -> do
     commentId <- CommentId <$> o .: "id"
@@ -476,3 +492,41 @@ encodeNewRelease new =
 -- only, so nothing else about the release changes.
 encodeReleaseEdit :: ReleaseEdit -> Value
 encodeReleaseEdit edit = object ["name" .= edit.title, "body" .= edit.body]
+
+
+-- | @POST /repos/{owner}/{repo}/pulls@ (Forgejo's
+-- @CreatePullRequestOption@): the head as @owner:branch@, which the forge
+-- resolves to that user's fork of the base repository. The option has no
+-- draft field; the title carries it.
+encodeNewPull :: NewPull -> Value
+encodeNewPull new =
+    object
+        [ "head" .= (new.headOwner.unLogin <> ":" <> new.headBranch.unBranchName)
+        , "base" .= new.base.unBranchName
+        , "title" .= new.title
+        , "body" .= new.body
+        ]
+
+
+-- | @PATCH /repos/{owner}/{repo}/pulls/{index}@ with the title only: the
+-- forge leaves every field it is not sent as it was (and ignores an empty
+-- title, so callers never send one).
+encodeTitleEdit :: Text -> Value
+encodeTitleEdit title = object ["title" .= title]
+
+
+-- | @POST /repos/{owner}/{repo}/issues/{index}/comments@.
+encodeNewComment :: Text -> Value
+encodeNewComment body = object ["body" .= body]
+
+
+-- | @POST /repos/{owner}/{repo}/pulls/{index}/requested_reviewers@: users
+-- only, no teams.
+encodeReviewRequest :: [Login] -> Value
+encodeReviewRequest users = object ["reviewers" .= map (.unLogin) users]
+
+
+-- | @POST /repos/{owner}/{repo}/pulls/{index}/reviews/{id}/dismissals@:
+-- the message, and only this review (@priors@ false).
+encodeDismissal :: Text -> Value
+encodeDismissal message = object ["message" .= message, "priors" .= False]

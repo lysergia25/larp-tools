@@ -21,6 +21,7 @@ extra-source-files:
     test/fixtures/challenge.html
     test/fixtures/config-single-host.toml
     test/fixtures/issue-comments.json
+    test/fixtures/issue.json
     test/fixtures/issues-updated.json
     test/fixtures/pull-branch.json
     test/fixtures/pull-import.json
@@ -39,16 +40,20 @@ library
   exposed-modules:
       Console.LarpTools.Main
       LarpTools.Cli
+      LarpTools.Comment
       LarpTools.Config
       LarpTools.Config.Token
       LarpTools.Doctor
       LarpTools.Files
+      LarpTools.Forge.Effect.CommentWrites
       LarpTools.Forge.Effect.Downloads
       LarpTools.Forge.Effect.Issues
       LarpTools.Forge.Effect.Pulls
+      LarpTools.Forge.Effect.PullWrites
       LarpTools.Forge.Effect.Refs
       LarpTools.Forge.Effect.Releases
       LarpTools.Forge.Effect.ReleaseWrites
+      LarpTools.Forge.Effect.ReviewerWrites
       LarpTools.Forge.Effect.Reviews
       LarpTools.Forge.Effect.ReviewWrites
       LarpTools.Forge.Effect.Server
@@ -65,18 +70,25 @@ library
       LarpTools.Forge.Timeline
       LarpTools.Forge.Types
       LarpTools.Forge.Wire
+      LarpTools.Forge.WriteFailure
       LarpTools.Git
       LarpTools.Log
+      LarpTools.Pull.Draft
+      LarpTools.Pull.Open
       LarpTools.Release.BuildTxt
       LarpTools.Release.Checksum
       LarpTools.Release.FetchBase
       LarpTools.Release.Publish
       LarpTools.Release.Sha256
       LarpTools.Release.Spec
+      LarpTools.Review.Activity
       LarpTools.Review.Comments
       LarpTools.Review.Diff
+      LarpTools.Review.Dismiss
       LarpTools.Review.Post
       LarpTools.Review.Privacy
+      LarpTools.Review.Request
+      LarpTools.Review.Wrap
       LarpTools.Watch
       LarpTools.Watch.State
   other-modules:
@@ -138,6 +150,7 @@ test-suite larp-tools-test
       LarpTools.Assert
       LarpTools.Build
       LarpTools.CliTest
+      LarpTools.CommentTest
       LarpTools.Config.TokenTest
       LarpTools.ConfigTest
       LarpTools.DoctorTest
@@ -149,12 +162,17 @@ test-suite larp-tools-test
       LarpTools.Forge.HttpTest
       LarpTools.Forge.WireTest
       LarpTools.GitTest
+      LarpTools.Pull.DraftTest
+      LarpTools.Pull.OpenTest
       LarpTools.Release.ChecksumTest
       LarpTools.Release.FetchBaseTest
       LarpTools.Release.PublishTest
       LarpTools.Release.SpecTest
+      LarpTools.Replies
       LarpTools.Review.DiffTest
       LarpTools.Review.PostTest
+      LarpTools.Review.RequestTest
+      LarpTools.Review.WrapTest
       LarpTools.WatchTest
       Paths_larp_tools
   hs-source-dirs:

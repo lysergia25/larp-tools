@@ -20,7 +20,7 @@ import Data.Text qualified as T
 import LarpTools.Forge.Error (ApiFailure)
 import LarpTools.Forge.Http (Client, getOne, getPages, getText)
 import LarpTools.Forge.Pull (PullFilter (..), PullQuery (..), PullRequest)
-import LarpTools.Forge.Types (ForgeNumber (..), Login (..), RepoRef, apiPath, repoSegments)
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), RepoRef, apiPath, repoSegments)
 import LarpTools.Forge.Wire (decodePull)
 import LarpTools.Log (Log)
 
@@ -40,7 +40,8 @@ getPull :: (Pulls :> es) => RepoRef -> ForgeNumber -> Eff es (Either ApiFailure 
 getPull repo number = send $ GetPull repo number
 
 
--- | Every pull request the query matches, newest first.
+-- | Every pull request the query matches, newest first. A head-branch
+-- filter matches the name in any repository, imports included.
 listPulls :: (Pulls :> es) => RepoRef -> PullQuery -> Eff es (Either ApiFailure [PullRequest])
 listPulls repo query = send $ ListPulls repo query
 
@@ -59,7 +60,10 @@ runPullsHttp client = interpret_ $ \case
         getPages
             client
             (apiPath $ repoSegments repo <> ["pulls"])
-            (("state", stateParam query.state) : [("poster", p.unLogin) | Just p <- [query.poster]])
+            ( ("state", stateParam query.state)
+                : [("poster", p.unLogin) | Just p <- [query.poster]]
+                    <> [("head", b.unBranchName) | Just b <- [query.headBranch]]
+            )
             decodePull
     GetDiff repo number ->
         getText client (apiPath $ repoSegments repo <> ["pulls", T.pack (show number.unForgeNumber) <> ".diff"])

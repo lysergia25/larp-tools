@@ -23,7 +23,7 @@ import Hedgehog.Gen qualified as Gen
 import LarpTools.Assert (assertLeft, assertRight)
 import LarpTools.Fixture (fixtureFile)
 import LarpTools.Forge.Issue (IssueComment (..), Thread (..), ThreadKind (..), ThreadState (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), NewPull (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), NewRelease (..), Publication (..), Release (..), ReleaseEdit (..), ReleaseId (..))
 import LarpTools.Forge.Review
     ( InlineComment (..)
@@ -62,10 +62,15 @@ import LarpTools.Forge.Wire
     , decodeTagCommit
     , decodeThread
     , decodeTimelineEntry
+    , encodeDismissal
+    , encodeNewComment
+    , encodeNewPull
     , encodeNewRelease
     , encodeNewReview
     , encodeReleaseEdit
+    , encodeReviewRequest
     , encodeSubmission
+    , encodeTitleEdit
     , eventWire
     )
 import LarpTools.Review.Diff (CommentTarget (..), Side (..), locate, parsePrDiff)
@@ -90,6 +95,13 @@ tests =
                     h.branch @?= BranchName "fix-exit-code"
                     renderSha h.sha @?= "4b250ee1167782a43c786007a7c2f1b1d223764e"
                 other -> assertFailure $ "expected a branch head, got " <> show other
+        , testCase "a pull request's body, link and the forge's draft reading" $ do
+            pull <- decodeFile "pull-branch.json" decodePull
+            (pull.body, pull.draft, pull.url) @?= ("A body.", False, "https://forge.test/upstream/game/pulls/12")
+            drafted <- editFile "pull-branch.json" [] $ KeyMap.insert "draft" (Aeson.Bool True)
+            ((.draft) <$> parseEither decodePull drafted) @?= Right True
+            failsNaming "draft" decodePull =<< editFile "pull-branch.json" [] (KeyMap.delete "draft")
+            failsNaming "body" decodePull =<< editFile "pull-branch.json" [] (KeyMap.delete "body")
         , testCase "an imported pull request: frozen head, merged, null lists" $ do
             pull <- decodeFile "pull-import.json" decodePull
             pull.state @?= Merged
@@ -188,6 +200,13 @@ tests =
             map (.kind) threads @?= [PullThread, PullThread, IssueThread]
             map (.state) threads @?= [ThreadOpen, ThreadClosed, ThreadOpen]
             map (.author) threads @?= [Login "author-a", Login "reviewer-b", Login "reviewer-c"]
+            map (.locked) threads @?= [False, False, False]
+        , testCase "one thread, as the issue endpoint answers; locked when is_locked" $ do
+            one <- decodeFile "issue.json" decodeThread
+            (one.number, one.kind, one.state, one.locked) @?= (ForgeNumber 12, PullThread, ThreadOpen, False)
+            locked <- editFile "issue.json" [] $ KeyMap.insert "is_locked" (Aeson.Bool True)
+            ((.locked) <$> parseEither decodeThread locked) @?= Right True
+            failsNaming "is_locked" decodeThread =<< editFile "issue.json" [] (KeyMap.delete "is_locked")
         , testCase "issue comments" $ do
             comments <- decodeFile "issue-comments.json" $ arrayOf decodeIssueComment
             map (.author) comments @?= [Login "reviewer-c", Login "author-a"]
@@ -297,6 +316,26 @@ tests =
                     , "prerelease" .= False
                     ]
             encodeReleaseEdit ReleaseEdit {title = "T", body = "B"} @?= object ["name" .= ("T" :: Text), "body" .= ("B" :: Text)]
+        , testCase "a new pull request names its head owner:branch; no draft field (the title carries it)" $
+            encodeNewPull
+                NewPull
+                    { headOwner = Login "me"
+                    , headBranch = BranchName "me/topic"
+                    , base = BranchName "main"
+                    , title = "WIP: T"
+                    , body = "B"
+                    }
+                @?= object
+                    [ "head" .= ("me:me/topic" :: Text)
+                    , "base" .= ("main" :: Text)
+                    , "title" .= ("WIP: T" :: Text)
+                    , "body" .= ("B" :: Text)
+                    ]
+        , testCase "a title edit sends the title only; a comment its body; a request its users; a dismissal its message, priors off" $ do
+            encodeTitleEdit "T" @?= object ["title" .= ("T" :: Text)]
+            encodeNewComment "B" @?= object ["body" .= ("B" :: Text)]
+            encodeReviewRequest [Login "a", Login "b"] @?= object ["reviewers" .= (["a", "b"] :: [Text])]
+            encodeDismissal "M" @?= object ["message" .= ("M" :: Text), "priors" .= False]
         ]
 
 
