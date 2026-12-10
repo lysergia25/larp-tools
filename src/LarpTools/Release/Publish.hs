@@ -280,8 +280,9 @@ data Mismatch
     | AuthorIs Login
     | IsDraft
     | IsPreRelease
-    | -- | The assets, by name and size, when they are not just the zip.
-      AssetsAre [(AssetName, Natural)]
+    | -- | The assets, by name and size, when they are not just the zip;
+      -- then the zip's.
+      AssetsAre [(AssetName, Natural)] (AssetName, Natural)
     | -- | The downloaded asset's SHA-256, when it is not the zip's.
       DownloadIs Sha256
     | -- | Not the Latest release; the one that is, if any.
@@ -302,7 +303,7 @@ compareRelease expected observed =
         , [AuthorIs r.author | r.author /= expected.author]
         , [IsDraft | r.publication /= Published]
         , [IsPreRelease | r.channel /= Stable]
-        , [AssetsAre found | found /= [(expected.asset.name, expected.asset.size)]]
+        , [AssetsAre found zipEntry | found /= [zipEntry]]
         , case observed.downloaded of
             Just sha | sha /= expected.asset.sha -> [DownloadIs sha]
             _ -> []
@@ -312,6 +313,7 @@ compareRelease expected observed =
   where
     r = observed.release
     found = [(a.name, a.size) | a <- r.assets]
+    zipEntry = (expected.asset.name, expected.asset.size)
 
 
 -- | A body as compared: the forge may hand it back with CRLF line ends,
@@ -588,6 +590,7 @@ describeReleaseError fork tag = \case
         Unwritten -> ""
         Written rid -> "; " <> leftCreated rid
         Changed rid -> "; release " <> showId rid <> " (" <> tagName <> ") was updated and does not read back as planned: check it by hand"
+    sized (n, s) = n.unAssetName <> " (" <> T.pack (show s) <> " bytes)"
     describeMismatch = \case
         TagIs t -> "the tag is " <> t.unTag
         TitleIs t -> "the title is " <> T.pack (show t)
@@ -595,10 +598,11 @@ describeReleaseError fork tag = \case
         AuthorIs l -> "it was made by " <> l.unLogin
         IsDraft -> "it is a draft"
         IsPreRelease -> "it is a pre-release"
-        AssetsAre found ->
+        AssetsAre found zipEntry ->
             "the assets are "
-                <> (if null found then "none" else T.intercalate ", " [n.unAssetName <> " (" <> T.pack (show s) <> " bytes)" | (n, s) <- found])
-                <> ", not just the zip"
+                <> (if null found then "none" else T.intercalate ", " $ map sized found)
+                <> ", not just "
+                <> sized zipEntry
         DownloadIs sha -> "the downloaded asset's SHA-256 is " <> renderSha256 sha <> ", not the zip's"
         NotLatest other -> "it is not the Latest release (" <> maybe "none is" (\t -> t.unTag <> " is") other <> ")"
         TagAt c -> "the tag is at " <> renderSha c

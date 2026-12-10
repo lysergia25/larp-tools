@@ -18,7 +18,7 @@ import Data.Text (Text)
 import Effectful (Eff, runEff, runPureEff)
 import Effectful.State.Static.Local (State)
 import Hedgehog (forAll, property, (===))
-import Network.HTTP.Types (status200, status201, status302, status404, status500)
+import Network.HTTP.Types (status200, status201, status302, status404, status503)
 import Network.Wai (responseLBS)
 import Numeric.Natural (Natural)
 import System.FilePath ((</>))
@@ -329,8 +329,8 @@ decisions =
                         , ("author", AuthorIs $ Login "someone")
                         , ("draft", IsDraft)
                         , ("pre", IsPreRelease)
-                        , ("assets", AssetsAre [(AssetName zipName, 1), (AssetName "extra.zip", 2)])
-                        , ("size", AssetsAre [(AssetName zipName, 99)])
+                        , ("assets", AssetsAre [(AssetName zipName, 1), (AssetName "extra.zip", 2)] (AssetName zipName, 1))
+                        , ("size", AssetsAre [(AssetName zipName, 99)] (AssetName zipName, 1))
                         , ("download", DownloadIs $ sha256Strict "other")
                         , ("latest", NotLatest $ Just $ Tag "other")
                         , ("no-latest", NotLatest Nothing)
@@ -575,7 +575,7 @@ verifyScenarios =
                 (result, _, _) = run changedWorld $ releaseVerify $ wantedFor second'
             failure <- assertLeft result
             case failure of
-                ReadBackDiffers Unwritten ms -> ms @?= [AssetsAre [(AssetName zipName, fromIntegral $ BS.length zipBytes)], DownloadIs (sha256Strict zipBytes), NotLatest (Just $ Tag "newer"), TagAt first']
+                ReadBackDiffers Unwritten ms -> ms @?= [AssetsAre [(AssetName zipName, fromIntegral $ BS.length zipBytes)] (AssetName zipName, 11), DownloadIs (sha256Strict zipBytes), NotLatest (Just $ Tag "newer"), TagAt first']
                 other -> fail $ show other
             releaseExitCode failure @?= 1
         ]
@@ -623,7 +623,7 @@ viaServer =
                 downloads = [r | r <- seen, take 2 r.path /= ["api", "v1"]]
             all hasToken api @?= True
             (length downloads, any hasToken downloads) @?= (2, False)
-        , testCase "a create answered 500 is not retried" $ do
+        , testCase "a create answered 503 (which a read would retry) is not retried" $ do
             (outcome, seen) <- serverRun True
             failure <- assertLeft outcome
             releaseExitCode failure @?= 5
@@ -653,7 +653,7 @@ serverRun createFails = do
                     ("POST", p)
                         | p == repo ["releases"] ->
                             if createFails
-                                then pure $ jsonReply status500 [] "{\"message\":\"boom\"}"
+                                then pure $ jsonReply status503 [] "{\"message\":\"busy\"}"
                                 else writeIORef state (True, False) >> pure (jsonReply status201 [] $ Aeson.encode $ releaseJson port False)
                     ("POST", p)
                         | p == repo ["releases", "7", "assets"] ->

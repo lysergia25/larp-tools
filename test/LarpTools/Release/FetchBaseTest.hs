@@ -66,6 +66,7 @@ import LarpTools.Release.FetchBase
     , fetchExitCode
     , planFetch
     , renderFetched
+    , sumsFileLimit
     )
 import LarpTools.Release.Sha256 (renderSha256, renderSha256Upper, sha256Strict)
 import LarpTools.Release.Spec (AssetKind (..), ReleaseSpec, loadSpec)
@@ -337,47 +338,71 @@ scenarios =
 
 
 -- | The real interpreters: the forge on one server, its downloads
--- redirected to a storage server.
+-- redirected to a storage server with a signature in the query.
 viaServers :: TestTree
 viaServers =
-    testCase "via the forge and a storage host: the token on API requests only, never on a download or its redirect" $ do
-        spec <- committed
-        let zips = [(fullName, fullBytes), (updateName, updateBytes)]
-            stored = Map.fromList $ zips <> [("SHA256SUMS.txt", sumsOf zips)]
-            storage r = pure $ case r.path of
-                ["store", name] | Just b <- Map.lookup name stored -> responseLBS status200 [] $ LBS.fromStrict b
-                _ -> responseLBS status404 [] "missing"
-        withFixture storage $ \storagePort storageSeen -> do
-            let forge forgePort r = pure $ case r.path of
-                    ["api", "v1", "repos", "upstream", "game", "releases", "tags", t]
-                        | t == theTag.unTag -> jsonReply status200 [] $ Aeson.encode $ releaseJson forgePort (Map.keys stored) (notesOf zips)
-                    ["dl", name] ->
-                        responseLBS status302 [("Location", BC.pack $ "http://localhost:" <> show storagePort <> "/store/" <> T.unpack name)] ""
-                    _ -> jsonReply status404 [] "{\"message\":\"not found\"}"
-            withFixtureOwnPort forge $ \forgePort forgeSeen ->
-                withSystemTempDirectory "fetch-base" $ \dir -> do
-                    client <- testClient forgePort (Just testToken)
-                    (result, events) <-
-                        runEff
-                            . runLogCollect
-                            . runFilesIO
-                            . runDownloadsHttp client
-                            . runReleasesHttp client
-                            $ fetchBase (input spec both) {into = dir}
-                    fetched <- assertRight result
-                    [verifiedSha256 f.file | f <- NE.toList fetched] @?= map (sha256Strict . snd) zips
-                    names <- listDirectory dir
-                    sort names @?= sort [T.unpack fullName, T.unpack updateName]
-                    BS.readFile (dir </> T.unpack fullName) >>= (@?= fullBytes)
-                    forgeRequests <- forgeSeen
-                    storageRequests <- storageSeen
-                    let hasToken r = any (\(k, v) -> k == "Authorization" && TE.encodeUtf8 testTokenText `BS.isInfixOf` v) r.headers
-                        isApi r = take 2 r.path == ["api", "v1"]
-                    [hasToken r | r <- forgeRequests, isApi r] @?= [True]
-                    [hasToken r | r <- forgeRequests, not (isApi r)] @?= [False, False, False]
-                    map hasToken storageRequests @?= [False, False, False]
-                    all (any ((== "User-Agent") . fst) . (.headers)) (forgeRequests <> storageRequests) @?= True
-                    length [() | DownloadSent _ <- events] @?= 6
+    testGroup
+        "via a forge and a storage host"
+        [ testCase "the token on API requests only, never on a download or its redirect; no signature in the log" $ do
+            let zips = [(fullName, fullBytes), (updateName, updateBytes)]
+            withSystemTempDirectory "fetch-base" $ \dir -> do
+                (result, events, forgeRequests, storageRequests) <- serverFetch dir $ Map.fromList $ zips <> [("SHA256SUMS.txt", sumsOf zips)]
+                fetched <- assertRight result
+                [verifiedSha256 f.file | f <- NE.toList fetched] @?= map (sha256Strict . snd) zips
+                names <- listDirectory dir
+                sort names @?= sort [T.unpack fullName, T.unpack updateName]
+                BS.readFile (dir </> T.unpack fullName) >>= (@?= fullBytes)
+                let hasToken r = any (\(k, v) -> k == "Authorization" && TE.encodeUtf8 testTokenText `BS.isInfixOf` v) r.headers
+                    isApi r = take 2 r.path == ["api", "v1"]
+                [hasToken r | r <- forgeRequests, isApi r] @?= [True]
+                [hasToken r | r <- forgeRequests, not (isApi r)] @?= [False, False, False]
+                map hasToken storageRequests @?= [False, False, False]
+                all (any ((== "User-Agent") . fst) . (.headers)) (forgeRequests <> storageRequests) @?= True
+                [() | DownloadSent _ <- events] @?= replicate 6 ()
+                [u | DownloadSent u <- events, "sig" `T.isInfixOf` u] @?= []
+        , testCase "a checksum file over the limit is unreadable, and no zip is downloaded" $ do
+            let zips = [(fullName, fullBytes), (updateName, updateBytes)]
+                padded = sumsOf zips <> BS.replicate (fromIntegral sumsFileLimit) 10
+            withSystemTempDirectory "fetch-base" $ \dir -> do
+                (result, _, _, storageRequests) <- serverFetch dir $ Map.fromList $ zips <> [("SHA256SUMS.txt", padded)]
+                case result of
+                    Left (SumsUnreadable n _) -> n @?= AssetName "SHA256SUMS.txt"
+                    other -> fail $ show other
+                map (.path) storageRequests @?= [["store", "SHA256SUMS.txt"]]
+        ]
+
+
+-- | Fetch both zips into a folder through the real interpreters: the
+-- result, the log, and what each server saw.
+serverFetch
+    :: FilePath
+    -> Map.Map Text ByteString
+    -> IO (Either FetchBaseError (NonEmpty Fetched), [LogEvent], [Recorded], [Recorded])
+serverFetch dir stored = do
+    spec <- committed
+    let storage r = pure $ case r.path of
+            ["store", name] | Just b <- Map.lookup name stored -> responseLBS status200 [] $ LBS.fromStrict b
+            _ -> responseLBS status404 [] "missing"
+    withFixture storage $ \storagePort storageSeen -> do
+        let forge forgePort r = pure $ case r.path of
+                ["api", "v1", "repos", "upstream", "game", "releases", "tags", t]
+                    | t == theTag.unTag -> jsonReply status200 [] $ Aeson.encode $ releaseJson forgePort (Map.keys stored) (notesOf [])
+                ["dl", name] ->
+                    responseLBS
+                        status302
+                        [("Location", BC.pack $ "http://localhost:" <> show storagePort <> "/store/" <> T.unpack name <> "?sig=s3cr3t")]
+                        ""
+                _ -> jsonReply status404 [] "{\"message\":\"not found\"}"
+        withFixtureOwnPort forge $ \forgePort forgeSeen -> do
+            client <- testClient forgePort (Just testToken)
+            (result, events) <-
+                runEff
+                    . runLogCollect
+                    . runFilesIO
+                    . runDownloadsHttp client
+                    . runReleasesHttp client
+                    $ fetchBase (input spec both) {into = dir}
+            (result,events,,) <$> forgeSeen <*> storageSeen
   where
     releaseJson port names body =
         Aeson.object
