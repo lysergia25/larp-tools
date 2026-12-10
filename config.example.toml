@@ -1,0 +1,23 @@
+# larp-tools configuration: copy to $XDG_CONFIG_HOME/larp-tools/config.toml,
+# or pass --config FILE. Unknown keys are errors.
+
+[host]
+# The name error messages use for this host.
+id = "exzotik"
+# The forge's web root: https, no path. The API is <url>/api/v1.
+url = "https://larp.exzotikfruit.com"
+# The variable that holds the API token. The token never goes in this file.
+token-env = "LARP_TOKEN"
+# Where to look for that variable, in order: this process's environment
+# ("env"), then what ~/.zshrc.local exports ("zshrc-local").
+token-from = ["env", "zshrc-local"]
+# Optional. Must be larp-tools/<version>; the default is this build's version.
+# user-agent = "larp-tools/0.1.0"
+# Optional. The least time between two requests, in ms; at least 300.
+# spacing-ms = 300
+
+[repos]
+# Where pull requests go.
+upstream = "larpcity/larp"
+# The owner's fork: branches and releases.
+fork = "user01/larp"

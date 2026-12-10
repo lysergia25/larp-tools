@@ -1,0 +1,30 @@
+module Main (main) where
+
+import Test.Tasty (defaultMain, testGroup)
+
+import LarpTools.CliTest qualified
+import LarpTools.Config.TokenTest qualified
+import LarpTools.ConfigTest qualified
+import LarpTools.DoctorTest qualified
+import LarpTools.Forge.EffectsTest qualified
+import LarpTools.Forge.Http.RetryTest qualified
+import LarpTools.Forge.Http.StatusTest qualified
+import LarpTools.Forge.HttpTest qualified
+import LarpTools.Forge.WireTest qualified
+
+
+main :: IO ()
+main =
+    defaultMain $
+        testGroup
+            "larp-tools"
+            [ LarpTools.ConfigTest.tests
+            , LarpTools.Config.TokenTest.tests
+            , LarpTools.CliTest.tests
+            , LarpTools.Forge.WireTest.tests
+            , LarpTools.Forge.Http.StatusTest.tests
+            , LarpTools.Forge.Http.RetryTest.tests
+            , LarpTools.Forge.HttpTest.tests
+            , LarpTools.Forge.EffectsTest.tests
+            , LarpTools.DoctorTest.tests
+            ]

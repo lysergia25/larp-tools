@@ -1,0 +1,23 @@
+{
+  "id": 61,
+  "tag_name": "v1.3.1-linux-rc.3",
+  "target_commitish": "main",
+  "name": "Game v1.3.1-linux-rc.3 - Linux [Test]",
+  "body": "## Notes\n\nSHA-256 in SHA256SUMS.txt.",
+  "url": "https://forge.test/api/v1/repos/upstream/game/releases/61",
+  "html_url": "https://forge.test/upstream/game/releases/tag/v1.3.1-linux-rc.3",
+  "tarball_url": "https://forge.test/upstream/game/archive/v1.3.1-linux-rc.3.tar.gz",
+  "zipball_url": "https://forge.test/upstream/game/archive/v1.3.1-linux-rc.3.zip",
+  "hide_archive_links": false,
+  "upload_url": "https://forge.test/api/v1/repos/upstream/game/releases/61/assets",
+  "draft": false,
+  "prerelease": true,
+  "created_at": "2026-12-01T00:00:00Z",
+  "published_at": "2026-12-01T00:00:00Z",
+  "author": {"id": 1, "login": "upstream"},
+  "assets": [
+    {"id": 1, "name": "SHA256SUMS.txt", "size": 307, "download_count": 2, "created_at": "2026-12-01T00:00:00Z", "uuid": "u1", "browser_download_url": "https://forge.test/upstream/game/releases/download/v1.3.1-linux-rc.3/SHA256SUMS.txt", "type": "attachment"},
+    {"id": 2, "name": "game-v1.3.1-linux-rc.3-linux-FULL.zip", "size": 133659886, "download_count": 9, "created_at": "2026-12-01T00:00:00Z", "uuid": "u2", "browser_download_url": "https://forge.test/upstream/game/releases/download/v1.3.1-linux-rc.3/game-v1.3.1-linux-rc.3-linux-FULL.zip", "type": "attachment"}
+  ],
+  "archive_download_count": {"zip": 0, "tar_gz": 0}
+}

@@ -82,6 +82,25 @@
           }
         );
 
+      # The Haskell package, from the committed .cabal (package.yaml is left out
+      # of the source so cabal2nix cannot regenerate it; checks.hpack keeps the two
+      # in step). -Werror only here, so warnings never block editing.
+      hsPkgs = pkgs.haskellPackages;
+      hsSrc = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./larp-tools.cabal
+          ./AGENTS.md
+          ./config.example.toml
+          ./app
+          ./src
+          ./test
+        ];
+      };
+      larp-tools = pkgs.haskell.lib.compose.appendConfigureFlag "--ghc-option=-Werror" (
+        hsPkgs.callCabal2nix "larp-tools" hsSrc { }
+      );
+      hsDirs = "app src test";
       # A check that runs a command in a copy of the repository's tracked files.
       repoCheck =
         name: inputs: command:
@@ -93,12 +112,23 @@
     in
     {
       packages.${system} = {
+        default = larp-tools;
+        inherit larp-tools;
         translate-ab = rustBinary "translate-ab";
         pipeline-ab = rustBinary "pipeline-ab";
       };
 
       checks.${system} = {
-        inherit (self.packages.${system}) translate-ab pipeline-ab;
+        # The test suite runs in the package's build.
+        inherit (self.packages.${system}) larp-tools translate-ab pipeline-ab;
+        hlint = repoCheck "hlint" [ hsPkgs.hlint ] "hlint ${hsDirs}";
+        fourmolu = repoCheck "fourmolu" [ hsPkgs.fourmolu ] "fourmolu --mode check ${hsDirs}";
+        hpack = repoCheck "hpack" [ hsPkgs.hpack pkgs.diffutils ] ''
+          cp larp-tools.cabal committed.cabal
+          hpack --force >/dev/null
+          diff -u committed.cabal larp-tools.cabal \
+            || { echo "larp-tools.cabal is stale: run hpack"; exit 1; }
+        '';
         nixfmt = repoCheck "nixfmt" [ pkgs.nixfmt ] "nixfmt --check flake.nix";
         markdownlint = repoCheck "markdownlint" [ pkgs.markdownlint-cli2 ] ''
           markdownlint-cli2
@@ -114,10 +144,11 @@
         '';
       };
 
-      # `nix fmt`: Rust and Nix, in place.
+      # `nix fmt`: Haskell, Rust and Nix, in place.
       formatter.${system} = pkgs.writeShellApplication {
         name = "larp-tools-fmt";
         runtimeInputs = [
+          hsPkgs.fourmolu
           rustToolchain
           pkgs.nixfmt
           pkgs.git
@@ -125,14 +156,22 @@
         ];
         text = ''
           cd "$(git rev-parse --show-toplevel)"
+          fourmolu --mode inplace ${hsDirs}
           find rust -name '*.rs' -not -path 'rust/target/*' -print0 \
             | xargs -0 rustfmt --edition 2024 --config-path rust/rustfmt.toml
           nixfmt flake.nix
         '';
       };
 
-      devShells.${system}.default = pkgs.mkShell {
-        packages = [
+      devShells.${system}.default = hsPkgs.shellFor {
+        packages = _: [ larp-tools ];
+        withHoogle = false;
+        nativeBuildInputs = [
+          hsPkgs.cabal-install
+          hsPkgs.haskell-language-server
+          hsPkgs.hlint
+          hsPkgs.fourmolu
+          hsPkgs.hpack
           rustToolchain
           pkgs.nixfmt
           pkgs.markdownlint-cli2

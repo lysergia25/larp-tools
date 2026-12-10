@@ -1,0 +1,107 @@
+---
+
+name:
+    larp-tools
+version:
+    0.1.0
+synopsis:
+    A Forgejo client and the A/B tools for working on larp.
+description: |
+    @larp-tools@ talks to the Forgejo host that serves larp, with typed
+    requests and replies, an honest User-Agent, and the token kept out of
+    every output. See AGENTS.md.
+author:
+    lysergia25
+category:
+    Development
+extra-doc-files:
+    - AGENTS.md
+extra-source-files:
+    - config.example.toml
+    - test/fixtures/*
+
+
+language: GHC2024
+
+default-extensions:
+    - DuplicateRecordFields
+    - OverloadedRecordDot
+    - OverloadedStrings
+
+ghc-options:
+    - -Wall
+    - -Wcompat
+    - -Wincomplete-record-updates
+    - -Wincomplete-uni-patterns
+    - -Wredundant-constraints
+    - -Wmissing-export-lists
+    - -Wunused-packages
+
+
+dependencies:
+    - base >= 4.7 && < 5
+
+
+library:
+    source-dirs:
+        src
+    dependencies:
+        - aeson >= 2.2 && < 3
+        - bytestring < 1
+        - case-insensitive < 2
+        - cmdargs >= 0.10 && < 1
+        - directory < 2
+        - effectful-core >= 2.6 && < 3
+        - http-client >= 0.7.17 && < 0.8
+        - http-link-header >= 1.2 && < 2
+        - http-types < 1
+        - modern-uri >= 0.3 && < 0.4
+        - req >= 3.13 && < 4
+        - retry >= 0.9 && < 1
+        - stm < 3
+        - text >= 2 && < 3
+        - time < 2
+        - toml-parser >= 2 && < 3
+        - typed-process < 1
+
+executables:
+    larp-tools:
+        source-dirs:
+            app
+        main:
+            Main.hs
+        ghc-options:
+            - -threaded
+            - -rtsopts
+            - -with-rtsopts=-N
+        dependencies:
+            - larp-tools
+
+tests:
+    larp-tools-test:
+        main: Main.hs
+        source-dirs:
+            test
+        ghc-options:
+            - -threaded
+            - -rtsopts
+            - -with-rtsopts=-N
+        dependencies:
+            - larp-tools
+            - aeson
+            - bytestring
+            - containers
+            - effectful-core
+            - hedgehog >= 1.4 && < 2
+            - http-client
+            - http-types
+            - req
+            - retry
+            - stm
+            - tasty >= 1.5 && < 2
+            - tasty-hedgehog >= 1.4 && < 2
+            - tasty-hunit >= 0.10 && < 1
+            - text
+            - time
+            - wai >= 3.2 && < 4
+            - warp >= 3.4 && < 4

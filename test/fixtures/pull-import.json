@@ -1,0 +1,20 @@
+{
+  "id": 9102,
+  "number": 3431,
+  "user": {"id": 3, "login": "author-a"},
+  "title": "An imported pull request",
+  "labels": null,
+  "requested_reviewers": null,
+  "state": "closed",
+  "is_locked": true,
+  "mergeable": false,
+  "merged": true,
+  "base": {"ref": "main", "sha": "1111111111111111111111111111111111111111", "repo": {"owner": {"login": "upstream"}, "name": "game"}},
+  "head": {
+    "label": "author-a/old-branch",
+    "ref": "refs/pull/3431/head",
+    "sha": "7c7c932f0000000000000000000000000000abcd",
+    "repo_id": 1,
+    "repo": {"id": 1, "owner": {"id": 1, "login": "upstream"}, "name": "game", "full_name": "upstream/game"}
+  }
+}

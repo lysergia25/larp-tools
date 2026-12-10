@@ -1,0 +1,139 @@
+cabal-version: 1.18
+
+-- This file has been generated from package.yaml by hpack version 0.39.6.
+--
+-- see: https://github.com/sol/hpack
+
+name:           larp-tools
+version:        0.1.0
+synopsis:       A Forgejo client and the A/B tools for working on larp.
+description:    @larp-tools@ talks to the Forgejo host that serves larp, with typed
+                requests and replies, an honest User-Agent, and the token kept out of
+                every output. See AGENTS.md.
+category:       Development
+author:         lysergia25
+maintainer:     lysergia25
+build-type:     Simple
+extra-source-files:
+    config.example.toml
+    test/fixtures/challenge.html
+    test/fixtures/pull-branch.json
+    test/fixtures/pull-import.json
+    test/fixtures/release.json
+    test/fixtures/reviews.json
+extra-doc-files:
+    AGENTS.md
+
+library
+  exposed-modules:
+      Console.LarpTools.Main
+      LarpTools.Cli
+      LarpTools.Config
+      LarpTools.Config.Token
+      LarpTools.Doctor
+      LarpTools.Forge.Effect.Pulls
+      LarpTools.Forge.Effect.Releases
+      LarpTools.Forge.Effect.Reviews
+      LarpTools.Forge.Effect.Server
+      LarpTools.Forge.Error
+      LarpTools.Forge.Http
+      LarpTools.Forge.Http.Retry
+      LarpTools.Forge.Http.Status
+      LarpTools.Forge.Pull
+      LarpTools.Forge.Release
+      LarpTools.Forge.Review
+      LarpTools.Forge.Types
+      LarpTools.Forge.Wire
+      LarpTools.Git
+      LarpTools.Log
+  other-modules:
+      Paths_larp_tools
+  hs-source-dirs:
+      src
+  default-extensions:
+      DuplicateRecordFields
+      OverloadedRecordDot
+      OverloadedStrings
+  ghc-options: -Wall -Wcompat -Wincomplete-record-updates -Wincomplete-uni-patterns -Wredundant-constraints -Wmissing-export-lists -Wunused-packages
+  build-depends:
+      aeson >=2.2 && <3
+    , base >=4.7 && <5
+    , bytestring <1
+    , case-insensitive <2
+    , cmdargs >=0.10 && <1
+    , directory <2
+    , effectful-core >=2.6 && <3
+    , http-client >=0.7.17 && <0.8
+    , http-link-header >=1.2 && <2
+    , http-types <1
+    , modern-uri ==0.3.*
+    , req >=3.13 && <4
+    , retry >=0.9 && <1
+    , stm <3
+    , text ==2.*
+    , time <2
+    , toml-parser ==2.*
+    , typed-process <1
+  default-language: GHC2024
+
+executable larp-tools
+  main-is: Main.hs
+  other-modules:
+      Paths_larp_tools
+  hs-source-dirs:
+      app
+  default-extensions:
+      DuplicateRecordFields
+      OverloadedRecordDot
+      OverloadedStrings
+  ghc-options: -Wall -Wcompat -Wincomplete-record-updates -Wincomplete-uni-patterns -Wredundant-constraints -Wmissing-export-lists -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      base >=4.7 && <5
+    , larp-tools
+  default-language: GHC2024
+
+test-suite larp-tools-test
+  type: exitcode-stdio-1.0
+  main-is: Main.hs
+  other-modules:
+      LarpTools.Assert
+      LarpTools.CliTest
+      LarpTools.Config.TokenTest
+      LarpTools.ConfigTest
+      LarpTools.DoctorTest
+      LarpTools.Fake
+      LarpTools.Fixture
+      LarpTools.Forge.EffectsTest
+      LarpTools.Forge.Http.RetryTest
+      LarpTools.Forge.Http.StatusTest
+      LarpTools.Forge.HttpTest
+      LarpTools.Forge.WireTest
+      Paths_larp_tools
+  hs-source-dirs:
+      test
+  default-extensions:
+      DuplicateRecordFields
+      OverloadedRecordDot
+      OverloadedStrings
+  ghc-options: -Wall -Wcompat -Wincomplete-record-updates -Wincomplete-uni-patterns -Wredundant-constraints -Wmissing-export-lists -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      aeson
+    , base >=4.7 && <5
+    , bytestring
+    , containers
+    , effectful-core
+    , hedgehog >=1.4 && <2
+    , http-client
+    , http-types
+    , larp-tools
+    , req
+    , retry
+    , stm
+    , tasty >=1.5 && <2
+    , tasty-hedgehog >=1.4 && <2
+    , tasty-hunit >=0.10 && <1
+    , text
+    , time
+    , wai >=3.2 && <4
+    , warp >=3.4 && <4
+  default-language: GHC2024

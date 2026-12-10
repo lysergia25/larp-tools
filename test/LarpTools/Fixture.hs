@@ -1,0 +1,114 @@
+{- | A local HTTP server for the real client to talk to: each test gives a
+handler, and the server records every request it receives, so a test can
+check headers and count calls without timing or shared state.
+-}
+module LarpTools.Fixture
+    ( Recorded (..)
+    , Handler
+    , withFixture
+    , testClient
+    , testClientWith
+    , testToken
+    , testTokenText
+    , jsonReply
+    , fixtureFile
+    ) where
+
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
+import Control.Retry (constantDelay, limitRetries)
+import Data.ByteString (ByteString)
+import Data.Text (Text)
+import Data.Time (NominalDiffTime)
+import Network.HTTP.Types (Header, Method, ResponseHeaders, Status, hContentType)
+import Network.Wai (Application, Response, pathInfo, rawQueryString, requestHeaders, requestMethod, responseLBS)
+import Network.Wai.Handler.Warp (testWithApplication)
+
+import Data.ByteString.Lazy qualified as LBS
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+
+import LarpTools.Config (defaultUserAgent)
+import LarpTools.Config.Token (Token, tokenFromBytes)
+import LarpTools.Forge.Http (Client, ClientSettings (..), Clock, newClient, systemClock)
+import LarpTools.Forge.Types (HostId (..), mkBaseUrl)
+
+
+-- | One request as the server saw it.
+data Recorded = Recorded
+    { method :: Method
+    , path :: [Text]
+    , query :: ByteString
+    , headers :: [Header]
+    }
+    deriving stock (Show)
+
+
+-- | Answer a request; the server records it first.
+type Handler = Recorded -> IO Response
+
+
+-- | Run a server with the handler; the action gets its port and a reader
+-- for the requests so far, oldest first.
+withFixture :: Handler -> (Int -> IO [Recorded] -> IO a) -> IO a
+withFixture handler action = do
+    seen <- newTVarIO []
+    testWithApplication (pure $ app seen) $ \port ->
+        action port (reverse <$> readTVarIO seen)
+  where
+    app :: TVar [Recorded] -> Application
+    app seen request respond = do
+        let recorded =
+                Recorded
+                    { method = requestMethod request
+                    , path = pathInfo request
+                    , query = rawQueryString request
+                    , headers = requestHeaders request
+                    }
+        atomically $ modifyTVar' seen (recorded :)
+        handler recorded >>= respond
+
+
+-- | The token the suite uses: distinct enough to find anywhere it leaks.
+testTokenText :: Text
+testTokenText = "s3cr3t-test-token-4f9a"
+
+
+-- | 'testTokenText' as a token.
+testToken :: Token
+testToken = tokenFromBytes $ TE.encodeUtf8 testTokenText
+
+
+-- | A client for a fixture's port: no spacing, instant retries, the real
+-- clock, the default user agent.
+testClient :: Int -> Maybe Token -> IO Client
+testClient port token = testClientWith port token 0 systemClock
+
+
+-- | 'testClient' with a spacing and a clock.
+testClientWith :: Int -> Maybe Token -> NominalDiffTime -> Clock -> IO Client
+testClientWith port token spacing clock = do
+    baseUrl <-
+        either (fail . T.unpack) pure $
+            mkBaseUrl $
+                "http://127.0.0.1:" <> T.pack (show port)
+    newClient
+        ClientSettings
+            { hostId = HostId "fixture"
+            , baseUrl
+            , userAgent = defaultUserAgent
+            , token
+            , spacing
+            , clock
+            , retryPolicy = constantDelay 0 <> limitRetries 2
+            }
+
+
+-- | A reply with a JSON content type.
+jsonReply :: Status -> ResponseHeaders -> LBS.ByteString -> Response
+jsonReply status headers =
+    responseLBS status ((hContentType, "application/json;charset=utf-8") : headers)
+
+
+-- | A file under @test/fixtures/@.
+fixtureFile :: FilePath -> IO LBS.ByteString
+fixtureFile name = LBS.readFile $ "test/fixtures/" <> name
