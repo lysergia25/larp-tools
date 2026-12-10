@@ -169,6 +169,13 @@ gates = withFixture $ \fx -> do
     expectRefused "already on user01/larp: the branch play-20261208T035900Z" e
     (_, e', _, _) <- run fx (initialWorld fx) {tags = Map.insert (forkRepo, Tag "unofficial-v1.2.6-linux-rc.1.20261208T035900Z") play (initialWorld fx).tags} dryFlags CheckStep
     expectRefused "the tag unofficial-v1.2.6-linux-rc.1.20261208T035900Z" e'
+    -- Upstream's release's zip built from another commit than the base's.
+    mainCommit <- shaOf fx.repo "main"
+    BS.writeFile (fx.dir </> "basezip/Larp/BUILD.txt") ("LarpCity v1.2.6-linux-rc.1\r\nCommit: " <> TE.encodeUtf8 (renderSha mainCommit) <> "\r\n")
+    runProcess_ $ setWorkingDir (fx.dir </> "basezip") $ proc "zip" ["-q", "-r", fx.dir </> "other.zip", "Larp", "INSTALL-UPDATE.txt"]
+    otherZip <- BS.readFile (fx.dir </> "other.zip")
+    (_, eZip, _, _) <- run fx (worldServing fx otherZip) dryFlags CheckStep
+    expectRefused ("is built from " <> renderSha mainCommit <> ", not the base's") eZip
     -- The list must be what play merged.
     appendFile fx.list "user01/extra\n"
     refused "is not what"
@@ -549,11 +556,17 @@ installBuild fx commit state = do
 -- file served), and pull requests (one from our branch user01/other, a
 -- decoy from another user's branch named user01/lone).
 initialWorld :: Fx -> World
-initialWorld fx =
+initialWorld fx = worldServing fx fx.baseZip
+
+
+-- | 'initialWorld' with upstream's release serving another UPDATE zip
+-- (its checksum file naming it).
+worldServing :: Fx -> ByteString -> World
+worldServing fx zipBytes =
     emptyWorld
         { tags = Map.fromList [((upstreamRepo, Tag "v1.2.6-linux-rc.1"), fx.tagCommit)]
         , releases = Map.fromList [(upstreamRepo, [release])]
-        , downloads = Map.fromList [(url zipAsset, fx.baseZip), (url "SHA256SUMS.txt", sums)]
+        , downloads = Map.fromList [(url zipAsset, zipBytes), (url "SHA256SUMS.txt", sums)]
         , pulls =
             Map.fromList
                 [
@@ -570,7 +583,7 @@ initialWorld fx =
         }
   where
     zipAsset = "larp-v1.2.6-linux-rc.1-linux-UPDATE.zip"
-    sums = TE.encodeUtf8 $ renderSha256Upper (sha256Strict fx.baseZip) <> "  " <> zipAsset <> "\n"
+    sums = TE.encodeUtf8 $ renderSha256Upper (sha256Strict zipBytes) <> "  " <> zipAsset <> "\n"
     url name = "https://forge.test/larpcity/larp/releases/download/v1.2.6-linux-rc.1/" <> name
     release =
         Release
