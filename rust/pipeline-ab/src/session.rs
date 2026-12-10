@@ -10,7 +10,7 @@ use ab_common::process::{
     BUILD_FAILED, ERROR, Failure, checkpoint, drain, fail, git, interrupt, spawn, wait,
 };
 use ab_common::store::{Entry, default_cache_dir};
-use ab_common::work::{self, Revision, work_dir};
+use ab_common::work::{self, Checkout, Revision};
 
 use crate::options::{DriverCache, Options};
 use crate::output::{self, PassOutput};
@@ -123,9 +123,10 @@ fn list_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// A new folder with copies of the list files: what one side's passes read and append to.
+/// A new folder with copies of the list files: what one side's passes read and append to. It
+/// must not be there yet: its store starts empty.
 fn make_view(view: &Path, files: &[PathBuf]) -> std::io::Result<()> {
-    std::fs::create_dir_all(view).map_err(at(view))?;
+    std::fs::create_dir(view).map_err(at(view))?;
     for f in files {
         let to = view.join(f.file_name().unwrap_or_default());
         std::fs::copy(f, &to).map_err(at(f))?;
@@ -188,7 +189,13 @@ impl Builder<'_> {
             worktree.display()
         );
         // --force: over the bench a run with --keep added before.
-        work::worktree(self.repo, &worktree, &rev.hash, true, &mut cleanup.inner)?;
+        work::worktree(
+            self.repo,
+            &worktree,
+            &rev.hash,
+            Checkout::Force,
+            &mut cleanup.inner,
+        )?;
         overlay::apply(&worktree).or_else(|e| {
             fail(
                 format!("adding the bench to {}: {e}", worktree.display()),
@@ -314,11 +321,42 @@ fn judge_pass(
     Err(message)
 }
 
+/// Where a session's runs keep what their passes write: each run's view of the lists (the blob
+/// store) and the driver's folder.
+struct Stores {
+    dir: PathBuf,
+}
+
+impl Stores {
+    /// A new folder of the session's own in `work`: with `--keep --work` the same `work` serves
+    /// many sessions, and a store left from an earlier one would make pass 1 a warm start.
+    fn new(work: &Path) -> std::io::Result<Stores> {
+        Ok(Stores {
+            dir: work::own_folder(work, "stores").map_err(at(work))?,
+        })
+    }
+
+    /// Run `name`'s view of the lists, `files` copied in.
+    fn view(&self, name: &str, files: &[PathBuf]) -> std::io::Result<PathBuf> {
+        let view = self.dir.join(format!("view-{name}"));
+        make_view(&view, files)?;
+        Ok(view)
+    }
+
+    /// Run `name`'s folder for the driver's disk cache, empty.
+    fn driver(&self, name: &str) -> std::io::Result<PathBuf> {
+        let dir = self.dir.join(format!("driver-{name}"));
+        std::fs::create_dir(&dir).map_err(at(&dir))?;
+        Ok(dir)
+    }
+}
+
 /// What the passes of every run share.
 struct Passes<'a> {
     o: &'a Options,
     platform: &'a Platform,
     work: &'a Path,
+    stores: Stores,
     files: Vec<PathBuf>,
     shader_replace: Option<PathBuf>,
 }
@@ -366,14 +404,18 @@ impl Passes<'_> {
 
     /// A fresh store, and passes on it: the first by `writer`, the others by `reader`.
     fn run(&self, name: &str, writer: &str, reader: &str) -> Result<Run, Failure> {
-        let view = self.work.join(format!("view-{name}"));
-        make_view(&view, &self.files)
+        let view = self
+            .stores
+            .view(name, &self.files)
             .or_else(|e| fail(format!("copying the lists: {e}"), ERROR))?;
-        let driver_dir = (self.o.driver_cache == DriverCache::Private)
-            .then(|| self.work.join(format!("driver-{name}")));
-        if let Some(d) = &driver_dir {
-            std::fs::create_dir_all(d).or_else(|e| fail(at(d)(e), ERROR))?;
-        }
+        let driver_dir = match self.o.driver_cache {
+            DriverCache::Private => Some(
+                self.stores
+                    .driver(name)
+                    .or_else(|e| fail(format!("the driver's folder: {e}"), ERROR))?,
+            ),
+            DriverCache::Off => None,
+        };
         let mut run = Run::default();
         for i in 0..self.o.passes {
             checkpoint()?;
@@ -472,6 +514,16 @@ fn inherited_settings() -> Vec<String> {
     out
 }
 
+/// The run's own folder, the cleanup that removes it, and where the bench runs.
+fn begin(o: &Options, repo: &Path) -> Result<(Cleanup, Platform), Failure> {
+    let inner = work::Cleanup::start("pipeline-ab", o.work.as_deref(), o.keep, repo)
+        .or_else(|e| fail(format!("work folder: {e}"), ERROR))?;
+    eprintln!("pipeline-ab: working in {}", inner.work().display());
+    // A stop here drops `inner`, which removes the folder.
+    let platform = platform(o, inner.work())?;
+    Ok((Cleanup { wine: None, inner }, platform))
+}
+
 pub fn run(o: &Options) -> Result<i32, Failure> {
     let started = Instant::now();
     interrupt::install();
@@ -498,19 +550,8 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
         }
     }
 
-    let work = work_dir("pipeline-ab", o.work.as_deref(), o.keep)
-        .or_else(|e| fail(format!("work folder: {e}"), ERROR))?;
-    eprintln!("pipeline-ab: working in {}", work.display());
-    let platform = platform(o, &work)?;
-    let mut cleanup = Cleanup {
-        wine: None,
-        inner: work::Cleanup {
-            repo: repo.clone(),
-            work: work.clone(),
-            worktrees: Vec::new(),
-            keep: o.keep,
-        },
-    };
+    let (mut cleanup, platform) = begin(o, &repo)?;
+    let work = cleanup.inner.work().to_owned();
     let cache_root = if o.no_cache {
         None
     } else {
@@ -597,6 +638,7 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
         o,
         platform: &platform,
         work: &work,
+        stores: Stores::new(&work).or_else(|e| fail(format!("work folder: {e}"), ERROR))?,
         files,
         shader_replace,
     };
@@ -710,6 +752,37 @@ mod tests {
         assert_eq!(list.unwrap(), "list");
     }
 
+    /// With `--keep --work <dir>` a later run works in the same folder: its runs start from an
+    /// empty store and an empty driver's folder all the same, not from the earlier run's.
+    #[test]
+    fn a_later_run_in_a_kept_folder_starts_from_empty_stores() {
+        let dir = temp("stores");
+        let lists = dir.join("pipelines");
+        std::fs::create_dir_all(&lists).unwrap();
+        std::fs::write(lists.join("created-pipelines.bin"), "list").unwrap();
+        let files = list_files(&lists).unwrap();
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let first = Stores::new(&work).unwrap();
+        let view = first.view("base-1", &files).unwrap();
+        std::fs::create_dir_all(view.join("blobs-0123456789abcdef")).unwrap();
+        std::fs::write(view.join("blobs-0123456789abcdef/x"), "blob").unwrap();
+        std::fs::write(first.driver("base-1").unwrap().join("cache"), "driver").unwrap();
+        let later = Stores::new(&work).unwrap();
+        let view = later.view("base-1", &files).unwrap();
+        let in_view: Vec<String> = std::fs::read_dir(&view)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let in_driver = std::fs::read_dir(later.driver("base-1").unwrap())
+            .unwrap()
+            .count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Positive control: the view has the lists.
+        assert_eq!(in_view, ["created-pipelines.bin"]);
+        assert_eq!(in_driver, 0);
+    }
+
     #[test]
     fn a_folder_without_the_list_is_named() {
         let dir = temp("nolist");
@@ -732,6 +805,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let e = got.expect_err("a broken link is an error").to_string();
         assert!(e.contains(&link.display().to_string()), "{e}");
+    }
+
+    /// A run that stops before it starts (here: no Proton) leaves nothing in the work folder
+    /// but what was there.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_run_that_cannot_start_leaves_no_folder() {
+        let parent = temp("start");
+        std::fs::write(parent.join("mine.txt"), "user data").unwrap();
+        let no_proton = parent.join("no-proton");
+        let args = ["--base", "a", "--head", "b", "--pipelines", "/p", "--work"]
+            .map(str::to_owned)
+            .into_iter()
+            .chain([parent.display().to_string(), "--proton".into()])
+            .chain([no_proton.display().to_string()])
+            .collect::<Vec<_>>();
+        let o = crate::options::parse_args(&args).unwrap();
+        let got = begin(&o, &parent).map(drop);
+        let mut left: Vec<String> = std::fs::read_dir(&parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        std::fs::remove_dir_all(&parent).unwrap();
+        // Positive control: it stopped at the Proton, after the folder was made.
+        let e = got.err().unwrap();
+        assert!(e.message.contains("no-proton"), "{}", e.message);
+        assert_eq!(left, ["mine.txt"]);
     }
 
     /// Held by tests that set the stop flag or run a child (which looks at it), so one test's stop

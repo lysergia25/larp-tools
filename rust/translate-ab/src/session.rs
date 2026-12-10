@@ -10,7 +10,7 @@ use ab_common::process::{
     BUILD_FAILED, ERROR, checkpoint, drain, fail, git, interrupt, spawn, wait,
 };
 use ab_common::store::{Entry, default_cache_dir};
-use ab_common::work::{self, Cleanup, Revision, resolve, work_dir};
+use ab_common::work::{self, Checkout, Cleanup, Revision, resolve};
 use ab_protocol::listing::{Listing, parse_listing};
 
 use crate::cache::{self, InputFile, KeyParts, Pass};
@@ -68,7 +68,7 @@ impl Builder<'_> {
             rev.label,
             worktree.display()
         );
-        work::worktree(self.repo, &worktree, &rev.hash, false, cleanup)?;
+        work::worktree(self.repo, &worktree, &rev.hash, Checkout::Safe, cleanup)?;
         checkpoint()?;
         let mut cmd = Command::new("cargo");
         cmd.args(BUILD_ARGS);
@@ -350,15 +350,10 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
         );
         return Ok(0);
     }
-    let work = work_dir("translate-ab", o.work.as_deref(), o.keep)
+    let mut cleanup = Cleanup::start("translate-ab", o.work.as_deref(), o.keep, &repo)
         .or_else(|e| fail(format!("work folder: {e}"), ERROR))?;
+    let work = cleanup.work().to_owned();
     eprintln!("translate-ab: working in {}", work.display());
-    let mut cleanup = Cleanup {
-        repo: repo.clone(),
-        work: work.clone(),
-        worktrees: Vec::new(),
-        keep: o.keep,
-    };
     let paths: Vec<PathBuf> = o
         .paths
         .iter()

@@ -2,7 +2,6 @@
 //! text, so a different key with the same digest is a miss.
 
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 /// The folder a tool keeps its cache in: `<the user's cache folder>/<tool>`.
 pub fn default_cache_dir(tool: &str) -> Option<PathBuf> {
@@ -83,7 +82,7 @@ impl Entry {
 }
 
 /// The names of the entries to remove so that `keep` are left: all but the last used.
-pub fn to_trim(mut entries: Vec<(String, std::time::SystemTime)>, keep: usize) -> Vec<String> {
+fn to_trim(mut entries: Vec<(String, std::time::SystemTime)>, keep: usize) -> Vec<String> {
     entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     entries
         .into_iter()
@@ -92,18 +91,32 @@ pub fn to_trim(mut entries: Vec<(String, std::time::SystemTime)>, keep: usize) -
         .collect()
 }
 
+/// When the entry `name` in `root` was last used, if the cache wrote it: a folder named
+/// `<prefix>-` and the digest of the key text its key file holds. Anything else there (a user's
+/// folder in a `--cache` they chose) is not an entry, and is never removed.
+fn written_entry(root: &Path, name: &str, prefix: &str) -> Option<std::time::SystemTime> {
+    let digest = name.strip_prefix(prefix)?.strip_prefix('-')?;
+    let dir = root.join(name);
+    if !std::fs::symlink_metadata(&dir).ok()?.is_dir() {
+        return None;
+    }
+    let key_file = dir.join("key.txt");
+    let key = std::fs::read_to_string(&key_file).ok()?;
+    if entry_name(&key) != digest {
+        return None;
+    }
+    std::fs::metadata(&key_file).and_then(|m| m.modified()).ok()
+}
+
 /// Removes the cache's `prefix` entries beyond the `keep` used last (by their key file's time).
-pub fn trim(root: &Path, prefix: &str, keep: usize) {
+fn trim(root: &Path, prefix: &str, keep: usize) {
     let entries = std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            name.strip_prefix(prefix)?.strip_prefix('-')?;
-            let used = std::fs::metadata(e.path().join("key.txt"))
-                .and_then(|m| m.modified())
-                .unwrap_or(UNIX_EPOCH);
+            let used = written_entry(root, &name, prefix)?;
             Some((name, used))
         })
         .collect();
@@ -115,7 +128,7 @@ pub fn trim(root: &Path, prefix: &str, keep: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
     fn the_cache_keeps_the_entries_used_last() {
@@ -153,6 +166,40 @@ mod tests {
         let kept = [&entries[0], &entries[1], &entries[2], &exe].map(|e| e.dir.exists());
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(kept, [true, false, true, true]);
+    }
+
+    /// Trimming removes only entries the cache wrote: folders a user keeps in the cache folder
+    /// (`--cache <dir>`) stay, however they are named.
+    #[test]
+    fn trimming_leaves_folders_the_cache_did_not_write() {
+        let root = std::env::temp_dir().join(format!("ab-common-decoys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ours = Entry::new(&root, "pass", "key".into(), 20);
+        ours.put("pass.txt", |tmp| std::fs::write(tmp, "x"))
+            .unwrap();
+        let decoys = [
+            // A name that only starts like an entry's.
+            ("pass-results", None),
+            // An entry's name, no key file.
+            ("pass-0123456789abcdef", None),
+            // An entry's name and a key file, but not the key the name is the digest of.
+            ("pass-fedcba9876543210", Some("someone's notes")),
+        ];
+        for (name, key) in decoys {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("mine.txt"), "user data").unwrap();
+            if let Some(key) = key {
+                std::fs::write(dir.join("key.txt"), key).unwrap();
+            }
+        }
+        trim(&root, "pass", 0);
+        let ours_left = ours.dir.exists();
+        let left = decoys.map(|(name, _)| root.join(name).join("mine.txt").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        // Positive control: the cache's own entry went.
+        assert!(!ours_left);
+        assert_eq!(left, [true; 3], "{decoys:?}");
     }
 
     #[test]
