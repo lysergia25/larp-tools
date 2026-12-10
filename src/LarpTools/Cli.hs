@@ -21,6 +21,7 @@ module LarpTools.Cli
     , PublishOptions (..)
     , LogRemovalOptions (..)
     , ShaderInfoOptions (..)
+    , MutateOptions (..)
     , Parsed (..)
     , parseArgs
     , parseTime
@@ -130,6 +131,8 @@ data Command
       LogRemoval LogRemovalOptions
     | -- | What a revision's translator makes of shader programs (no forge).
       ShaderInfo ShaderInfoOptions
+    | -- | Run a mutation plan: do the tests catch each fault? (no forge).
+      Mutate MutateOptions
     deriving stock (Eq, Show)
 
 
@@ -311,6 +314,23 @@ data ShaderInfoOptions = ShaderInfoOptions
     deriving stock (Eq, Show)
 
 
+-- | @mutate@'s options.
+data MutateOptions = MutateOptions
+    { planFile :: FilePath
+    , cores :: Maybe CoreChoice
+    -- ^ Instead of the config's @[cpu] default@.
+    , jobs :: Maybe Natural
+    -- ^ Mutants at once, instead of a quarter of the CPUs taken.
+    , timeout :: Maybe Natural
+    -- ^ Seconds per mutant, instead of ten times the baseline's and a
+    -- minute.
+    , keep :: Bool
+    -- ^ Leave the copies and logs in place.
+    , json :: Bool
+    }
+    deriving stock (Eq, Show)
+
+
 -- | The outcome of parsing: run, or print help or the version and stop.
 data Parsed
     = Run Invocation
@@ -336,7 +356,7 @@ program =
     group
         "larp-tools"
         "A Forgejo client for working on larp."
-        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish, log, shader); --help lists them"
+        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish, log, shader, mutate); --help lists them"
         [ doctor
         , watch
         , group
@@ -355,6 +375,7 @@ program =
         , publish
         , group "log" "Read larp's play.log: removal" "give a log command (removal)" [logRemoval]
         , group "shader" "The title's shader programs as a larp revision translates them: info" "give a shader command (info)" [shaderInfo]
+        , mutateCommand
         ]
 
 
@@ -889,6 +910,52 @@ shaderInfo =
                                     , cores = d.infoCores
                                     , repo = d.infoRepo
                                     , shaders = d.infoShaders
+                                    }
+            }
+
+
+-- | @mutate@ on its way.
+data MutateDraft = MutateDraft
+    { mutatePlan :: Maybe FilePath
+    , mutateCores :: Maybe CoreChoice
+    , mutateJobs :: Maybe Natural
+    , mutateTimeout :: Maybe Natural
+    , mutateKeep :: Bool
+    , mutateJson :: Bool
+    }
+
+
+mutateCommand :: Node
+mutateCommand =
+    leaf
+        Spec
+            { name = "mutate"
+            , help = "Run a mutation plan (TOML): each mutant, one exact edit of one file, in a copy of its own (a git worktree of the folder as it is now, or a plain copy), built and tested side by side where the CPU policy says. Verdicts: killed (the tests failed), survived, no compile (the build failed: not a kill), timed out, refused (its from text is not in the file exactly once), broken (copy or setup). The unmutated baseline runs first. The original is only read; copies go unless --keep. Reads [cpu] from the config if there is one. Exits: 0 every mutant killed, 1 one survived, did not compile, timed out or broke, 2 usage or a bad plan, 3 the baseline failed"
+            , start = MutateDraft Nothing Nothing Nothing Nothing False False
+            , flags =
+                [ valued ["cores"] "auto|all|e|LIST" "Where to run: the policy (efficiency cores at nice 19 while the game runs), every core, the efficiency cores, or CPUs such as 0-7,16 (default: the config's [cpu] default, else auto)" coreChoice $
+                    \v d -> d {mutateCores = Just v}
+                , valued ["jobs", "j"] "N" "Mutants at once (default: a quarter of the CPUs taken, at least 1)" positiveNumber $ \v d -> d {mutateJobs = Just v}
+                , valued ["timeout"] "SECS" "Seconds per mutant, its steps together; also the baseline's limit (default: ten times the baseline's time and 60)" seconds $
+                    \v d -> d {mutateTimeout = Just v}
+                , flagBool ["keep"] (\v d -> d {mutateKeep = v}) "Leave every copy and log in place (the report names the folder)"
+                , flagBool ["json"] (\v d -> d {mutateJson = v}) "Print the typed outcome as JSON"
+                ]
+            , args = ([positional "PLAN" "a file" filePath $ \v d -> d {mutatePlan = Just v}], Nothing)
+            , finish = \shared d -> do
+                planFile <- need "usage: larp-tools mutate [--cores auto|all|e|LIST] [--jobs N] [--timeout SECS] [--keep] [--json] PLAN.toml" d.mutatePlan
+                case shared.sharedHost of
+                    Just _ -> Left "mutate uses no forge: drop --host"
+                    Nothing ->
+                        Right $
+                            Mutate
+                                MutateOptions
+                                    { planFile
+                                    , cores = d.mutateCores
+                                    , jobs = d.mutateJobs
+                                    , timeout = d.mutateTimeout
+                                    , keep = d.mutateKeep
+                                    , json = d.mutateJson
                                     }
             }
 

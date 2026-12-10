@@ -1,0 +1,39 @@
+# The CPU policy (LarpTools.Cpu) against its tests (test/LarpTools/CpuTest.hs).
+# Run from anywhere: larp-tools mutate test/mutants/cpu.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+[[mutant]]
+id = "game-runs-everywhere"
+file = "src/LarpTools/Cpu.hs"
+from = "GameRuns -> efficiency ForTheGame"
+to = "GameRuns -> everything ForTheGame"
+
+[[mutant]]
+id = "unknown-everywhere"
+file = "src/LarpTools/Cpu.hs"
+from = "GameUnknown reason -> efficiency $ Unknown reason"
+to = "GameUnknown reason -> everything $ Unknown reason"
+
+[[mutant]]
+id = "no-nice"
+file = "src/LarpTools/Cpu.hs"
+from = "case nice <> pin of"
+to = "case pin of"
+expect = { test = "the command: nice" }
+
+[[mutant]]
+id = "range-high-to-low"
+file = "src/LarpTools/Cpu.hs"
+from = "if lo <= hi then Right [lo .. hi]"
+to = "if True then Right [lo .. hi]"
+
+[[mutant]]
+id = "cpu-number-length"
+file = "src/LarpTools/Cpu.hs"
+from = "T.length t <= 5"
+to = "T.length t <= 50"

@@ -54,7 +54,8 @@ spec/releases.toml           release knowledge as data (installed as a data file
 README.md                    for people: commands, install, configure
 app/Main.hs                  calls Console.LarpTools.Main.run
 src/                         the library (tour below)
-test/                        one tasty suite; fixtures in test/fixtures/
+test/                        one tasty suite; fixtures in test/fixtures/;
+                             mutation plans in test/mutants/
 rust/                        Cargo workspace: ab-common, ab-protocol,
                              shader-info-core, translate-ab, pipeline-ab;
                              adapters/ (not built here)
@@ -90,7 +91,8 @@ at every level:
 ## Architecture, top down
 
 - `Console.LarpTools.Main`: parse the command line (`LarpTools.Cli`); `log
-  removal` runs at once (it reads no config); otherwise load
+  removal` runs at once (it reads no config), `shader info` and `mutate`
+  read the config only if there is one; otherwise load
   the config (`LarpTools.Config`), select the host (`selectHost`: `--host`
   or `default-host`; an unknown id lists the known ones), read that host's
   token, build the real interpreters, run the command, print, exit (0 ok,
@@ -566,7 +568,8 @@ forge; the config is optional (`[shader]` file and repo, `[cpu]`).
   the game sets them (default: wave 32, NVIDIA, Wine). The adapter gets
   every value; `hello` reports what the translator took, and a run whose
   settings differ stops (`SettingsNotTaken`).
-- The CPU policy (`LarpTools.Cpu`, the one place it lives):
+- The CPU policy (`LarpTools.Cpu`, the one place it lives; `mutate` uses
+  it too):
   `decidePlacement` from `--cores` (or `[cpu] default`), the game check
   (`[cpu] game-running`: exit 0 runs, 1 does not) and the machine's CPUs
   (efficiency cores from `/sys/devices/cpu_atom/cpus`). `auto`: the
@@ -582,6 +585,62 @@ forge; the config is optional (`[shader]` file and repo, `[cpu]`).
   settings not taken), 2 usage or config, 3 a hash is in no container.
 - Needs `git`, `cargo` (rustup, for larp's toolchain), `taskset` and
   `nice` on the PATH, and the cargo registry larp builds from.
+
+## mutate
+
+`LarpTools.Mutate` (with `.Plan`, `.Verdict`, `.Work`, `.Render`) and
+`LarpTools.Pool`. `larp-tools mutate [--cores auto|all|e|LIST] [--jobs N]
+[--timeout SECS] [--keep] [--json] PLAN.toml` proves that tests catch real
+faults, in any repository (Haskell, Rust, shell): each mutant is one exact
+edit, made in a copy of its own, then built and tested. It uses no forge;
+the config is optional (`[cpu]`).
+
+- The plan (`.Plan`, TOML, unknown keys refused, every problem named):
+  `folder` (from the plan file's folder), `test` (an argv, no shell),
+  optional `setup` (a list of argvs) and `build`, optional `test-one` (an
+  argv with `{test}`), and `[[mutant]]`s: `id` (letters, digits, `.`,
+  `_`, `-`; at most 24), `file` (relative, no `..`), `from`, `to`, and
+  `expect` (`"killed"`, the default, or `{ test = "NAME" }`: that test,
+  run alone through `test-one`, must fail). `applyMutant` is pure: `from`
+  must occur exactly once (overlaps counted), else the mutant is refused
+  with the file and the count, and nothing runs (exit 2).
+- Order (`mutate`): the snapshot; every mutant's edit worked out against
+  the original's files; the baseline (the unmutated copy: setup, build,
+  test, then every named test the plan expects); then the mutants side by
+  side (`Pool.forEachAtOnce`, results in the plan's order). A failing
+  baseline stops the run (exit 3): every verdict would be meaningless.
+- Copies (`.Work.runWorkIO`): the original's files are only read. In a
+  git repository the working tree is committed through an index of the
+  run's own (a copy of the repository's, so `git add -N` files work,
+  which `git stash create` refuses), every file but the ignored ones; each
+  copy is a worktree of that commit (hooks off), removed through git. A
+  folder outside git is copied whole (`cp -a`). Copies and logs live in
+  the run's own folder under `$TMPDIR`, removed at the end unless
+  `--keep`. Steps see `MUTATE_ORIGINAL`, `MUTATE_COPY` and `MUTATE_ID`
+  (setup can fetch a build cache).
+- Steps run placed by the CPU policy (`placeCommand`), each in a process
+  group of its own, killed at the limit (TERM, 5 s, KILL) and when the
+  step ends. The limit covers a mutant's steps together: `--timeout`, or
+  ten times the baseline's time and a minute (`defaultTimeout`); the
+  baseline is limited only by `--timeout`. Mutants at once: `--jobs`, or
+  a quarter of the placement's CPUs (`defaultJobs`).
+- Verdicts (`classify`, pure over the steps run, which stop at the first
+  that fails): killed (the test or the named test failed), survived,
+  no compile (the build failed: never a kill; without a `build` command a
+  compile failure fails the tests and counts as killed, and the report
+  says so), timed out (with the step), refused, broken (copy, edit or
+  setup failed, or a program could not start).
+- Output (`.Render`): a table and, per mutant not killed, why, its edit and
+  the end of its output; at most 80 columns of printable ASCII. `--json`
+  prints the whole outcome (logs named only with `--keep`). Progress lines
+  go to stderr.
+- Exits (`outcomeExitCode`, a function of the verdicts alone): 0 every
+  mutant killed, 1 one survived, did not compile, timed out or broke, 2
+  usage, a bad plan or a refused mutant, 3 the baseline failed.
+- Tests: `PlanTest` and `VerdictTest` are pure (with properties: the exit
+  code ignores order; every line fits); `MutateTest` runs `mutate` on a
+  fake world with real threads, and once for real on a scratch git
+  repository with a shell test.
 
 ## The release spec
 
@@ -711,9 +770,12 @@ cabal data file
   clock; nothing sleeps.
 - Every refusal has a positive control beside it, and worlds carry decoys
   the code must ignore (another number, another state).
-- New tests are mutation-checked: flip the guard they cover in a scratch
-  copy, run the suite, see it fail. A mutation that does not compile does
-  not count. A bug fix shows its test failing on the code before the fix.
+- New tests get a mutate plan: a `test/mutants/<topic>.toml` whose mutants
+  flip the guards the tests cover, committed with them; run it with
+  `larp-tools mutate test/mutants/<topic>.toml` and quote its table in the
+  commit message. Every mutant must be killed; one that does not compile
+  does not count (the plan's `build` step tells it apart). A bug fix shows
+  its test failing on the code before the fix.
 
 ## The A/B tools
 
@@ -742,9 +804,11 @@ revisions that carry that directory. The workspace pins larp's toolchain
 
 ## Not built yet
 
-Triage. In `rust/`: copying `translate-native` into each revision's
-worktree (`shader info` does it for its own adapter), and the typed JSON
-protocol for `translate-native` and `pipeline-bench` (`shader-info`'s is
-built, with a fixture both languages test). The CPU policy covers
-`shader info` only: the Rust A/B tools (`translate-ab --jobs`,
+Triage. `mutate`: a mutant of several edits (one file each), and a
+build cache shared between copies (setup can copy one today). In
+`rust/`: copying `translate-native` into each revision's worktree
+(`shader info` does it for its own adapter), and the typed JSON protocol
+for `translate-native` and `pipeline-bench` (`shader-info`'s is built,
+with a fixture both languages test). The CPU policy covers `shader info`
+and `mutate` only: the Rust A/B tools (`translate-ab --jobs`,
 `pipeline-ab`) do not take it yet.

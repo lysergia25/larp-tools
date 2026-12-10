@@ -14,6 +14,9 @@ import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
 import LarpTools.GitTest qualified
+import LarpTools.Mutate.PlanTest qualified
+import LarpTools.Mutate.VerdictTest qualified
+import LarpTools.MutateTest qualified
 import LarpTools.PlayLog.LineTest qualified
 import LarpTools.PlayLog.RemovalTest qualified
 import LarpTools.PlayLogTest qualified
@@ -76,6 +79,9 @@ main =
             , LarpTools.Publish.ChangesTest.tests
             , LarpTools.PublishTest.tests
             , LarpTools.Publish.StepsTest.tests
+            , LarpTools.Mutate.PlanTest.tests
+            , LarpTools.Mutate.VerdictTest.tests
+            , LarpTools.MutateTest.tests
             , LarpTools.PlayLog.LineTest.tests
             , LarpTools.PlayLog.RemovalTest.tests
             , LarpTools.PlayLogTest.tests

@@ -78,6 +78,9 @@ tests =
             assertContains "high to low" =<< assertLeft (parseCpuSet "5-2")
             assertContains "not a CPU number" =<< assertLeft (parseCpuSet "a")
             assertContains "not a CPU number" =<< assertLeft (parseCpuSet "1,,2")
+            -- at most five digits: a longer number is refused, not read
+            assertContains "not a CPU number" =<< assertLeft (parseCpuSet "123456")
+            (renderCpuSet <$> parseCpuSet "99999") @?= Right "99999"
             assertContains "auto, all, e" =<< assertLeft (parseCoreChoice "p")
             (renderCoreChoice <$> parseCoreChoice "0-7,16") @?= Right "0-7,16"
         , testProperty "a CPU list written and read back is itself" $ property $ do

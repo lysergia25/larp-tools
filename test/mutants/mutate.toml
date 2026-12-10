@@ -1,0 +1,96 @@
+# mutate's own guards (LarpTools.Mutate*, LarpTools.Pool) against their
+# tests (test/LarpTools/Mutate*). Run: larp-tools mutate test/mutants/mutate.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+# a guard that stops killing processes hangs its test: tasty's timeout fails it
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes", "--test-option=--timeout=120s"]
+
+[[mutant]]
+id = "from-not-once"
+file = "src/LarpTools/Mutate/Plan.hs"
+from = """
+            1 ->
+                let (before, after)"""
+to = """
+            _ ->
+                let (before, after)"""
+
+[[mutant]]
+id = "overlaps-skipped"
+file = "src/LarpTools/Mutate/Plan.hs"
+from = "| otherwise -> go (n + 1) (T.drop 1 rest)"
+to = "| otherwise -> go (n + 1) (T.drop (T.length needle) rest)"
+
+[[mutant]]
+id = "refusals-ignored"
+file = "src/LarpTools/Mutate.hs"
+from = "case [(m, r) | (m, Left r) <- edits] of"
+to = "case [(m, r) | (m, Left r) <- edits, False] of"
+
+[[mutant]]
+id = "baseline-always-passes"
+file = "src/LarpTools/Mutate/Verdict.hs"
+from = "judgeBaseline records = case [r | r <- records, not (stepPassed r.result)] of"
+to = "judgeBaseline records = case [r | r <- records, False] of"
+
+[[mutant]]
+id = "no-compile-is-a-kill"
+file = "src/LarpTools/Mutate/Verdict.hs"
+from = "(BuildStep, Exited _) -> NoCompile"
+to = "(BuildStep, Exited _) -> Killed"
+
+[[mutant]]
+id = "timeout-is-a-kill"
+file = "src/LarpTools/Mutate/Verdict.hs"
+from = "(k, TimedOut) -> StepTimedOut k"
+to = "(_, TimedOut) -> Killed"
+
+[[mutant]]
+id = "exit-0-on-any-kill"
+file = "src/LarpTools/Mutate/Verdict.hs"
+from = "| all verdictKilled verdicts = 0"
+to = "| any verdictKilled verdicts = 0"
+
+[[mutant]]
+id = "named-test-not-alone"
+file = "src/LarpTools/Mutate/Verdict.hs"
+from = "ExpectTestFails n -> named [n]"
+to = "ExpectTestFails _ -> [Step TestStep plan.test]"
+
+[[mutant]]
+id = "baseline-skips-named"
+file = "src/LarpTools/Mutate/Verdict.hs"
+from = "named (nub [n | m <- NE.toList plan.mutants"
+to = "named (take 0 [n | m <- NE.toList plan.mutants"
+
+[[mutant]]
+id = "copies-never-removed"
+file = "src/LarpTools/Mutate.hs"
+from = "`finally` unless input.keep"
+to = "`finally` unless True"
+
+[[mutant]]
+id = "jobs-unbounded"
+file = "src/LarpTools/Pool.hs"
+from = "slots <- newQSem $ max 1 $ fromIntegral $ min n 4096"
+to = "slots <- newQSem 64"
+
+[[mutant]]
+id = "snapshot-is-head"
+file = "src/LarpTools/Mutate/Work.hs"
+from = """_ <- withIndex ["add", "--all", "--", "."]"""
+to = """_ <- withIndex ["status"]"""
+
+[[mutant]]
+id = "no-process-group"
+file = "src/LarpTools/Mutate/Work.hs"
+from = "setCreateGroup True $"
+to = "setCreateGroup False $"
+
+[[mutant]]
+id = "text-not-fitted"
+file = "src/LarpTools/Mutate/Render.hs"
+from = "T.unlines $ concatMap fitLine $ case outcome of"
+to = "T.unlines $ concatMap pure $ case outcome of"

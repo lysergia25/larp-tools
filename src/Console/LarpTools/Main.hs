@@ -8,8 +8,8 @@ module Console.LarpTools.Main
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, try)
-import Control.Monad (when)
+import Control.Exception (IOException, finally, try)
+import Control.Monad (unless, when)
 import Data.Foldable (for_, toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe)
@@ -19,11 +19,22 @@ import Data.Traversable (for)
 import Data.Version (showVersion)
 import Effectful (Eff, IOE, runEff, (:>))
 import Paths_larp_tools (getDataFileName, version)
-import System.Directory (XdgDirectory (XdgCache), getCurrentDirectory, getModificationTime, getXdgDirectory)
+import System.Directory
+    ( XdgDirectory (XdgCache)
+    , canonicalizePath
+    , createDirectory
+    , getCurrentDirectory
+    , getModificationTime
+    , getTemporaryDirectory
+    , getXdgDirectory
+    , makeAbsolute
+    , removePathForcibly
+    )
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath ((</>))
 import System.IO (stderr)
+import System.Posix.Process (getProcessID)
 
 import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.ByteString qualified as BS
@@ -41,6 +52,7 @@ import LarpTools.Cli
     , FetchBaseOptions (..)
     , Invocation (..)
     , LogRemovalOptions (..)
+    , MutateOptions (..)
     , Parsed (..)
     , PublishOptions (..)
     , PullOpenOptions (..)
@@ -93,8 +105,14 @@ import LarpTools.Forge.Http.Retry (defaultRetryPolicy)
 import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..), renderBaseUrl, renderRepoRef)
 import LarpTools.Git (Git, runGitProcess)
 import LarpTools.Log (Log, runLogStderr)
+import LarpTools.Mutate (MutateInput (..), describeMutateError, mutate, mutateErrorExitCode)
+import LarpTools.Mutate.Plan (parsePlan, planFolder)
+import LarpTools.Mutate.Render (mutateOutcomeJson, renderMutateOutcome)
+import LarpTools.Mutate.Verdict (outcomeExitCode)
+import LarpTools.Mutate.Work (runWorkIO)
 import LarpTools.PlayLog (RemovalInput (..), describeLogRemovalError, findRemovals, removalExitCode, removalsJson)
 import LarpTools.PlayLog.Render (renderRemovals)
+import LarpTools.Pool (runPoolIO)
 import LarpTools.Publish (PublishFlags (..), PublishInput (..), PublishSettings (..), describePublishError, publishExitCode, runPublish)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Pull.Open
@@ -158,6 +176,7 @@ runInvocation :: Invocation -> IO ()
 runInvocation invocation = case invocation.command of
     LogRemoval options -> logRemoval options
     ShaderInfo options -> shaderInfoMain invocation options
+    Mutate options -> mutateMain invocation options
     _ -> runWithConfig invocation
 
 
@@ -165,13 +184,7 @@ runInvocation invocation = case invocation.command of
 -- tables give defaults), no host is used.
 shaderInfoMain :: Invocation -> ShaderInfoOptions -> IO ()
 shaderInfoMain invocation options = do
-    config <- case invocation.configFile of
-        Just path -> Just <$> (loadConfig path >>= either (failWith . describeConfigError) pure)
-        Nothing ->
-            defaultConfigPath >>= loadConfig >>= \case
-                Left (ConfigMissing _) -> pure Nothing
-                Left failure -> failWith $ describeConfigError failure
-                Right c -> pure $ Just c
+    config <- optionalConfig invocation
     let shaderTable = config >>= (.shader)
         cpuTable = config >>= (.cpu)
     shaders <-
@@ -201,6 +214,72 @@ shaderInfoMain invocation options = do
             case reportExitCode report of
                 0 -> pure ()
                 code -> exitWith $ ExitFailure code
+
+
+-- | The config, for the commands that need none: @--config@'s (which
+-- must load), else the default file if there is one.
+optionalConfig :: Invocation -> IO (Maybe Config)
+optionalConfig invocation = case invocation.configFile of
+    Just path -> Just <$> (loadConfig path >>= either (failWith . describeConfigError) pure)
+    Nothing ->
+        defaultConfigPath >>= loadConfig >>= \case
+            Left (ConfigMissing _) -> pure Nothing
+            Left failure -> failWith $ describeConfigError failure
+            Right c -> pure $ Just c
+
+
+-- | Run @mutate@: the plan, the run's own folder (removed afterwards
+-- unless @--keep@), the real copies, processes and threads.
+mutateMain :: Invocation -> MutateOptions -> IO ()
+mutateMain invocation options = do
+    config <- optionalConfig invocation
+    let cpuTable = config >>= (.cpu)
+    planPath <- makeAbsolute options.planFile
+    planText <-
+        try (BS.readFile planPath) >>= \case
+            Left (e :: IOException) -> failWith $ "mutate: cannot read the plan " <> T.pack planPath <> ": " <> T.pack (show e)
+            Right bytes -> either (const $ failWith $ "mutate: the plan " <> T.pack planPath <> " is not UTF-8 text") pure $ TE.decodeUtf8' bytes
+    plan <- case parsePlan planText of
+        Left problems -> failWith $ T.intercalate "\n" $ ("mutate: the plan " <> T.pack planPath <> " is refused:") : map ("  " <>) problems
+        Right p -> pure p
+    folder <- canonicalizePath $ planFolder planPath plan
+    work <- newWorkFolder
+    let input =
+            MutateInput
+                { plan
+                , folder
+                , cores = fromMaybe AutoCores $ options.cores <|> ((.defaultCores) <$> cpuTable)
+                , jobs = options.jobs
+                , timeout = options.timeout
+                , keep = options.keep
+                , work
+                }
+    result <-
+        (runEff . runMachineIO (cpuTable >>= (.gameRunning)) . runWorkIO work (T.hPutStrLn stderr) . runPoolIO $ mutate input)
+            `finally` unless options.keep (removePathForcibly work)
+    case result of
+        Left failure -> do
+            T.hPutStrLn stderr $ "larp-tools: mutate: " <> describeMutateError failure
+            exitWith $ ExitFailure $ mutateErrorExitCode failure
+        Right outcome -> do
+            if options.json
+                then LBC.putStrLn $ encodePretty $ mutateOutcomeJson outcome
+                else T.putStr $ renderMutateOutcome outcome
+            case outcomeExitCode outcome of
+                0 -> pure ()
+                code -> exitWith $ ExitFailure code
+
+
+-- | A new folder of the run's own under the temporary folder
+-- (@$TMPDIR@).
+newWorkFolder :: IO FilePath
+newWorkFolder = do
+    tmp <- getTemporaryDirectory
+    pid <- getProcessID
+    now <- getCurrentTime
+    let folder = tmp </> ("larp-tools-mutate-" <> show pid <> "-" <> show (floor (utctDayTime now) :: Integer))
+    createDirectory folder
+    pure folder
 
 
 -- | Run @log removal@: it reads the log and nothing else.
@@ -245,6 +324,7 @@ runWithConfig invocation = do
         Publish options -> publishHost invocation options config selected
         LogRemoval options -> logRemoval options
         ShaderInfo options -> shaderInfoMain invocation options
+        Mutate options -> mutateMain invocation options
 
 
 -- | Run @fetch-base@ on a host: the spec, then the command; one line per

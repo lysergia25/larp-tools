@@ -68,6 +68,32 @@ token.
   config). Needs `git`, `cargo` (rustup), `taskset` and `nice`, and the
   title's shader file (`--shaders` or `[shader] file`). Exits 3 when a
   hash is in no container of the file.
+- `larp-tools mutate [--cores auto|all|e|LIST] [--jobs N] [--timeout
+  SECS] [--keep] [--json] PLAN.toml`: do the tests catch real faults?
+  Each mutant of the plan (one exact edit of one file) is built and
+  tested in a copy of its own (a git worktree of the folder as it is
+  now, or a plain copy), side by side where the CPU policy says, after
+  the unmutated baseline passes. Reports each mutant as killed,
+  survived, no compile (the build failed: not a kill), timed out,
+  refused (its `from` text is not in the file exactly once) or broken.
+  Exits 0 when every mutant is killed, 1 when one is not, 2 for a bad
+  plan, 3 when the baseline fails. The plan:
+
+  ```toml
+  folder = "../.."            # from the plan file's folder
+  setup = [["hpack"]]         # optional
+  build = ["cabal", "build", "--enable-tests"]   # optional
+  test = ["cabal", "test"]
+  test-one = ["cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+  [[mutant]]
+  id = "game-runs-everywhere"
+  file = "src/LarpTools/Cpu.hs"
+  from = "GameRuns -> efficiency ForTheGame"
+  to = "GameRuns -> everything ForTheGame"
+  # expect = { test = "NAME" }   # optional: this test must fail
+  ```
+
 - `larp-tools --help`, `larp-tools COMMAND --help` and, for the groups,
   `larp-tools review|pr|release|log|shader --help` list the commands and every
   option; `--version` works at every level. `--host ID` picks a
@@ -101,8 +127,8 @@ nix profile upgrade larp-tools
    gets `number-shift`. `zip` and `unzip` must be on the PATH (the Nix
    package brings its own as a fallback).
 4. For `shader info`, add the `[shader]` table (the shader file, the
-   larp checkout) and the `[cpu]` table (`game-running`: a program that
-   exits 0 while the game runs).
+   larp checkout); for it and `mutate`, the `[cpu]` table
+   (`game-running`: a program that exits 0 while the game runs).
 5. Run `larp-tools doctor` (or `doctor --all-hosts`): every line should
    say `OK`.
 

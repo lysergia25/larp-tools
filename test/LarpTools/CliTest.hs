@@ -32,6 +32,7 @@ import LarpTools.Cli
     , FetchBaseOptions (..)
     , Invocation (..)
     , LogRemovalOptions (..)
+    , MutateOptions (MutateOptions)
     , Parsed (..)
     , PublishOptions (..)
     , PullOpenOptions (..)
@@ -196,6 +197,12 @@ table =
         ( ["sha", "inf", "-r", "HEAD", "-b", "main", "3B471C122BE79B3E", "9146291b38ea9ce1", "--cores=0-7,16", "--all=no"]
         , plain $ ShaderInfo $ ShaderInfoOptions (Just "HEAD") (Just "main") (Programs $ programHash "3b471c122be79b3e" :| [programHash "9146291b38ea9ce1"]) noOverrides False (Just $ TheseCpus $ known "cpus" $ parseCpuSet "0-7,16") Nothing Nothing
         )
+    , (["mutate", "plan.toml"], plain $ Mutate $ MutateOptions "plan.toml" Nothing Nothing Nothing False False)
+    ,
+        ( ["mutate", "--cores", "e", "--jobs", "3", "--timeout", "600", "--keep", "--json", "-c", "x.toml", "test/mutants/cpu.toml"]
+        , (plain $ Mutate $ MutateOptions "test/mutants/cpu.toml" (Just EfficiencyCores) (Just 3) (Just 600) True True) {configFile = Just "x.toml"}
+        )
+    , (["mut", "-j", "2", "p.toml", "--cores=0-3"], plain $ Mutate $ MutateOptions "p.toml" (Just $ TheseCpus $ known "cpus" $ parseCpuSet "0-3") (Just 2) Nothing False False)
     ]
   where
     plain = Invocation Nothing Nothing Quiet
@@ -354,6 +361,11 @@ refusals =
     , refused "--cores auto, all, e or a list" "--cores" ["shader", "info", "--cores", "p", "--all"]
     , refused "--rev not empty" "--rev" ["shader", "info", "--rev", "", "--all"]
     , refused "shader info uses no host" "--host" ["shader", "info", "--host", "k", "--all"]
+    , refused "mutate needs a PLAN" "usage: larp-tools mutate" ["mutate", "--keep"]
+    , refused "mutate uses no host" "--host" ["mutate", "--host", "k", "p.toml"]
+    , refused "mutate --jobs is above 0" "--jobs" ["mutate", "--jobs", "0", "p.toml"]
+    , refused "mutate --timeout is a number" "--timeout" ["mutate", "--timeout", "soon", "p.toml"]
+    , refused "mutate --cores is a choice" "--cores" ["mutate", "--cores", "p", "p.toml"]
     ]
   where
     post more = ["review", "post", "7", "COMMENT", "abcdef1", "body.md"] <> more
@@ -383,6 +395,7 @@ invocations = do
         Doctor AllHosts -> pure Nothing
         LogRemoval _ -> pure Nothing
         ShaderInfo _ -> pure Nothing
+        Mutate _ -> pure Nothing
         _ -> Gen.maybe $ HostId <$> word
     verbosity <- Gen.element [Quiet, Verbose]
     pure Invocation {configFile, selectedHost, verbosity, command}
@@ -464,6 +477,14 @@ commands =
                 <*> Gen.maybe (Gen.choice [pure AutoCores, pure AllCores, pure EfficiencyCores, TheseCpus . known "cpus" . parseCpuSet . T.pack . show <$> Gen.int (Range.linear 0 63)])
                 <*> Gen.maybe files
                 <*> Gen.maybe files
+        , fmap Mutate $
+            MutateOptions
+                <$> files
+                <*> Gen.maybe (Gen.choice [pure AutoCores, pure AllCores, pure EfficiencyCores])
+                <*> Gen.maybe (Gen.integral $ Range.linear 1 64)
+                <*> Gen.maybe (Gen.integral $ Range.linear 1 100000)
+                <*> Gen.bool
+                <*> Gen.bool
         ]
   where
     numbers = ForgeNumber <$> Gen.integral (Range.linear 1 100000)
@@ -586,6 +607,15 @@ render invocation = case invocation.command of
             <> case o.selection of
                 AllPrograms -> ["--all"]
                 Programs hs -> map (T.unpack . renderProgramHash) $ NE.toList hs
+    Mutate o ->
+        ["mutate"]
+            <> common
+            <> opt "--cores" (T.unpack . renderCoreChoice <$> o.cores)
+            <> opt "--jobs" (show <$> o.jobs)
+            <> opt "--timeout" (show <$> o.timeout)
+            <> ["--keep" | o.keep]
+            <> ["--json" | o.json]
+            <> [o.planFile]
   where
     stepWord = \case
         CheckStep -> "check"
