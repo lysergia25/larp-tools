@@ -456,6 +456,47 @@ impl Passes<'_> {
     }
 }
 
+/// The sides by index, as the work folder's names spell them.
+const SIDES: [&str; 2] = ["base", "head"];
+
+/// One run of passes on a fresh store: its name, and which side's bench (an index of `SIDES`)
+/// writes the store in pass 1 and which creates from it after.
+#[derive(Debug, PartialEq, Eq)]
+struct RunStep {
+    name: String,
+    writer: usize,
+    reader: usize,
+}
+
+/// The runs in the order they run: per repeat both sides, the one that goes first alternating
+/// (it spreads drift, heat or other load, over both); then with `cross`, per repeat, base
+/// writing and head reading.
+fn run_plan(repeats: usize, cross: bool) -> Vec<RunStep> {
+    let mut out = Vec::new();
+    for r in 0..repeats {
+        let order = if r % 2 == 0 { [0, 1] } else { [1, 0] };
+        out.extend(order.map(|i| RunStep {
+            name: format!("{}-{}", SIDES[i], r + 1),
+            writer: i,
+            reader: i,
+        }));
+    }
+    if cross {
+        out.extend((0..repeats).map(|r| RunStep {
+            name: format!("cross-{}", r + 1),
+            writer: 0,
+            reader: 1,
+        }));
+    }
+    out
+}
+
+/// Whether head's last pass was too slow for `--fail-if-slow limit`: more than `limit`
+/// creations over 500 ms in any repeat (`slow`, per repeat).
+fn too_slow(slow: &[u64], limit: usize) -> bool {
+    slow.iter().any(|&n| n > limit as u64)
+}
+
 /// Where the bench runs, from the options and the environment.
 fn platform(o: &Options, work: &Path) -> Result<Platform, Failure> {
     if cfg!(windows) {
@@ -653,19 +694,13 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
             runs: Vec::new(),
         },
     ];
-    for r in 0..o.repeats {
-        // Alternating which side goes first spreads drift (heat, other load) over both.
-        let order = if r % 2 == 0 { [0, 1] } else { [1, 0] };
-        for i in order {
-            let which = ["base", "head"][i];
-            let run = passes.run(&format!("{which}-{}", r + 1), which, which)?;
-            sides[i].runs.push(run);
-        }
-    }
     let mut cross = Vec::new();
-    if o.cross {
-        for r in 0..o.repeats {
-            cross.push(passes.run(&format!("cross-{}", r + 1), "base", "head")?);
+    for step in run_plan(o.repeats, o.cross) {
+        let run = passes.run(&step.name, SIDES[step.writer], SIDES[step.reader])?;
+        if step.writer == step.reader {
+            sides[step.writer].runs.push(run);
+        } else {
+            cross.push(run);
         }
     }
     let runs_wall_us = runs_started.elapsed().as_micros() as u64;
@@ -704,7 +739,7 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
     );
     if let Some(limit) = o.fail_if_slow {
         let slow = report::slow_in_last_pass(&head, o.passes);
-        if slow.iter().any(|&n| n > limit as u64) {
+        if too_slow(&slow, limit) {
             eprintln!(
                 "pipeline-ab: head's last pass had more than {limit} creations over 500 ms: {slow:?}"
             );
@@ -781,6 +816,41 @@ mod tests {
         // Positive control: the view has the lists.
         assert_eq!(in_view, ["created-pipelines.bin"]);
         assert_eq!(in_driver, 0);
+    }
+
+    #[test]
+    fn sides_alternate_and_the_cross_store_runs_last() {
+        let step = |name: &str, writer, reader| RunStep {
+            name: name.into(),
+            writer,
+            reader,
+        };
+        assert_eq!(
+            run_plan(3, true),
+            [
+                step("base-1", 0, 0),
+                step("head-1", 1, 1),
+                step("head-2", 1, 1),
+                step("base-2", 0, 0),
+                step("base-3", 0, 0),
+                step("head-3", 1, 1),
+                step("cross-1", 0, 1),
+                step("cross-2", 0, 1),
+                step("cross-3", 0, 1),
+            ]
+        );
+        assert_eq!(
+            run_plan(1, false),
+            [step("base-1", 0, 0), step("head-1", 1, 1)]
+        );
+    }
+
+    #[test]
+    fn too_slow_means_more_than_the_limit_in_some_repeat() {
+        assert!(!too_slow(&[2, 0, 1], 2), "at the limit is not over it");
+        assert!(too_slow(&[2, 0, 3], 2));
+        assert!(too_slow(&[1], 0));
+        assert!(!too_slow(&[0, 0], 0));
     }
 
     #[test]
