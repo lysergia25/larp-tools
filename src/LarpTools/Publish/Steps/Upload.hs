@@ -25,7 +25,7 @@ import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVers
 import LarpTools.Forge.Types (BranchName (..), Owner (..), RepoRef (..), renderRepoRef, renderSha)
 import LarpTools.Forge.WriteFailure (classifyWrite)
 import LarpTools.Publish.Error (PublishError (..))
-import LarpTools.Publish.Internal (Run, Steps, absent, fileOp, loadState)
+import LarpTools.Publish.Internal (Run, Steps, fileOp, loadState)
 import LarpTools.Publish.Internal.Snapshot (versionAbsent)
 import LarpTools.Publish.Markup (Site (..), branchUrl)
 import LarpTools.Publish.PlayList (Names (..))
@@ -110,14 +110,17 @@ stepUpload input = do
 
 -- | Whether the fork has the build's branch at its commit, so that the
 -- Source link in @BUILD.txt@ shows the code built. Not a gate: pushing is
--- a person's call.
+-- a person's call, and a branch the host will not show (a challenge on
+-- its branch reads) is a warning too.
 source :: (Steps es) => PublishSettings -> TesterOf -> State -> Run es Text
 source s tester state = do
-    tip <- absent $ getBranchCommit s.site.fork tester.branch
+    tip <- lift $ getBranchCommit s.site.fork tester.branch
     let branch = tester.branch.unBranchName
         fork = renderRepoRef s.site.fork
     pure $ case tip of
-        Just c
+        Left (NotFound _) -> "upload: WARN: " <> fork <> " has no branch " <> branch <> ": BUILD.txt's Source link is dead until it is pushed"
+        Left failure -> "upload: WARN: cannot read " <> branch <> " on " <> fork <> " (" <> describeApiFailure failure <> "): check BUILD.txt's Source link by hand"
+        Right c
             | c == state.played -> "upload: source: " <> branch <> " is on " <> fork <> " at the build's commit: " <> branchUrl s.site branch
             | otherwise ->
                 "upload: WARN: "
@@ -129,7 +132,6 @@ source s tester state = do
                     <> ", not the build's "
                     <> renderSha state.played
                     <> ": BUILD.txt's Source link shows other code until the build's commit is pushed"
-        Nothing -> "upload: WARN: " <> fork <> " has no branch " <> branch <> ": BUILD.txt's Source link is dead until it is pushed"
 
 
 -- | The quota lines; a host without quotas says so, and a failed read is

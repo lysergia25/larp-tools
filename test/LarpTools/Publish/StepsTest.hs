@@ -502,6 +502,13 @@ testerUploaded = withFixture $ \fx -> do
     (printed', failure', _, _) <- runSteps fx world0 {branches = Map.fromList [((forkRepo, BranchName "user01/side"), fx.other)]} testerFlags [CheckStep, InputsStep, PackageStep, UploadStep]
     failure' @?= Nothing
     assertContains ("upload: WARN: user01/larp has user01/side at " <> renderSha fx.other <> ", not the build's " <> renderSha side) (T.unlines printed')
+    -- The branch unreadable (the host challenges /branches/ reads): a
+    -- warning; the upload stands.
+    let challenged = world0 {failOn = \case GotBranchCommit _ -> Just (ChallengeBlocked $ HostId "test"); _ -> Nothing}
+    (printed'', failure'', world'', _) <- runSteps fx challenged testerFlags {dryRun = False} [CheckStep, InputsStep, PackageStep, UploadStep]
+    failure'' @?= Nothing
+    assertContains "upload: WARN: cannot read user01/side on user01/larp (Cloudflare challenged" (T.unlines printed'')
+    [x.version | x <- Map.findWithDefault [] (Owner "user01", testPackage) world''.packages] @?= [PackageVersion version]
 
 
 testerGates :: Assertion
