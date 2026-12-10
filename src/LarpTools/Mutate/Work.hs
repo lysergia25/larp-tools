@@ -85,6 +85,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TE
 
 import LarpTools.Cpu (Placement, placeCommand)
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 import LarpTools.Mutate.Plan (Argv (..), SourcePath, sourcePath)
 import LarpTools.Mutate.Verdict (Step (..), StepExit (..), StepKind (..), StepResult (..))
 
@@ -210,7 +211,7 @@ readOriginalIO folder path = do
     exists <- doesFileExist file
     if not exists
         then pure $ Right Nothing
-        else either (\(e :: IOException) -> Left $ T.pack $ displayException e) (Right . Just) <$> try (BS.readFile file)
+        else either (\(e :: IOException) -> Left $ T.pack file <> ": " <> describeIOProblem (ioProblem e)) (Right . Just) <$> try (BS.readFile file)
 
 
 -- | @git -C DIR ARGS@: its output, or why not.
@@ -224,7 +225,7 @@ gitWith extra dir args = do
     env <- if null extra then pure Nothing else Just . (extra <>) . filter ((`notElem` map fst extra) . fst) <$> getEnvironment
     let config = setStdin nullStream $ maybe id setEnv env $ proc "git" (["-C", dir] <> args)
     try (readProcess config) >>= \case
-        Left (e :: IOException) -> pure $ Left $ "git could not be started: " <> T.pack (displayException e)
+        Left (e :: IOException) -> pure $ Left $ "git could not be started: " <> describeIOProblem (ioProblem e)
         Right (ExitSuccess, out, _) -> pure $ Right $ LBS.toStrict out
         Right (ExitFailure code, _, err) ->
             pure $ Left $ "git " <> T.unwords (map T.pack args) <> " exited " <> T.pack (show code) <> ": " <> T.strip (lenient $ LBS.toStrict err)
@@ -334,7 +335,7 @@ stepIO work copy placement extra index step limit = do
                                     setEnv env $
                                         proc program args
         try (bracket (startProcess config) stopGroup waitLimited) >>= \case
-            Left (e :: IOException) -> pure $ CouldNotStart $ T.pack $ displayException e
+            Left (e :: IOException) -> pure $ CouldNotStart $ T.pack program <> " could not be started: " <> describeIOProblem (ioProblem e)
             Right e -> pure e
     end <- getMonotonicTime
     outputTail <- tailOf logFile

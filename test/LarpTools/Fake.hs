@@ -109,6 +109,7 @@ import LarpTools.Forge.Types
     , repoSegments
     )
 import LarpTools.Git (Git (..), GitFailure (..))
+import LarpTools.IOProblem (IOProblem (..))
 import LarpTools.Log (Log (..), LogEvent)
 import LarpTools.Pull.Draft (hasDraftPrefix)
 import LarpTools.Release.Sha256 (sha256Strict)
@@ -779,7 +780,7 @@ runFilesFake = interpret_ $ \case
     MoveFile from to -> do
         world :: World <- get
         case Map.lookup from world.files of
-            Nothing -> pure $ Left $ FileFailure from "does not exist"
+            Nothing -> pure $ Left $ FileFailure from Missing
             Just bytes -> do
                 modify $ \w -> w {files = Map.insert to bytes $ Map.delete from w.files}
                 pure $ Right ()
@@ -792,7 +793,7 @@ runFilesFake = interpret_ $ \case
     CopyFileTo from to -> do
         world :: World <- get
         case Map.lookup from world.files of
-            Nothing -> pure $ Left $ FileFailure from "does not exist"
+            Nothing -> pure $ Left $ FileFailure from Missing
             Just bytes -> do
                 modify $ \w -> w {files = Map.insert to bytes w.files}
                 pure $ Right ()
@@ -811,7 +812,7 @@ runFilesFake = interpret_ $ \case
   where
     withFile path use = do
         world :: World <- get
-        pure $ maybe (Left $ FileFailure path "does not exist") use $ Map.lookup path world.files
+        pure $ maybe (Left $ FileFailure path Missing) use $ Map.lookup path world.files
 
 
 -- | Answer from the world.

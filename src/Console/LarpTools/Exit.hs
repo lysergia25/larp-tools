@@ -4,7 +4,6 @@
 module Console.LarpTools.Exit
     ( usageError
     , failCommand
-    , failCommandOnce
     , exitWithCode
     ) where
 
@@ -28,13 +27,6 @@ usageError message = do
 failCommand :: Text -> Text -> Int -> IO a
 failCommand name message code = do
     T.hPutStr stderr $ T.unlines $ map (("larp-tools: " <> name <> ": ") <>) $ T.lines message
-    exitWith $ ExitFailure code
-
-
--- | A command's error, the prefix before its first line only.
-failCommandOnce :: Text -> Text -> Int -> IO a
-failCommandOnce name message code = do
-    T.hPutStrLn stderr $ "larp-tools: " <> name <> ": " <> message
     exitWith $ ExitFailure code
 
 

@@ -32,6 +32,7 @@ import Data.Text.Encoding.Error qualified as TE
 
 import LarpTools.Config.Token (EnvVar (..))
 import LarpTools.Forge.Types (Sha, mkSha, renderSha)
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 
 
 -- | The git operations.
@@ -106,7 +107,7 @@ runGitProcess withheld = interpret_ $ \case
         env <- getEnvironment
         let kept = filter ((`notElem` names) . fst) env
             names = "GIT_TERMINAL_PROMPT" : map (T.unpack . (.unEnvVar)) withheld
-        either (\(e :: IOException) -> Left $ GitUnavailable $ T.pack $ show e) Right
+        either (\(e :: IOException) -> Left $ GitUnavailable $ describeIOProblem (ioProblem e)) Right
             <$> try (readProcess . setStdin nullStream . setEnv (("GIT_TERMINAL_PROMPT", "0") : kept) $ proc "git" args)
     -- Exit 0 yes, 1 no (both commands' documented answers); anything else
     -- (a missing commit is 128) is a failure.

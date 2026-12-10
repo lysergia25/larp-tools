@@ -11,6 +11,7 @@ import Data.Text (Text)
 
 import Data.Text qualified as T
 
+import LarpTools.Forge.Transport (Transport, describeTransport)
 import LarpTools.Forge.Types
     ( ApiPath
     , HostId (..)
@@ -36,8 +37,8 @@ data ApiFailure
     | -- | The reply did not decode; names the field and the value.
       Undecodable ApiPath String
     | PagingBroken ApiPath PagingProblem
-    | -- | No reply: the connection failed or timed out.
-      Network ApiPath Text
+    | -- | No reply: the connection failed below HTTP.
+      Network ApiPath Transport
     deriving stock (Eq, Show)
 
 
@@ -72,7 +73,7 @@ describeApiFailure = \case
     UnexpectedStatus path code -> at path $ "unexpected status " <> tshow code
     Undecodable path why -> at path $ "reply did not decode: " <> T.pack why
     PagingBroken path problem -> at path $ "paging broken: " <> describePaging problem
-    Network path why -> at path $ "no reply: " <> why
+    Network path transport -> at path $ describeTransport transport
   where
     at path msg = renderApiPath path <> ": " <> msg
     describePaging = \case

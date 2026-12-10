@@ -71,6 +71,7 @@ import System.Directory qualified as Directory
 import LarpTools.Config.Token (EnvVar (..), GitAuth, gitAuthEnvironment)
 import LarpTools.Forge.Types (BranchName (..), Sha, UserAgent, mkSha, renderSha, renderUserAgent)
 import LarpTools.Git (GitFailure (..))
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 
 
 -- | Reading the repository.
@@ -471,7 +472,7 @@ runGitWith withheld extra dir args input = do
             readProcess . setStdin stdin' . setEnv (("GIT_TERMINAL_PROMPT", "0") : extra <> kept) $
                 proc "git" (maybe [] (\d -> ["-C", d]) dir <> args)
     pure $ case result of
-        Left (e :: IOException) -> Left $ GitUnavailable $ T.pack $ show e
+        Left (e :: IOException) -> Left $ GitUnavailable $ describeIOProblem (ioProblem e)
         Right (ExitFailure code, _, err) | code /= 1 -> Left $ GitFailed code $ lastLine err
         Right (code, out, _) -> Right (code, out)
   where

@@ -18,7 +18,7 @@ import System.FilePath ((</>))
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import Console.LarpTools.Exit (failCommandOnce, usageError)
+import Console.LarpTools.Exit (failCommand, usageError)
 import Console.LarpTools.Setup (HostRun (..), forHost, loadReleaseSpec)
 import Console.LarpTools.Stack (clientFor, hostToken, runForge)
 import LarpTools.Archive (runArchiveProcess)
@@ -97,4 +97,4 @@ run common options = do
             . releaseWrites
             $ runPublish input
     T.putStr $ T.unlines printed
-    for_ failure $ \e -> failCommandOnce "publish" (describePublishError settings e) (publishExitCode e)
+    for_ failure $ \e -> failCommand "publish" (describePublishError settings e) (publishExitCode e)

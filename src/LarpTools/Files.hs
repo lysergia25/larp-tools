@@ -41,6 +41,7 @@ import Data.Text qualified as T
 import System.Directory qualified as Directory
 import System.Posix.Files qualified as Posix
 
+import LarpTools.IOProblem (IOProblem, describeIOProblem, ioProblem)
 import LarpTools.Release.Sha256 (Sha256, feedHashing, finishHashing, startHashing)
 
 
@@ -131,13 +132,13 @@ removeTree = send . RemoveTree
 
 
 -- | A file operation that failed: the path and why.
-data FileFailure = FileFailure FilePath Text
+data FileFailure = FileFailure FilePath IOProblem
     deriving stock (Eq, Show)
 
 
 -- | One line for a person.
 describeFileFailure :: FileFailure -> Text
-describeFileFailure (FileFailure path why) = T.pack path <> ": " <> why
+describeFileFailure (FileFailure path problem) = T.pack path <> ": " <> describeIOProblem problem
 
 
 -- | The real disk.
@@ -188,4 +189,4 @@ runFilesIO = interpret_ $ \case
         _ <- try @IOException $ Directory.removePathForcibly dir
         pure ()
   where
-    caught path action = either (\(e :: IOException) -> Left $ FileFailure path $ T.pack $ show e) Right <$> try action
+    caught path action = either (\(e :: IOException) -> Left $ FileFailure path $ ioProblem e) Right <$> try action

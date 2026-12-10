@@ -48,7 +48,10 @@ module LarpTools.Watch
       -- * Waiting
     , conflictSet
     , wakes
+    , Waiting (..)
     , waitForNews
+    , transientWatchError
+    , retryDelay
     ) where
 
 import Control.Monad (forM)
@@ -64,6 +67,7 @@ import Data.Text (Text)
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, nominalDay)
 import Data.Tuple (swap)
 import Effectful (Eff, (:>))
+import Numeric.Natural (Natural)
 import Text.Read (readMaybe)
 
 import Data.List.NonEmpty qualified as NE
@@ -76,7 +80,7 @@ import LarpTools.Forge.Effect.Pulls (Pulls, getPull, listPulls)
 import LarpTools.Forge.Effect.Reviews (Reviews, listReviewComments, listReviews)
 import LarpTools.Forge.Effect.Server (Server, getCurrentUser)
 import LarpTools.Forge.Effect.Timeline (Timeline, getTimeline)
-import LarpTools.Forge.Error (ApiFailure, describeApiFailure)
+import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
 import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
 import LarpTools.Forge.Pull
     ( BranchHead (..)
@@ -96,6 +100,7 @@ import LarpTools.Forge.Review
     , reviewStateName
     )
 import LarpTools.Forge.Timeline (Push (..), TimelineEntry (..), TimelineEvent (..))
+import LarpTools.Forge.Transport (Transport (..), transientTransport)
 import LarpTools.Forge.Types
     ( BranchName (..)
     , ForgeNumber (..)
@@ -628,14 +633,49 @@ wakes previous report =
         || maybe False (not . (conflictSet report `Set.isSubsetOf`)) previous
 
 
--- | Check, pause, and check again until a check 'wakes' or fails; return
--- that check.
-waitForNews :: (Monad m) => m () -> m (Either e WatchReport) -> m (Either e WatchReport)
-waitForNews pause check = go Nothing
+-- | How a wait treats quiet checks and failed ones.
+data Waiting e m = Waiting
+    { pause :: m ()
+    -- ^ Between quiet checks.
+    , transient :: e -> Bool
+    -- ^ Whether a failure may pass if the check is tried again.
+    , beforeRetry :: Int -> e -> m ()
+    -- ^ Before the n-th retry in a row (from 1) after that failure: say
+    -- so, and wait.
+    }
+
+
+-- | Check, pause, and check again until a check 'wakes' or fails for
+-- good; return that check. A transient failure is tried again (the count
+-- of retries in a row starts over after a check that worked); the
+-- conflicts compared are those of the last check that worked.
+waitForNews :: (Monad m) => Waiting e m -> m (Either e WatchReport) -> m (Either e WatchReport)
+waitForNews waiting check = go Nothing 0
   where
-    go previous =
+    go previous retries =
         check >>= \case
-            Left e -> pure $ Left e
+            Left e
+                | waiting.transient e -> waiting.beforeRetry (retries + 1) e >> go previous (retries + 1)
+                | otherwise -> pure $ Left e
             Right report
                 | wakes previous report -> pure $ Right report
-                | otherwise -> pause >> go (Just $ conflictSet report)
+                | otherwise -> waiting.pause >> go (Just $ conflictSet report) 0
+
+
+-- | A failure the next try may not meet: no connection to the host (but
+-- a failed TLS handshake), or a gateway error (502, 503, 504) the
+-- request's own retries outlasted. A challenge, a refusal or a broken
+-- state file is not.
+transientWatchError :: WatchError -> Bool
+transientWatchError = \case
+    WatchApi (Network _ transport) -> transientTransport transport.problem
+    WatchApi (ServerError _ code) -> code `elem` [502, 503, 504]
+    WatchApi _ -> False
+    WatchStateUnreadable _ -> False
+    WatchStateUnwritable _ -> False
+
+
+-- | Seconds before the n-th retry in a row: 15, doubling, at most the
+-- larger of the wait between checks and five minutes.
+retryDelay :: Natural -> Int -> Natural
+retryDelay waitSeconds n = min (max waitSeconds 300) (15 * 2 ^ min 10 (max 0 (n - 1)))

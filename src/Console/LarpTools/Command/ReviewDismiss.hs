@@ -10,11 +10,12 @@ import Data.Foldable (toList)
 import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (failCommand)
-import Console.LarpTools.Setup (HostRun (..), forHost, readUtf8, requireTerms)
+import Console.LarpTools.Setup (HostRun (..), forHost, requireInput, requireTerms)
 import Console.LarpTools.Stack (runForge, writeClient)
 import LarpTools.Cli.Types (Common, ReviewDismissOptions (..))
 import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Forge.Effect.ReviewerWrites (runReviewerWritesHttp, runReviewerWritesRefused)
+import LarpTools.Input (InputFile (..), readInputText)
 import LarpTools.Review.Dismiss (DismissInput (..), describeDismissError, dismiss, dismissExitCode, renderDismissOutcome)
 
 
@@ -24,7 +25,7 @@ run common options = do
     setting <- forHost common
     let host = setting.host
     terms <- toList <$> requireTerms "review dismiss" setting.config
-    message <- readUtf8 "review dismiss" options.messageFile
+    message <- requireInput "review dismiss" $ readInputText InputFile {what = "the message file", flag = "--message", path = options.messageFile}
     client <- writeClient "review dismiss" options.dryRun host
     let input =
             DismissInput

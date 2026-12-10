@@ -75,6 +75,7 @@ import LarpTools.Forge.Types
     , mkUserAgent
     , parseRepoRef
     )
+import LarpTools.IOProblem (IOProblem, describeIOProblem, ioProblem)
 import LarpTools.Publish.Numbers (NumberShift, mkNumberShift, noShift)
 import LarpTools.Review.Privacy (Term, mkTerm)
 import Paths_larp_tools (version)
@@ -266,7 +267,7 @@ defaultConfigPath = getXdgDirectory XdgConfig "larp-tools/config.toml"
 -- | Why the configuration could not be used.
 data ConfigError
     = ConfigMissing FilePath
-    | ConfigUnreadable FilePath Text
+    | ConfigUnreadable FilePath IOProblem
     | -- | The file is not valid TOML, or not the schema; every problem found.
       ConfigInvalid FilePath [Text]
     | -- | @--host@ named no configured host: the name, then the known ones.
@@ -280,7 +281,7 @@ data ConfigError
 describeConfigError :: ConfigError -> Text
 describeConfigError = \case
     ConfigMissing path -> "no config at " <> T.pack path <> " (see config.example.toml)"
-    ConfigUnreadable path why -> T.pack path <> ": " <> why
+    ConfigUnreadable path problem -> T.pack path <> ": " <> describeIOProblem problem
     ConfigInvalid path problems -> T.intercalate "\n" $ map ((T.pack path <> ": ") <>) problems
     UnknownHost wanted known ->
         "no host "
@@ -303,7 +304,7 @@ loadConfig path = do
         then pure $ Left $ ConfigMissing path
         else
             try (T.readFile path) >>= \case
-                Left (e :: IOException) -> pure $ Left $ ConfigUnreadable path $ T.pack $ show e
+                Left (e :: IOException) -> pure $ Left $ ConfigUnreadable path $ ioProblem e
                 Right text -> pure $ either (Left . ConfigInvalid path) Right $ parseConfig text
 
 

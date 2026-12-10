@@ -10,11 +10,12 @@ import Data.Foldable (toList)
 import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (failCommand)
-import Console.LarpTools.Setup (HostRun (..), forHost, readUtf8, requireTerms)
+import Console.LarpTools.Setup (HostRun (..), forHost, requireInput, requireTerms)
 import Console.LarpTools.Stack (runForge, writeClient)
 import LarpTools.Cli.Types (Common, PullOpenOptions (..))
 import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Forge.Effect.PullWrites (runPullWritesHttp, runPullWritesRefused)
+import LarpTools.Input (InputFile (..), readInputText)
 import LarpTools.Pull.Open (OpenInput (..), describePullError, openPull, pullExitCode, renderOutcome)
 
 
@@ -24,7 +25,7 @@ run common options = do
     setting <- forHost common
     let host = setting.host
     terms <- toList <$> requireTerms "pr open" setting.config
-    body <- readUtf8 "pr open" options.bodyFile
+    body <- requireInput "pr open" $ readInputText InputFile {what = "the body file", flag = "--body", path = options.bodyFile}
     client <- writeClient "pr open" options.dryRun host
     let input =
             OpenInput

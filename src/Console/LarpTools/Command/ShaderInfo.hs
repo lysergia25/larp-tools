@@ -15,7 +15,7 @@ import System.Directory (XdgDirectory (XdgCache), getCurrentDirectory, getXdgDir
 import Data.ByteString.Lazy.Char8 qualified as LBC
 import Data.Text.IO qualified as T
 
-import Console.LarpTools.Exit (exitWithCode, failCommandOnce, usageError)
+import Console.LarpTools.Exit (exitWithCode, failCommand, usageError)
 import Console.LarpTools.Setup (optionalConfig)
 import LarpTools.Cli.Types (Common, ShaderInfoOptions (..))
 import LarpTools.Config (Config (..), CpuConfig (..), ShaderConfig (..))
@@ -50,7 +50,7 @@ run common options = do
         setup = AdapterSetup {checkout, cacheDir, installed = getDataFileName}
     result <- runEff . runMachineIO (cpuTable >>= (.gameRunning)) . runShaderAdapterIO setup $ shaderInfo input
     case result of
-        Left failure -> failCommandOnce "shader info" (describeInfoError failure) (infoErrorExitCode failure)
+        Left failure -> failCommand "shader info" (describeInfoError failure) (infoErrorExitCode failure)
         Right report -> do
             if options.json
                 then LBC.putStrLn $ encodePretty $ infoJson report

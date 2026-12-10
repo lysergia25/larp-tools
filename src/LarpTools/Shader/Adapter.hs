@@ -59,6 +59,7 @@ import Data.Text.Encoding.Error qualified as TE
 
 import LarpTools.Cpu (Placement (..), placeCommand)
 import LarpTools.Forge.Types (Sha, mkSha, renderSha)
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 import LarpTools.Release.Sha256 (renderSha256, sha256Strict)
 
 
@@ -199,7 +200,7 @@ resolve setup rev = do
 git :: AdapterSetup -> [String] -> IO (Either AdapterFailure Text)
 git setup args =
     try (readProcess $ setStdin nullStream $ proc "git" (["-C", setup.checkout] <> args)) >>= \case
-        Left (e :: IOException) -> pure $ Left $ CannotRun $ "git could not be started: " <> T.pack (show e)
+        Left (e :: IOException) -> pure $ Left $ CannotRun $ "git could not be started: " <> describeIOProblem (ioProblem e)
         Right (ExitSuccess, out, _) -> pure $ Right $ text out
         Right (ExitFailure code, _, err) -> pure $ Left $ GitRefused $ "exit " <> T.pack (show code) <> " for git " <> T.unwords (map T.pack args) <> ": " <> lastLines 3 err
 
@@ -255,7 +256,7 @@ prepare setup commit placement = do
                             cargoEnv = ("CARGO_TARGET_DIR", target) : filter ((/= "CARGO_TARGET_DIR") . fst) env
                         ran <- try $ readProcess $ setStdin nullStream $ setWorkingDir wt $ setEnv cargoEnv $ proc program args
                         pure $ case ran of
-                            Left (e :: IOException) -> Left $ CannotRun $ "cargo could not be started: " <> T.pack (show e)
+                            Left (e :: IOException) -> Left $ CannotRun $ "cargo could not be started: " <> describeIOProblem (ioProblem e)
                             Right (ExitSuccess, _, _) ->
                                 Right (target </> "release" </> "shader-info", TE.encodeUtf8 $ T.unlines $ map baseName $ T.lines names)
                             Right (ExitFailure _, out, err) -> Left $ BuildFailed $ lastLines 30 (out <> err)
@@ -273,7 +274,7 @@ runIt prepared placement args = do
     let (program, placed) = placeCommand placement prepared.executable args
     ran <- try $ readProcess $ setStdin nullStream $ setEnv env $ proc program placed
     pure $ case ran of
-        Left (e :: IOException) -> Left $ CannotRun $ "the adapter could not be started: " <> T.pack (show e)
+        Left (e :: IOException) -> Left $ CannotRun $ "the adapter could not be started: " <> describeIOProblem (ioProblem e)
         Right (ExitSuccess, out, _) -> Right $ BC.lines $ LBS.toStrict out
         Right (ExitFailure code, _, err) -> Left $ AdapterExited code $ lastLines 20 err
 

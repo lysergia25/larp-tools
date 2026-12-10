@@ -11,7 +11,7 @@ import Data.Foldable (for_, toList)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import Console.LarpTools.Exit (failCommandOnce, usageError)
+import Console.LarpTools.Exit (failCommand, usageError)
 import Console.LarpTools.Setup (HostRun (..), forHost, loadReleaseSpec)
 import Console.LarpTools.Stack (readClient, runForge)
 import LarpTools.Cli.Types (Common, FetchBaseOptions (..))
@@ -46,5 +46,5 @@ run common options = do
                 }
     result <- runForge setting.verbosity host client $ fetchBase input
     case result of
-        Left failure -> failCommandOnce "fetch-base" (describeFetchBaseError failure) (fetchExitCode failure)
+        Left failure -> failCommand "fetch-base" (describeFetchBaseError failure) (fetchExitCode failure)
         Right fetched -> T.putStr $ T.unlines $ map renderFetched $ toList fetched

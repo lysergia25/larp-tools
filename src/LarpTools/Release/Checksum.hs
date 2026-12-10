@@ -41,6 +41,7 @@ import Data.Text qualified as T
 
 import LarpTools.Files (FileFailure (..), Files, describeFileFailure, hashFile, moveFile, pathExists)
 import LarpTools.Forge.Release (AssetName (..))
+import LarpTools.IOProblem (IOProblem (..))
 import LarpTools.Release.Sha256 (Sha256, parseSha256, renderSha256)
 import LarpTools.Release.Spec (ChecksumKind (..), renderChecksumKind)
 
@@ -187,5 +188,5 @@ verifyFile sources path =
 promote :: (Files :> es) => Verified FilePath -> FilePath -> Eff es (Either FileFailure (Verified FilePath))
 promote verified to =
     pathExists to >>= \case
-        True -> pure $ Left $ FileFailure to "already exists"
+        True -> pure $ Left $ FileFailure to AlreadyThere
         False -> fmap (const verified {path = to}) <$> moveFile verified.path to

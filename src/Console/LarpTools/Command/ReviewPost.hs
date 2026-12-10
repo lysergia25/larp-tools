@@ -6,21 +6,20 @@ module Console.LarpTools.Command.ReviewPost
     ( run
     ) where
 
-import Control.Exception (IOException, try)
+import Data.Bifunctor (bimap)
 import Data.Foldable (toList)
 import System.Directory (getModificationTime)
 
 import Data.ByteString.Lazy qualified as LBS
-import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (failCommand, usageError)
-import Console.LarpTools.Setup (HostRun (..), forHost, requireTerms)
+import Console.LarpTools.Setup (HostRun (..), forHost, requireInput, requireTerms)
 import Console.LarpTools.Stack (readClient, runForge)
-import LarpTools.Body (usableBody)
 import LarpTools.Cli.Types (Common, ReviewPostOptions (..))
 import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Forge.Effect.ReviewWrites (runReviewWritesHttp, runReviewWritesRefused)
+import LarpTools.Input (InputError (..), InputFile (..), readInputBody, readInputBytes)
 import LarpTools.Review.Activity (floorSeconds)
 import LarpTools.Review.Comments (parseComments)
 import LarpTools.Review.Post (PostInput (..), describePostReviewError, postExitCode, postReview, renderOutcome)
@@ -37,17 +36,14 @@ run common options = do
         either (usageError . ("review post: " <>)) pure $
             maybe Right withoutTerm options.allow $
                 toList configured
-    body <-
-        try (T.readFile options.bodyFile) >>= \case
-            Right text -> maybe (usageError $ "review post: the body file is empty: " <> T.pack options.bodyFile) pure $ usableBody text
-            Left (e :: IOException) -> usageError $ "review post: " <> T.pack (show e)
+    body <- requireInput "review post" $ readInputBody InputFile {what = "the body file", flag = "BODY", path = options.bodyFile}
     written <- floorSeconds <$> getModificationTime options.bodyFile
     comments <- case options.commentsFile of
         Nothing -> pure []
-        Just file ->
-            try (LBS.readFile file) >>= \case
-                Left (e :: IOException) -> usageError $ "review post: bad comments file: " <> T.pack (show e)
-                Right raw -> either (usageError . ("review post: bad comments file: " <>)) (pure . toList) $ parseComments raw
+        Just path -> do
+            let file = InputFile {what = "the comments file", flag = "COMMENTS", path}
+            raw <- requireInput "review post" $ readInputBytes file
+            requireInput "review post" $ pure $ bimap (InputInvalid file) toList $ parseComments $ LBS.fromStrict raw
     client <- readClient host
     let input =
             PostInput

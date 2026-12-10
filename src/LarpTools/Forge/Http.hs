@@ -101,6 +101,8 @@ import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http.Paging (Page (..), PageStep (..), decodePage, pageStep)
 import LarpTools.Forge.Http.Retry (retryException, retryReply)
 import LarpTools.Forge.Http.Status (Reply (..), classify, isChallenge)
+import LarpTools.Forge.Http.Transport (transportOf, transportOfHttp)
+import LarpTools.Forge.Transport (Transport, describeTransport)
 import LarpTools.Forge.Types
     ( ApiPath
     , BaseUrl
@@ -112,6 +114,7 @@ import LarpTools.Forge.Types
     , renderTimestamp
     , renderUserAgent
     )
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 import LarpTools.Log (Log, LogEvent (..), logEvent)
 
 
@@ -326,9 +329,7 @@ fetch client outgoing path uri = do
     retried <- liftIO $ readIORef retries
     when (retried > 0) $ logEvent $ Retried path retried
     pure $ case result of
-        -- The request in the exception shows its headers with the token
-        -- redacted ('authorization').
-        Left (e :: Req.HttpException) -> Left $ Network path $ T.pack $ show e
+        Left (e :: Req.HttpException) -> Left $ Network path $ transportOf (hostOfUri $ baseUri client.settings.baseUrl) e
         Right reply -> maybe (Right reply) Left $ classify client.settings.hostId path reply
   where
     countRetries ref =
@@ -497,7 +498,7 @@ data DownloadFailure
     | -- | More than 'maxRedirects' redirects; the last URL.
       TooManyRedirects Text
     | -- | No answer: the URL and why.
-      DownloadNetwork Text Text
+      DownloadNetwork Text Transport
     | -- | The body arrived but could not be kept (a full disk, a body
       -- over its limit): the URL and why.
       DownloadUnkept Text Text
@@ -512,7 +513,7 @@ describeDownloadFailure = \case
     DownloadChallenged url ->
         url <> ": a Cloudflare challenge; ask the host's operator to exempt downloads (larp-tools will not imitate a browser)"
     TooManyRedirects url -> url <> ": more than " <> T.pack (show maxRedirects) <> " redirects"
-    DownloadNetwork url why -> url <> ": no answer: " <> why
+    DownloadNetwork url transport -> url <> ": " <> describeTransport transport
     DownloadUnkept url why -> url <> ": " <> why
 
 
@@ -545,8 +546,8 @@ download client first' consume = go (0 :: Int) first'
         logEvent $ DownloadSent $ withoutQuery uri
         result <- liftIO $ try $ try $ hop url
         case result of
-            Left (e :: Req.HttpException) -> pure $ Left $ DownloadNetwork (URI.render uri) (T.pack $ show e)
-            Right (Left (e :: Http.HttpException)) -> pure $ Left $ DownloadNetwork (URI.render uri) (T.pack $ show e)
+            Left (e :: Req.HttpException) -> pure $ Left $ DownloadNetwork (URI.render uri) (transportOf (hostOfUri uri) e)
+            Right (Left (e :: Http.HttpException)) -> pure $ Left $ DownloadNetwork (URI.render uri) (transportOfHttp (hostOfUri uri) e)
             Right (Right (Left failure)) -> pure $ Left failure
             Right (Right (Right (Arrived a))) -> pure $ Right a
             Right (Right (Right (MovedTo location)))
@@ -570,7 +571,7 @@ download client first' consume = go (0 :: Int) first'
                 _
                     | code == 200 ->
                         try (consume $ Http.brRead reader) <&> \case
-                            Left (e :: IOException) -> Left $ DownloadUnkept rendered $ T.pack $ show e
+                            Left (e :: IOException) -> Left $ DownloadUnkept rendered $ describeIOProblem (ioProblem e)
                             Right (Left why) -> Left $ DownloadUnkept rendered why
                             Right (Right a) -> Right $ Arrived a
                     | code `elem` [301, 302, 303, 307, 308]
@@ -607,3 +608,8 @@ download client first' consume = go (0 :: Int) first'
 -- storage host's redirect may carry a signature there).
 withoutQuery :: URI -> Text
 withoutQuery uri = URI.render uri {URI.uriQuery = [], URI.uriFragment = Nothing}
+
+
+-- | A URL's host, for a message about it.
+hostOfUri :: URI -> Text
+hostOfUri uri = either (const $ URI.render uri) (URI.unRText . URI.authHost) $ URI.uriAuthority uri

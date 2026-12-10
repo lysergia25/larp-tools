@@ -6,23 +6,21 @@ module Console.LarpTools.Command.Release
     ( run
     ) where
 
-import Control.Exception (IOException, try)
 import Control.Monad (when)
 import Data.Foldable (for_, toList)
 
-import Data.ByteString qualified as BS
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as T
 
-import Console.LarpTools.Exit (failCommandOnce, usageError)
-import Console.LarpTools.Setup (HostRun (..), forHost, loadReleaseSpec)
+import Console.LarpTools.Exit (failCommand, usageError)
+import Console.LarpTools.Setup (HostRun (..), forHost, loadReleaseSpec, requireInput)
 import Console.LarpTools.Stack (clientFor, hostToken, runForge)
 import LarpTools.Cli.Types (Common, ReleaseAction (..), ReleaseOptions (..))
 import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Config.Token (describeTokenError)
 import LarpTools.Forge.Effect.ReleaseWrites (runReleaseWritesHttp)
 import LarpTools.Forge.Types (HostId (..), renderRepoRef)
+import LarpTools.Input (InputFile (..), readInputText)
 import LarpTools.Release.Publish
     ( CreateInput (..)
     , UpdateInput (..)
@@ -52,10 +50,7 @@ run common action options = do
         when (wanted /= fork) $
             usageError $
                 prefix <> "host " <> host.hostId.unHostId <> "'s fork is " <> renderRepoRef fork <> ", not " <> renderRepoRef wanted
-    body <-
-        try (BS.readFile options.bodyFile) >>= \case
-            Left (e :: IOException) -> usageError $ prefix <> T.pack (show e)
-            Right raw -> either (const $ usageError $ prefix <> "the body file is not UTF-8") pure $ TE.decodeUtf8' raw
+    body <- requireInput ("release " <> name) $ readInputText InputFile {what = "the body file", flag = "--body", path = options.bodyFile}
     found <- hostToken host
     token <- case (found, action) of
         (Right (t, _), _) -> pure $ Just t
@@ -82,5 +77,5 @@ run common action options = do
                     releaseUpdate UpdateInput {wanted, branch, repoDir, inputsDir = spec.inputsDir, expectedId}
         VerifyAction -> forge $ releaseVerify wanted
     case result of
-        Left failure -> failCommandOnce ("release " <> name) (describeReleaseError fork options.tag failure) (releaseExitCode failure)
+        Left failure -> failCommand ("release " <> name) (describeReleaseError fork options.tag failure) (releaseExitCode failure)
         Right outcome -> T.putStrLn $ renderReleaseOutcome host.baseUrl fork outcome

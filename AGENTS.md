@@ -91,6 +91,18 @@ at every level:
   unit tests, with no fakes; the effect layer gets scenario tests on the
   fakes; the interpreters get the fixture-server tests.
 
+## Errors
+
+- One error type per operation, and one function that renders it; a
+  caller handles only what its call can raise.
+- A message, for a person and for an agent, says what went wrong, where
+  (the input, flag, file, host or path), why, and the next step. Each
+  line on stderr starts `larp-tools: COMMAND: `.
+- No library exception or its wording passes the boundary that caught
+  it: IO errors become `LarpTools.IOProblem`, a failed connection a
+  `Transport`, a file the command line names an `InputError`
+  (`LarpTools.Input`, read by the runners).
+
 ## Module rules
 
 - An implementation detail several modules of X share goes in
@@ -177,6 +189,12 @@ at every level:
   403 is `NotPermitted` ("not permitted for this account"), 401, 404,
   409, 422 and a challenge are `NotWritten` (both exit 3), anything else
   `MaybeWritten` (exit 5: check by hand).
+- No reply at all is `Network path transport`: the client boundary
+  (`LarpTools.Forge.Http.Transport`) reads the HTTP library's exception
+  into a `Transport` (`LarpTools.Forge.Transport`: the host, and a closed
+  `TransportProblem`: the name does not resolve, refused, no route, a
+  timeout, closed, TLS, or the system's short reason), so no request dump
+  or library text reaches a message. Downloads do the same.
 - A listing the forge answers with a bare `null` (the timeline does when
   nothing matches) is an empty page; its `x-total-count` is still checked.
 
@@ -215,7 +233,14 @@ SECS] [--watchlist FILE] [--since TIME] [N...]`:
   check and exits 0: any thread with news, or (after the first check) a
   pull request that conflicts and did not before. A standing or cleared
   conflict, and an unknown one, do not wake it. Quiet checks print
-  nothing.
+  nothing. A check that cannot reach the host (`transientWatchError`: no
+  connection but a failed TLS handshake, or a gateway error 502, 503 or
+  504 that outlasted the request's own retries) is tried again, not
+  ended: one line on stderr per retry (the error, then `trying again in
+  N s (retry K)`), 15 s, doubling, at most the larger of SECS and five
+  minutes (`retryDelay`); the count starts over after a check that
+  worked. Any other failure ends the wait as before. Without `--wait`, a
+  failed check exits 1.
 - Output keeps `pr-watch.sh`'s lines, which `pr-wait.sh`'s callers read:
   `== #N`, then `comment TIME LOGIN: BODY` (400 characters, one line),
   `review TIME LOGIN STATE: BODY` (300; GitHub's state names APPROVED,

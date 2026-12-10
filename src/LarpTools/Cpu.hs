@@ -41,6 +41,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
 import LarpTools.Cpu.CoreChoice (CoreChoice (..), CpuSet, cpuCount, cpusBelow, parseCpuSet, renderCpuSet)
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 
 
 -- | Whether the game runs, as the configured check says.
@@ -167,7 +168,7 @@ runMachineIO check = interpret_ $ \case
         Nothing -> pure $ GameUnknown "no [cpu] game-running check in the config"
         Just program ->
             try (readProcess $ setStdin nullStream $ proc program []) >>= \case
-                Left (e :: IOException) -> pure $ GameUnknown $ "the game check did not run: " <> T.pack (show e)
+                Left (e :: IOException) -> pure $ GameUnknown $ "the game check did not run: " <> describeIOProblem (ioProblem e)
                 Right (ExitSuccess, _, _) -> pure GameRuns
                 Right (ExitFailure 1, _, _) -> pure GameIdle
                 Right (ExitFailure code, _, _) -> pure $ GameUnknown $ "the game check exited " <> T.pack (show code)

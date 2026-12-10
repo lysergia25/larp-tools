@@ -32,7 +32,7 @@ import Hedgehog.Range qualified as Range
 import Network.HTTP.Types.URI qualified as Uri
 import Text.URI qualified as URI
 
-import LarpTools.Assert (assertLeft, assertNotContains, assertRight)
+import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertRight)
 import LarpTools.Config (defaultUserAgent)
 import LarpTools.Fake (runLogCollect)
 import LarpTools.Fixture
@@ -224,6 +224,11 @@ token =
                 other -> assertFailure $ "expected a network failure, got " <> show other
             assertNotContains testTokenText $ T.pack $ show failure
             assertNotContains testTokenText $ describeApiFailure failure
+            -- What a person or an agent reads: the host, what happened, and
+            -- what to do; never the library's dump of the request.
+            assertContains ("cannot reach 127.0.0.1:" <> T.pack (show port) <> ": the connection was refused") $ describeApiFailure failure
+            assertContains "check the host's url in the config" $ describeApiFailure failure
+            mapM_ (\raw -> assertNotContains raw $ describeApiFailure failure) ["HttpException", "Request {", "requestHeaders"]
             mapM_ (assertNotContains testTokenText . renderLogEvent) events
             mapM_ (assertNotContains testTokenText . T.pack . show) events
         ]

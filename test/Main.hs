@@ -11,9 +11,11 @@ import LarpTools.DoctorTest qualified
 import LarpTools.Forge.EffectsTest qualified
 import LarpTools.Forge.Http.RetryTest qualified
 import LarpTools.Forge.Http.StatusTest qualified
+import LarpTools.Forge.Http.TransportTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
 import LarpTools.GitTest qualified
+import LarpTools.InputTest qualified
 import LarpTools.Mutate.PlanTest qualified
 import LarpTools.Mutate.VerdictTest qualified
 import LarpTools.MutateTest qualified
@@ -53,11 +55,13 @@ main =
             "larp-tools"
             [ ModuleRulesTest.tests
             , LarpTools.ConfigTest.tests
+            , LarpTools.InputTest.tests
             , LarpTools.Config.TokenTest.tests
             , LarpTools.CliTest.tests
             , LarpTools.Forge.WireTest.tests
             , LarpTools.Forge.Http.StatusTest.tests
             , LarpTools.Forge.Http.RetryTest.tests
+            , LarpTools.Forge.Http.TransportTest.tests
             , LarpTools.Forge.HttpTest.tests
             , LarpTools.Forge.EffectsTest.tests
             , LarpTools.DoctorTest.tests

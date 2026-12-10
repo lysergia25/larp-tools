@@ -7,17 +7,12 @@ module Console.LarpTools.Setup
     , forHost
     , optionalConfig
     , loadReleaseSpec
-    , readUtf8
+    , requireInput
     , requireTerms
     ) where
 
-import Control.Exception (IOException, try)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Text (Text)
-
-import Data.ByteString qualified as BS
-import Data.Text qualified as T
-import Data.Text.Encoding qualified as TE
 
 import Console.LarpTools.Exit (usageError)
 import LarpTools.Cli.Types (Common (..))
@@ -31,6 +26,7 @@ import LarpTools.Config
     , requirePrivacyTerms
     , selectHost
     )
+import LarpTools.Input (InputError, describeInputError)
 import LarpTools.Log (Verbosity)
 import LarpTools.Release.Spec (ReleaseSpec, defaultSpecPath, loadSpec)
 import LarpTools.Review.Privacy (Term)
@@ -74,12 +70,10 @@ loadReleaseSpec :: Text -> IO ReleaseSpec
 loadReleaseSpec prefix = defaultSpecPath >>= loadSpec >>= either (usageError . ((prefix <> "the release spec: ") <>)) pure
 
 
--- | A file's text, which must be UTF-8.
-readUtf8 :: Text -> FilePath -> IO Text
-readUtf8 name file =
-    try (BS.readFile file) >>= \case
-        Left (e :: IOException) -> usageError $ name <> ": " <> T.pack (show e)
-        Right raw -> either (const $ usageError $ name <> ": not UTF-8: " <> T.pack file) pure $ TE.decodeUtf8' raw
+-- | A file the command line names, read; its error is a usage error,
+-- prefixed with the command's words.
+requireInput :: Text -> IO (Either InputError a) -> IO a
+requireInput name action = action >>= either (usageError . ((name <> ": ") <>) . describeInputError) pure
 
 
 -- | The configured privacy terms, which every command that posts text

@@ -35,6 +35,8 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
+
 
 -- | A forge API token.
 newtype Token = Token ByteString
@@ -142,7 +144,7 @@ readToken var (first :| rest) =
                     , T.unpack var.unEnvVar
                     ]
         pure $ case result of
-            Left (e :: IOException) -> Left $ ZshUnavailable $ T.pack $ show e
+            Left (e :: IOException) -> Left $ ZshUnavailable $ describeIOProblem (ioProblem e)
             Right (ExitSuccess, out) -> nonEmpty FromZshrcLocal $ Just $ LBS.toStrict out
             Right (ExitFailure n, _) -> Left $ ZshrcFailed n
 

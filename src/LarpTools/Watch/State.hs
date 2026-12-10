@@ -50,6 +50,7 @@ import Data.Text qualified as T
 import LarpTools.Forge.Review (ReviewCommentId (..), ReviewId (..))
 import LarpTools.Forge.Timeline (TimelineId (..))
 import LarpTools.Forge.Types (ForgeNumber (..), HostId (..), Sha, mkSha, renderSha)
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 
 
 -- | The remembered state.
@@ -185,7 +186,7 @@ loadState path = do
         then pure $ Right emptyState
         else
             try (LBS.readFile path) >>= \case
-                Left (e :: IOException) -> pure $ Left $ T.pack path <> ": " <> T.pack (show e)
+                Left (e :: IOException) -> pure $ Left $ T.pack path <> ": " <> describeIOProblem (ioProblem e)
                 Right raw -> pure $ either (Left . ((T.pack path <> ": ") <>)) Right $ decodeState raw
 
 
@@ -197,6 +198,6 @@ saveState path state = do
         createDirectoryIfMissing True $ takeDirectory path
         LBS.writeFile temporary $ encodeState state
         renameFile temporary path
-    pure $ either (\(e :: IOException) -> Left $ T.pack path <> ": " <> T.pack (show e)) Right result
+    pure $ either (\(e :: IOException) -> Left $ T.pack path <> ": " <> describeIOProblem (ioProblem e)) Right result
   where
     temporary = path <> ".new"

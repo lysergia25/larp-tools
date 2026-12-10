@@ -7,7 +7,7 @@ module Console.LarpTools.Command.Mutate
     ) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (IOException, finally, try)
+import Control.Exception (finally)
 import Control.Monad (unless)
 import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.Maybe (fromMaybe)
@@ -18,18 +18,17 @@ import System.FilePath ((</>))
 import System.IO (stderr)
 import System.Posix.Process (getProcessID)
 
-import Data.ByteString qualified as BS
 import Data.ByteString.Lazy.Char8 qualified as LBC
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as T
 
-import Console.LarpTools.Exit (exitWithCode, failCommandOnce, usageError)
-import Console.LarpTools.Setup (optionalConfig)
+import Console.LarpTools.Exit (exitWithCode, failCommand, usageError)
+import Console.LarpTools.Setup (optionalConfig, requireInput)
 import LarpTools.Cli.Types (Common, MutateOptions (..))
 import LarpTools.Config (Config (..), CpuConfig (..))
 import LarpTools.Cpu (runMachineIO)
 import LarpTools.Cpu.CoreChoice (CoreChoice (..))
+import LarpTools.Input (InputFile (..), readInputText)
 import LarpTools.Mutate (MutateInput (..), describeMutateError, mutate, mutateErrorExitCode)
 import LarpTools.Mutate.Plan (parsePlan, planFolder)
 import LarpTools.Mutate.Render (mutateOutcomeJson, renderMutateOutcome)
@@ -44,10 +43,7 @@ run common options = do
     config <- optionalConfig common
     let cpuTable = config >>= (.cpu)
     planPath <- makeAbsolute options.planFile
-    planText <-
-        try (BS.readFile planPath) >>= \case
-            Left (e :: IOException) -> usageError $ "mutate: cannot read the plan " <> T.pack planPath <> ": " <> T.pack (show e)
-            Right bytes -> either (const $ usageError $ "mutate: the plan " <> T.pack planPath <> " is not UTF-8 text") pure $ TE.decodeUtf8' bytes
+    planText <- requireInput "mutate" $ readInputText InputFile {what = "the plan", flag = "PLAN", path = planPath}
     plan <- case parsePlan planText of
         Left problems -> usageError $ T.intercalate "\n" $ ("mutate: the plan " <> T.pack planPath <> " is refused:") : map ("  " <>) problems
         Right p -> pure p
@@ -67,7 +63,7 @@ run common options = do
         (runEff . runMachineIO (cpuTable >>= (.gameRunning)) . runWorkIO work (T.hPutStrLn stderr) . runPoolIO $ mutate input)
             `finally` unless options.keep (removePathForcibly work)
     case result of
-        Left failure -> failCommandOnce "mutate" (describeMutateError failure) (mutateErrorExitCode failure)
+        Left failure -> failCommand "mutate" (describeMutateError failure) (mutateErrorExitCode failure)
         Right outcome -> do
             if options.json
                 then LBC.putStrLn $ encodePretty $ mutateOutcomeJson outcome

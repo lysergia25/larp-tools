@@ -8,6 +8,7 @@ module LarpTools.WatchTest
     ( tests
     ) where
 
+import Control.Monad (forM_)
 import Data.Aeson (Value, eitherDecode)
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Foldable (toList)
@@ -61,7 +62,8 @@ import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
 import LarpTools.Forge.Pull (PrState (..), PullRequest (..))
 import LarpTools.Forge.Review (PostedLine (..), Review (..), ReviewId (..), ReviewState (..))
 import LarpTools.Forge.Timeline (Push (..), TimelineEntry, TimelineEvent (..), TimelineId (..))
-import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), RepoRef, apiPath, mkShaPrefix, renderShaPrefix)
+import LarpTools.Forge.Transport (Transport (..), TransportProblem (..))
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), RepoRef, apiPath, mkShaPrefix, renderShaPrefix)
 import LarpTools.Forge.Wire (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry)
 import LarpTools.Watch
     ( Activity (..)
@@ -72,6 +74,7 @@ import LarpTools.Watch
     , Mergeability (..)
     , StateChange (..)
     , ThreadNews (..)
+    , Waiting (..)
     , WatchError (..)
     , WatchInput (..)
     , WatchItem (..)
@@ -82,6 +85,8 @@ import LarpTools.Watch
     , parseWatchlist
     , pollPlan
     , renderWatch
+    , retryDelay
+    , transientWatchError
     , waitForNews
     , wakes
     , watchExitCode
@@ -328,6 +333,31 @@ ported =
                 (second, checks2, pauses2) = scripted [quiet, unknown 9 quiet, conflicts [2] quiet]
             (fmap (not . null . (.threads)) first, checks1, pauses1) @?= (Right True, 3, 2)
             (fmap conflictSet second, checks2, pauses2) @?= (Right $ Set.fromList [ForgeNumber 2], 3, 2)
+        , testCase "pr-wait tries a check that cannot reach the host again, and stops on any other failure" $ do
+            let quiet = reportWith []
+                news = reportWith [NewComment $ Activity (utc 1 0) (Login "someone") "hi"]
+                path = apiPath ["user"]
+                unreachable = WatchApi . Network path . Transport "forge.example"
+                dns = unreachable $ NameNotResolved "Name or service not known"
+                refused = unreachable ConnectionRefused
+                gateway = WatchApi $ ServerError path 503
+                (result, said, pauses) = retried [Left dns, Left refused, Right quiet, Left gateway, Right news]
+            -- Positive control: transport and gateway failures are retried,
+            -- the count starting over after a check that worked.
+            (fmap (not . null . (.threads)) result, said, pauses) @?= (Right True, [(1, dns), (2, refused), (1, gateway)], 1)
+            forM_
+                [ WatchApi $ Unauthorized path
+                , WatchApi $ ServerError path 500
+                , WatchApi $ ChallengeBlocked $ HostId "x"
+                , unreachable TlsFailed
+                , WatchStateUnreadable "bad"
+                , WatchStateUnwritable "full"
+                ]
+                $ \failure -> retried [Left failure, Right news] @?= (Left failure, [], 0)
+        , testCase "a retry waits 15 s, doubling, up to the wait or five minutes" $ do
+            map (retryDelay 60) [1 .. 7] @?= [15, 30, 60, 120, 240, 300, 300]
+            map (retryDelay 600) [5, 6, 7] @?= [240, 480, 600]
+            retryDelay 60 10_000 @?= 300
         ]
 
 
@@ -610,7 +640,7 @@ program input state =
 -- the pauses taken.
 scripted :: [WatchReport] -> (Either () WatchReport, Int, Int)
 scripted reports =
-    let (result, (rest, pauses)) = S.runState (waitForNews pause next) (reports, 0 :: Int)
+    let (result, (rest, pauses)) = S.runState (waitForNews Waiting {pause, transient = const False, beforeRetry = \_ _ -> pure ()} next) (reports, 0 :: Int)
      in (result, length reports - length rest, pauses)
   where
     pause = S.modify $ \(rs, p) -> (rs, p + 1)
@@ -618,6 +648,24 @@ scripted reports =
         S.state $ \(rs, p) -> case rs of
             r : more -> (Right r, (more, p))
             [] -> (Left (), ([], p))
+
+
+-- | 'waitForNews' over scripted checks that may fail, retrying what
+-- 'transientWatchError' allows: the result, each retry announced (its
+-- number in a row and the failure), and the pauses between quiet checks.
+retried :: [Either WatchError WatchReport] -> (Either WatchError WatchReport, [(Int, WatchError)], Int)
+retried script = (result, reverse said, pauses)
+  where
+    (result, (_, said, pauses)) = S.runState (waitForNews waiting next) (script, [], 0 :: Int)
+    waiting =
+        Waiting
+            { pause = S.modify $ \(s, r, p) -> (s, r, p + 1)
+            , transient = transientWatchError
+            , beforeRetry = \n e -> S.modify $ \(s, r, p) -> (s, (n, e) : r, p)
+            }
+    next = S.state $ \(s, r, p) -> case s of
+        c : more -> (c, (more, r, p))
+        [] -> (Left $ WatchStateUnreadable "the script ran out", ([], r, p))
 
 
 -- | A world where we are @me@, with one open pull request of ours, 5, not

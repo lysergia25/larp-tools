@@ -25,6 +25,7 @@ import LarpTools.Assert (assertLeft, assertRight)
 import LarpTools.Fake (World (..), emptyWorld, runFake, runFilesFake)
 import LarpTools.Files (FileFailure (..))
 import LarpTools.Forge.Release (AssetName (..))
+import LarpTools.IOProblem (IOProblem (..))
 import LarpTools.Release.Checksum
     ( ChecksumError (..)
     , ChecksumSource (..)
@@ -93,7 +94,7 @@ tests =
                 (bad, _, _) = runPureEff $ runFake world $ runFilesFake $ verifyFile ((BodyLine, shaOf "zip a") :| []) "/d/a.zip"
                 (gone, _, _) = runPureEff $ runFake world $ runFilesFake $ verifyFile ((BodyLine, shaOf "zip a") :| []) "/d/b.zip"
             bad @?= Left (Mismatch (shaOf "zip a, corrupt") ((BodyLine, shaOf "zip a") :| []))
-            gone @?= Left (Unhashable $ FileFailure "/d/b.zip" "does not exist")
+            gone @?= Left (Unhashable $ FileFailure "/d/b.zip" Missing)
         , testCase "promote moves a verified file to a free path, and never over another" $ do
             let world = emptyWorld {files = Map.fromList [("/d/.a.part", "zip a"), ("/d/taken.zip", "mine")]}
                 program to = do

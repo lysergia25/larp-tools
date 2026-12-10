@@ -8,17 +8,16 @@ module Console.LarpTools.Command.Comment
 import Data.Foldable (toList)
 import System.Directory (getModificationTime)
 
-import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import Console.LarpTools.Exit (failCommand, usageError)
-import Console.LarpTools.Setup (HostRun (..), forHost, readUtf8, requireTerms)
+import Console.LarpTools.Exit (failCommand)
+import Console.LarpTools.Setup (HostRun (..), forHost, requireInput, requireTerms)
 import Console.LarpTools.Stack (runForge, writeClient)
-import LarpTools.Body (usableBody)
 import LarpTools.Cli.Types (CommentOptions (..), Common)
 import LarpTools.Comment (CommentInput (..), commentExitCode, describeCommentError, postComment, renderCommentOutcome)
 import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Forge.Effect.CommentWrites (runCommentWritesHttp, runCommentWritesRefused)
+import LarpTools.Input (InputFile (..), readInputBody)
 import LarpTools.Review.Activity (floorSeconds)
 
 
@@ -28,7 +27,7 @@ run common options = do
     setting <- forHost common
     let host = setting.host
     terms <- toList <$> requireTerms "comment" setting.config
-    body <- readUtf8 "comment" options.bodyFile >>= maybe (usageError $ "comment: the body file is empty: " <> T.pack options.bodyFile) pure . usableBody
+    body <- requireInput "comment" $ readInputBody InputFile {what = "the body file", flag = "--body", path = options.bodyFile}
     written <- floorSeconds <$> getModificationTime options.bodyFile
     client <- writeClient "comment" options.dryRun host
     let input =

@@ -110,15 +110,19 @@ library
       LarpTools.Forge.Http.Paging
       LarpTools.Forge.Http.Retry
       LarpTools.Forge.Http.Status
+      LarpTools.Forge.Http.Transport
       LarpTools.Forge.Issue
       LarpTools.Forge.Pull
       LarpTools.Forge.Release
       LarpTools.Forge.Review
       LarpTools.Forge.Timeline
+      LarpTools.Forge.Transport
       LarpTools.Forge.Types
       LarpTools.Forge.Wire
       LarpTools.Forge.WriteFailure
       LarpTools.Git
+      LarpTools.Input
+      LarpTools.IOProblem
       LarpTools.Log
       LarpTools.Mutate
       LarpTools.Mutate.Plan
@@ -250,9 +254,11 @@ test-suite larp-tools-test
       LarpTools.Forge.EffectsTest
       LarpTools.Forge.Http.RetryTest
       LarpTools.Forge.Http.StatusTest
+      LarpTools.Forge.Http.TransportTest
       LarpTools.Forge.HttpTest
       LarpTools.Forge.WireTest
       LarpTools.GitTest
+      LarpTools.InputTest
       LarpTools.Mutate.PlanTest
       LarpTools.Mutate.VerdictTest
       LarpTools.MutateTest

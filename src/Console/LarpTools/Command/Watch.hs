@@ -1,35 +1,46 @@
 {- | @larp-tools watch@: one check, or checks every so many seconds until
 one is news. Each check loads the state, runs, and saves the state; a
-failed check leaves it as it was.
+failed check leaves it as it was. While waiting, a check that could not
+reach the host is tried again after a backoff, each retry said on stderr.
 -}
 module Console.LarpTools.Command.Watch
     ( run
     ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, try)
 import Data.Time (getCurrentTime)
+import Numeric.Natural (Natural)
+import System.IO (stderr)
 
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import Console.LarpTools.Exit (failCommandOnce, usageError)
-import Console.LarpTools.Setup (HostRun (..), forHost)
+import Console.LarpTools.Exit (failCommand)
+import Console.LarpTools.Setup (HostRun (..), forHost, requireInput)
 import Console.LarpTools.Stack (readClient, runForge)
 import LarpTools.Cli.Types (Common, WatchOptions (..))
 import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Forge.Types (Login (..), Owner (..), RepoRef (..))
+import LarpTools.Input (InputFile (..), readInputText)
 import LarpTools.Watch
-    ( WatchError (..)
+    ( Waiting (..)
+    , WatchError (..)
     , WatchInput (..)
     , describeWatchError
     , parseWatchlist
     , renderWatch
+    , retryDelay
+    , transientWatchError
     , waitForNews
     , watchExitCode
     , watchOnce
     )
 import LarpTools.Watch.State (loadState, saveState, stateFilePath)
+
+
+-- | Sleep so many seconds.
+sleep :: Natural -> IO ()
+sleep secs = threadDelay $ fromIntegral secs * 1_000_000
 
 
 -- | Run @watch@ on the selected host.
@@ -39,10 +50,7 @@ run common options = do
     let host = setting.host
     watchlist <- case options.watchlistFile of
         Nothing -> pure []
-        Just file ->
-            try (T.readFile file) >>= \case
-                Left (e :: IOException) -> usageError $ "watch: --watchlist: " <> T.pack (show e)
-                Right text -> pure $ parseWatchlist text
+        Just path -> parseWatchlist <$> requireInput "watch" (readInputText InputFile {what = "the watchlist", flag = "--watchlist", path})
     client <- readClient host
     statePath <- stateFilePath host.hostId
     let check = do
@@ -66,7 +74,24 @@ run common options = do
                                 <$> saveState statePath state'
     result <- case options.waitSeconds of
         Nothing -> check
-        Just secs -> waitForNews (threadDelay $ fromIntegral secs * 1_000_000) check
+        Just secs ->
+            waitForNews
+                Waiting
+                    { pause = sleep secs
+                    , transient = transientWatchError
+                    , beforeRetry = \n failure -> do
+                        let delay = retryDelay secs n
+                        T.hPutStrLn stderr $
+                            "larp-tools: watch: "
+                                <> describeWatchError failure
+                                <> "; trying again in "
+                                <> T.pack (show delay)
+                                <> " s (retry "
+                                <> T.pack (show n)
+                                <> ")"
+                        sleep delay
+                    }
+                check
     case result of
-        Left failure -> failCommandOnce "watch" (describeWatchError failure) (watchExitCode failure)
+        Left failure -> failCommand "watch" (describeWatchError failure) (watchExitCode failure)
         Right report -> T.putStr $ renderWatch report

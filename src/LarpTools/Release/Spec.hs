@@ -54,6 +54,7 @@ import Data.Text.IO qualified as T
 
 import LarpTools.Forge.Release (AssetName (..))
 import LarpTools.Forge.Types (Tag (..))
+import LarpTools.IOProblem (describeIOProblem, ioProblem)
 import LarpTools.Release.AssetKind (AssetKind (..))
 import Paths_larp_tools (getDataFileName)
 
@@ -183,7 +184,7 @@ defaultSpecPath = getDataFileName "spec/releases.toml"
 loadSpec :: FilePath -> IO (Either Text ReleaseSpec)
 loadSpec path =
     try (T.readFile path) >>= \case
-        Left (e :: IOException) -> pure $ Left $ T.pack path <> ": " <> T.pack (show e)
+        Left (e :: IOException) -> pure $ Left $ T.pack path <> ": " <> describeIOProblem (ioProblem e)
         Right text -> pure $ either (Left . (\problems -> T.pack path <> ": " <> T.intercalate "; " problems)) Right $ parseSpec text
 
 

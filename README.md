@@ -12,7 +12,9 @@ token.
 - `larp-tools watch [--wait SECS] [--watchlist FILE] [N...]`: what is new
   on our pull requests and the watched threads since the last check
   (comments, reviews, pushes, state changes, a head past our review,
-  conflicts); `--wait` checks until there is news.
+  conflicts); `--wait` checks until there is news, and keeps trying
+  (with a growing pause, said on stderr) while the host cannot be
+  reached.
 - `larp-tools review post [--seen-after TIME] [--dry-run] PR EVENT HEAD
   BODY [COMMENTS]`: post a review safely: privacy scan, the pull request
   open and at HEAD, each comment on a line of the diff, no newer activity;
