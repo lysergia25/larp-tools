@@ -18,6 +18,7 @@ module LarpTools.Cli
     , CommentOptions (..)
     , ReviewRequestOptions (..)
     , ReviewDismissOptions (..)
+    , PublishOptions (..)
     , Parsed (..)
     , parseArgs
     , parseTime
@@ -77,6 +78,8 @@ import LarpTools.Forge.Types
     , parseRepoRef
     )
 import LarpTools.Log (Verbosity (..))
+import LarpTools.Publish (Step (..))
+import LarpTools.Publish.PlayList (Stamp, mkStamp)
 import LarpTools.Release.Spec (AssetKind (..))
 import Paths_larp_tools (version)
 
@@ -115,6 +118,8 @@ data Command
       ReviewRequest ReviewRequestOptions
     | -- | Dismiss a review on one of our pull requests.
       ReviewDismiss ReviewDismissOptions
+    | -- | Publish a play build as a release on the fork, by steps.
+      Publish PublishOptions
     deriving stock (Eq, Show)
 
 
@@ -247,6 +252,25 @@ data ReviewDismissOptions = ReviewDismissOptions
     deriving stock (Eq, Show)
 
 
+-- | @publish@'s options.
+data PublishOptions = PublishOptions
+    { step :: Step
+    , unplayed :: Bool
+    , update :: Bool
+    , lead :: Maybe FilePath
+    , snapshotTime :: Maybe Stamp
+    , out :: Maybe FilePath
+    -- ^ Instead of the config's @[publish] out@.
+    , play :: Maybe FilePath
+    -- ^ The played install, instead of the config's.
+    , list :: Maybe FilePath
+    -- ^ The play list, instead of the config's.
+    , baseZip :: Maybe FilePath
+    , dryRun :: Bool
+    }
+    deriving stock (Eq, Show)
+
+
 -- | The outcome of parsing: run, or print help or the version and stop.
 data Parsed
     = Run Invocation
@@ -272,7 +296,7 @@ program =
     group
         "larp-tools"
         "A Forgejo client for working on larp."
-        "give a command (doctor, watch, review, pr, comment, fetch-base, release); --help lists them"
+        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish); --help lists them"
         [ doctor
         , watch
         , group
@@ -288,6 +312,7 @@ program =
             "Our release on the fork: create, update, verify"
             "give a release command (create, update, verify)"
             [release "create" createHelp createFlags createAction, release "update" updateHelp updateFlags updateAction, release "verify" verifyHelp ([], ()) verifyAction]
+        , publish
         ]
 
 
@@ -683,6 +708,60 @@ verifyAction :: () -> Either String ReleaseAction
 verifyAction () = Right VerifyAction
 
 
+-- | @publish@ on its way.
+data PublishDraft = PublishDraft
+    { draftStep :: Maybe Step
+    , draftUnplayed :: Bool
+    , draftUpdate :: Bool
+    , draftLead :: Maybe FilePath
+    , draftTime :: Maybe Stamp
+    , draftOut :: Maybe FilePath
+    , draftPlay :: Maybe FilePath
+    , draftList :: Maybe FilePath
+    , draftBaseZip :: Maybe FilePath
+    , draftDryRun :: Bool
+    }
+
+
+publish :: Node
+publish =
+    leaf
+        Spec
+            { name = "publish"
+            , help =
+                "Publish the play build as a release on the host's fork, by steps: check (the played install, the base release and its UPDATE zip, the list, the fork), inputs (the facts and the inputs commit), package (the UPDATE zip), notes (the release body), push (the snapshot branch), release (create it, upload, read back); all runs them in order. Paths come from the config's [publish] table. Exits: 1 refused or failed (nothing public written), 2 usage or config, 5 written but not as planned (fix by hand)"
+            , start = PublishDraft Nothing False False Nothing Nothing Nothing Nothing Nothing Nothing False
+            , flags =
+                [ flagBool ["unplayed"] (\v d -> d {draftUnplayed = v}) "A snapshot nobody ran: the texts say it was not tested locally; push and release need it again"
+                , flagBool ["update"] (\v d -> d {draftUpdate = v}) "Replace the zip and body of the release already made for this snapshot (--time names it); push and release need it again"
+                , valued ["lead"] "FILE" "inputs: markdown printed first in the notes (what this release is for), recorded as lead.md" filePath $ \v d -> d {draftLead = Just v}
+                , valued ["time"] "YYYYMMDDTHHMMSSZ" "check: the snapshot's time instead of now (it names the snapshot)" stamp $ \v d -> d {draftTime = Just v}
+                , valued ["out"] "DIR" "The out folder (default: [publish] out)" filePath $ \v d -> d {draftOut = Just v}
+                , valued ["play"] "DIR" "The played install (default: [publish] played-install)" filePath $ \v d -> d {draftPlay = Just v}
+                , valued ["list"] "FILE" "The play list (default: [publish] play-list)" filePath $ \v d -> d {draftList = Just v}
+                , valued ["base-zip"] "FILE" "package: the base release's UPDATE zip, instead of the one check fetched" filePath $ \v d -> d {draftBaseZip = Just v}
+                , flagBool ["dry-run", "d"] (\v d -> d {draftDryRun = v}) "Run every step, but push and release print what they would do instead"
+                ]
+            , args = ([positional "STEP" "check, inputs, package, notes, push, release or all" publishStep $ \v d -> d {draftStep = Just v}], Nothing)
+            , finish = \_ d -> do
+                step <- need "usage: larp-tools publish [--unplayed] [--update] [--lead FILE] [--time T] [--out DIR] [--play DIR] [--list FILE] [--base-zip FILE] [--dry-run] check|inputs|package|notes|push|release|all" d.draftStep
+                pure $
+                    Publish
+                        PublishOptions
+                            { step
+                            , unplayed = d.draftUnplayed
+                            , update = d.draftUpdate
+                            , lead = d.draftLead
+                            , snapshotTime = d.draftTime
+                            , out = d.draftOut
+                            , play = d.draftPlay
+                            , list = d.draftList
+                            , baseZip = d.draftBaseZip
+                            , dryRun = d.draftDryRun
+                            }
+            }
+
+
 -- | @--target@, for @create@ and @update@.
 targetFlag :: (Maybe BranchName -> a -> a) -> Flag a
 targetFlag set = valued ["target"] "BRANCH" "create, update: the snapshot branch" branch $ set . Just
@@ -757,6 +836,22 @@ reviewEvent = \case
     "REQUEST_CHANGES" -> Right RequestChanges
     "COMMENT" -> Right Comment
     other -> Left $ "the event is APPROVE, REQUEST_CHANGES or COMMENT, not " <> other
+
+
+publishStep :: Parse Step
+publishStep = \case
+    "check" -> Right CheckStep
+    "inputs" -> Right InputsStep
+    "package" -> Right PackageStep
+    "notes" -> Right NotesStep
+    "push" -> Right PushStep
+    "release" -> Right ReleaseStep
+    "all" -> Right AllSteps
+    other -> Left $ "check, inputs, package, notes, push, release or all, not " <> other
+
+
+stamp :: Parse Stamp
+stamp = first T.unpack . mkStamp . T.pack
 
 
 assetKind :: Parse AssetKind

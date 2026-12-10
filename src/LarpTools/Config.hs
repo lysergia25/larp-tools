@@ -9,6 +9,7 @@ one host that is the default.
 module LarpTools.Config
     ( Config (..)
     , ReviewConfig (..)
+    , PublishConfig (..)
     , Hosts
     , mkHosts
     , defaultHostId
@@ -44,6 +45,7 @@ import Toml.Schema
     , ParseTable
     , Value'
     , mapOf
+    , optKey
     , optKeyOf
     , parseTableFromValue
     , reqKey
@@ -59,6 +61,7 @@ import Data.Text.IO qualified as T
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
 import LarpTools.Forge.Types
     ( BaseUrl
+    , BranchName (..)
     , HostId (..)
     , Login (..)
     , Owner (..)
@@ -68,6 +71,7 @@ import LarpTools.Forge.Types
     , mkUserAgent
     , parseRepoRef
     )
+import LarpTools.Publish.Numbers (NumberShift, mkNumberShift, noShift)
 import LarpTools.Review.Privacy (Term, mkTerm)
 import Paths_larp_tools (version)
 
@@ -77,6 +81,35 @@ data Config = Config
     { hosts :: Hosts
     , review :: Maybe ReviewConfig
     -- ^ Only @review post@ needs it, and refuses to run without it.
+    , publish :: Maybe PublishConfig
+    -- ^ Only @publish@ needs it, and refuses to run without it.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | What publishing needs (the @[publish]@ table): this machine's paths
+-- and the names of our branches.
+data PublishConfig = PublishConfig
+    { checkout :: FilePath
+    -- ^ The local larp checkout play is built in (@repo@).
+    , playList :: FilePath
+    -- ^ @play-branches.txt@.
+    , installTemplate :: FilePath
+    -- ^ The install text's template (@INSTALL.md@).
+    , switches :: FilePath
+    -- ^ The help-test settings (@switches.txt@).
+    , playedInstall :: Maybe FilePath
+    -- ^ The played install (@Larp-play@), unless @--play@ names one.
+    , out :: Maybe FilePath
+    -- ^ The out folder, unless @--out@ names one.
+    , branchOwner :: Text
+    -- ^ The owner part of our branch names (@<owner>/harden-<N>@) and the
+    -- login of our pull requests upstream.
+    , playBranch :: BranchName
+    -- ^ Default: @<branch-owner>/play@.
+    , publicTextTerms :: [Term]
+    -- ^ Text the release's public texts must not hold (as privacy terms
+    -- match); empty by default.
     }
     deriving stock (Eq, Show)
 
@@ -152,6 +185,11 @@ data HostConfig = HostConfig
     , gitUser :: Login
     -- ^ The account the token belongs to, which pushes to the fork and
     -- makes our releases there; by default the fork's owner.
+    , forkRemote :: Maybe Text
+    -- ^ The local larp checkout's git remote for the fork, which
+    -- @publish@ pushes to.
+    , numberShift :: NumberShift
+    -- ^ How the host numbers imported pull requests and issues.
     }
     deriving stock (Eq, Show)
 
@@ -253,7 +291,28 @@ configTable :: ParseTable l Config
 configTable = do
     hosts <- hostsTable
     review <- optKeyOf "review" $ parseTableFromValue reviewTable
-    pure Config {hosts, review}
+    publish <- optKeyOf "publish" $ parseTableFromValue publishTable
+    pure Config {hosts, review, publish}
+
+
+-- | @[publish]@.
+publishTable :: ParseTable l PublishConfig
+publishTable = do
+    checkout <- reqKeyOf "repo" path
+    playList <- reqKeyOf "play-list" path
+    installTemplate <- reqKeyOf "install-template" path
+    switches <- reqKeyOf "switches" path
+    playedInstall <- optKeyOf "played-install" path
+    out <- optKeyOf "out" path
+    branchOwner <- reqKeyOf "branch-owner" $ validated mkLoginText
+    playBranch <- maybe (BranchName $ branchOwner <> "/play") BranchName <$> optKeyOf "play-branch" (validated nonEmpty)
+    raw <- fromMaybe [] <$> optKey "public-text-terms"
+    publicTextTerms <- either (fail . T.unpack) pure $ traverse mkTerm raw
+    pure PublishConfig {checkout, playList, installTemplate, switches, playedInstall, out, branchOwner, playBranch, publicTextTerms}
+  where
+    -- An absolute path: the tool runs from any folder.
+    path = validated $ \p -> if "/" `T.isPrefixOf` p then Right (T.unpack p) else Left $ "not an absolute path: " <> p
+    nonEmpty t = if T.null t then Left "give a value, not an empty one" else Right t
 
 
 -- | @[review]@: @privacy-terms@, a non-empty list.
@@ -312,7 +371,19 @@ hostFields hostId repos = do
     userAgent <- fromMaybe defaultUserAgent <$> optKeyOf "user-agent" (validated mkUserAgent)
     spacing <- fromMaybe minimumSpacing <$> optKeyOf "spacing-ms" spacingFromMs
     gitUser <- maybe (Login repos.fork.owner.unOwner) Login <$> optKeyOf "git-user" (validated mkLoginText)
-    pure HostConfig {hostId, baseUrl, tokenEnv, tokenFrom, userAgent, spacing, repos, gitUser}
+    forkRemote <- optKeyOf "fork-remote" $ validated $ \r -> if T.null r || T.any (== ' ') r then Left ("fork-remote: not a remote name: " <> r) else Right r
+    numberShift <- fromMaybe noShift <$> optKeyOf "number-shift" (parseTableFromValue shiftTable)
+    pure HostConfig {hostId, baseUrl, tokenEnv, tokenFrom, userAgent, spacing, repos, gitUser, forkRemote, numberShift}
+
+
+-- | @number-shift = { from = N, by = M }@: imported numbers from N on are
+-- M higher on the host.
+shiftTable :: ParseTable l NumberShift
+shiftTable = do
+    from <- reqKey "from"
+    by <- reqKey "by"
+    when (from < 1 || by < (1 :: Integer)) $ fail "number-shift: from and by must be whole numbers above 0"
+    either fail pure $ mkNumberShift (fromInteger from) (fromInteger by)
 
 
 -- | @token-from@: a non-empty list of @"env"@ and @"zshrc-local"@.

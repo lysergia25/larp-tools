@@ -1,0 +1,800 @@
+{- | The publish steps end to end, on a scratch larp repository (real
+git, zip and disk) and the fake forge: the old publish-play.sh tests'
+fixture, rebuilt here. Upstream's and the fork's git repositories are
+bare repositories in the scratch folder, so a push lands there (and, as
+the forge would, on the fake forge's branches), and the pull request
+heads are asked of upstream's repository over git, as on the forge.
+-}
+module LarpTools.Publish.StepsTest
+    ( tests
+    ) where
+
+import Control.Monad (forM, forM_, unless, when)
+import Data.ByteString (ByteString)
+import Data.List (sort)
+import Data.Text (Text)
+import Data.Time (UTCTime (..), fromGregorian)
+import Effectful (Eff, IOE, liftIO, runEff, (:>))
+import Effectful.Dispatch.Dynamic (interpret_)
+import Effectful.State.Static.Local (State, get, modify)
+import System.Directory (createDirectoryIfMissing, doesFileExist, executable, getPermissions, setOwnerExecutable, setPermissions)
+import System.Environment (getEnvironment)
+import System.FilePath (takeDirectory, (</>))
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process.Typed (proc, readProcessStdout_, runProcess_, setEnv, setWorkingDir)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
+
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as LBS
+import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Text.IO qualified as TIO
+
+import LarpTools.Archive (runArchiveProcess)
+import LarpTools.Assert (assertContains, assertNotContains)
+import LarpTools.Fake (FakeCall (..), FakeForge, World (..), emptyWorld, runDownloadsFake, runFake, runPullsFake, runRefsFake, runReleaseWritesFake, runReleasesFake)
+import LarpTools.Files (runFilesIO)
+import LarpTools.Forge.Effect.Downloads (Downloads (..), fetchBytes, hashDownload)
+import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites (..), createRelease, deleteAsset, editRelease, uploadAsset)
+import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), Publication (..), Release (..), ReleaseId (..))
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), RepoRef, Sha, Tag (..), mkBaseUrl, mkSha, mkUserAgent, parseRepoRef, renderSha)
+import LarpTools.Git (runGitProcess)
+import LarpTools.Publish (PublishError (..), PublishFlags (..), PublishInput (..), PublishSettings (..), Step (..), runPublish)
+import LarpTools.Publish.Markup (Site (..))
+import LarpTools.Publish.NotesTest (sampleTemplate)
+import LarpTools.Publish.Numbers (NumberShift, mkNumberShift, noShift)
+import LarpTools.Publish.PlayList (mkStamp)
+import LarpTools.Release.Sha256 (renderSha256Upper, sha256Strict)
+import LarpTools.Release.Spec (loadSpec)
+import LarpTools.Repo (Push (..), Pushes (..), RepoWrites (..), fetchBranch, pushBranch, runRepoProcess, runRepoWritesProcess, writeInputsCommit)
+
+
+tests :: TestTree
+tests =
+    testGroup
+        "Publish steps (scratch repository, fake forge)"
+        [ testCase "all, dry run: every step; push and release print what they would do; nothing on the fork" scenarioDryRun
+        , testCase "check's refusals, each before anything is made; a same-tree rebuild and a release tag base are accepted" gates
+        , testCase "push and release for real: the branch on the fork at the inputs commit, the release created and read back" published
+        , testCase "--unplayed: the texts say so; push and release need it said again" scenarioUnplayed
+        , testCase "--update: the same tag's release gets the new zip and body; the branch only moves forward" updated
+        , testCase "a shader input changed: the install's compiled shaders, text files in CRLF" builtShaders
+        , testCase "a hardened branch: its PR with the fork's commits, compared from the PR's head" hardened
+        , testCase "the lead: recorded by inputs, first in the notes; a stale switch stops inputs" leadAndSwitches
+        , testCase "numbers as the host numbers them: as they are, or one up from 4065 on a mirror; an unshifted mirror is caught" numbers
+        ]
+
+
+------------------------------------------------------------------------
+-- The scenarios
+
+scenarioDryRun :: Assertion
+scenarioDryRun = withFixture $ \fx -> do
+    (printed, failure, world, calls) <- run fx (initialWorld fx) dryFlags AllSteps
+    failure @?= Nothing
+    assertContains ("git -C " <> T.pack fx.repo <> " push fork ") (T.unlines printed)
+    assertContains "release: dry run; play-20261208T035900Z on user01/larp: not there yet (push first)" (T.unlines printed)
+    [c | c@(CreatedRelease _) <- calls] @?= []
+    forkRefs <- gitOut (fx.dir </> "user01/larp.git") ["for-each-ref"]
+    forkRefs @?= ""
+    Map.member (forkRepo, BranchName "play-20261208T035900Z") world.branches @?= False
+    -- The zip: upstream's layout, the played exe, upstream's packaging,
+    -- the snapshot's linux/ with its modes, LICENSE in CRLF.
+    let zipPath = fx.out </> T.unpack zipName
+        unpacked = fx.dir </> "unpacked"
+    listing <- lines . T.unpack <$> gitText fx.dir "unzip" ["-Z1", zipPath]
+    forM_ required $ \p -> unless (p `elem` listing) $ assertFailure $ "the zip lacks " <> p
+    [p | p <- listing, any (`T.isSuffixOf` T.pack p) [".dll", ".pdb"]] @?= []
+    runProcess_ $ proc "unzip" ["-q", zipPath, "-d", unpacked]
+    BS.readFile (unpacked </> "Larp/bin/larp.exe") >>= (@?= "played-exe\n")
+    BS.readFile (unpacked </> "Larp/README.txt") >>= (@?= "official README.txt\n")
+    BS.readFile (unpacked </> "Larp/LICENSE.txt") >>= (@?= "GPL\r\nv3\r\n")
+    getPermissions (unpacked </> "Larp/linux/run.sh") >>= (@?= True) . executable
+    -- The official compiled shaders, as the base zip has them.
+    BS.readFile (unpacked </> "Larp/bin/shader-replace/d.dxil") >>= (@?= "official-only\n")
+    build <- T.filter (/= '\r') . TE.decodeUtf8 <$> BS.readFile (unpacked </> "Larp/BUILD.txt")
+    tip <- tipOf fx
+    assertContains ("Commit: " <> renderSha tip <> "\n") build
+    assertContains "Shader Cache Impact: FULL vs v1.2.6-linux-rc.1\n" build
+    assertContains "#600 Fix #77 (" build
+    install <- TE.decodeUtf8 <$> BS.readFile (unpacked </> "INSTALL-UPDATE.txt")
+    assertNotContains "](" install
+    -- The notes.
+    notes <- TE.decodeUtf8 <$> BS.readFile (fx.out </> "notes.md")
+    let web = "file://" <> T.pack fx.dir
+    assertContains ("- [#600](" <> web <> "/larpcity/larp/pulls/600) Fix [#77](" <> web <> "/larpcity/larp/issues/77) for [owner/x issue 5](https://github.com/owner/x/issues/5) (thanks bob)") notes
+    assertContains ("- [#3431](" <> web <> "/larpcity/larp/pulls/3431) Two samplers\n") notes
+    assertContains ("- [#700](" <> web <> "/larpcity/larp/pulls/700) Shadow fix, plus: Feat: fix for [#12](") notes
+    assertContains "- extra change: lone change\n" notes
+    assertContains "- [LarpCity main at " notes
+    assertNotContains "pulls/800" notes
+    assertNotContains "pulls/999" notes
+    assertContains "If shadow detail looks wrong, try `LARP_FIX600=0`" notes
+    assertNotContains "LARP_NOT_CARRIED" notes
+    assertContains ("| `" <> zipName <> "` | `") notes
+    zipSha <- renderSha256Upper . sha256Strict <$> BS.readFile zipPath
+    assertContains zipSha notes
+    -- The inputs commit: play plus the inputs folder, dated at the snapshot's time; no ref moved.
+    play <- shaOf fx.repo "user01/play"
+    parent <- shaOf fx.repo (renderSha tip <> "^")
+    parent @?= play
+    changed <- gitOut fx.repo ["diff", "--name-only", T.unpack (renderSha play), T.unpack (renderSha tip)]
+    sort (T.lines changed)
+        @?= map (".github/fork-release/" <>) ["INSTALL.md", "facts.json", "forge.env", "larp-tools.txt", "release.env"]
+    gitOut fx.repo ["log", "-1", "--format=%s %cI", T.unpack (renderSha tip)] >>= (@?= "Release inputs for play-20261208T035900Z 2026-12-08T03:59:00Z\n")
+    gitOut fx.repo ["for-each-ref", "--contains", T.unpack (renderSha tip)] >>= (@?= "")
+    recorded <- gitOut fx.repo ["show", T.unpack (renderSha tip) <> ":.github/fork-release/facts.json"]
+    assertContains ("\"commit\": \"" <> renderSha play <> "\"") recorded
+
+
+gates :: Assertion
+gates = withFixture $ \fx -> do
+    let check = (\(_, e, _, _) -> e) <$> run fx (initialWorld fx) dryFlags CheckStep
+        refused why = check >>= expectRefused why
+    play <- shaOf fx.repo "user01/play"
+    feat <- shaOf fx.repo "user01/feat"
+    installBuild fx play "dirty:abc"
+    refused "dirty:abc"
+    installBuild fx feat "clean"
+    refused "play changed since it was installed"
+    -- A rebuilt commit with play's tree is play's build.
+    tree <- gitOut fx.repo ["rev-parse", "user01/play^{tree}"]
+    other <- gitOut fx.repo ["commit-tree", "-m", "rebuilt", T.unpack (T.strip tree)]
+    installBuild fx (shaFrom (T.strip other)) "clean"
+    check >>= (@?= Nothing)
+    installBuild fx play "clean"
+    BS.writeFile (fx.play </> "bin/larp.exe") "other-exe\n"
+    refused "SHA-256 is"
+    BS.writeFile (fx.play </> "bin/larp.exe") "played-exe\n"
+    listText <- TIO.readFile fx.list
+    let withBase b = TIO.writeFile fx.list $ T.unlines $ "# list" : ("base: " <> b) : drop 2 (T.lines listText)
+    withBase "upstream/main"
+    refused "release branch"
+    withBase "upstream/release/linux-v9.9.9"
+    refused "upstream has no release tag v9.9.9-linux"
+    withBase "v1.2.6-rc.1"
+    refused "not an official Linux release"
+    withBase "v1.2.6-linux-rc.1"
+    check >>= (@?= Nothing)
+    state <- TIO.readFile (fx.out </> "publish.env")
+    assertContains "TAG=unofficial-v1.2.6-linux-rc.1.20261208T035900Z\n" state
+    assertContains "TITLE='Update for v1.2.6-linux-rc.1 (unofficial build, 2026-12-08)'\n" state
+    withBase "upstream/release/linux-v1.2.6-rc.1"
+    -- The snapshot branch or tag already on the fork.
+    (_, e, _, _) <- run fx (initialWorld fx) {branches = Map.insert (forkRepo, BranchName "play-20261208T035900Z") play (initialWorld fx).branches} dryFlags CheckStep
+    expectRefused "already on user01/larp: the branch play-20261208T035900Z" e
+    (_, e', _, _) <- run fx (initialWorld fx) {tags = Map.insert (forkRepo, Tag "unofficial-v1.2.6-linux-rc.1.20261208T035900Z") play (initialWorld fx).tags} dryFlags CheckStep
+    expectRefused "the tag unofficial-v1.2.6-linux-rc.1.20261208T035900Z" e'
+    -- The list must be what play merged.
+    appendFile fx.list "user01/extra\n"
+    refused "is not what"
+    TIO.writeFile fx.list listText
+    -- Positive control.
+    check >>= (@?= Nothing)
+
+
+published :: Assertion
+published = withFixture $ \fx -> do
+    (_, e0, w0, _) <- run fx (initialWorld fx) dryFlags CheckStep
+    e0 @?= Nothing
+    (_, e1, w1, _) <- runSteps fx w0 dryFlags [InputsStep, PackageStep, NotesStep]
+    e1 @?= Nothing
+    let real = dryFlags {dryRun = False}
+    (_, e2, _, _) <- run fx w1 real ReleaseStep
+    expectRefused "run the push step first" e2
+    (printed, e3, w3, calls) <- runSteps fx w1 real [PushStep, ReleaseStep]
+    e3 @?= Nothing
+    tip <- tipOf fx
+    forkTip <- gitOut (fx.dir </> "user01/larp.git") ["rev-parse", "refs/heads/play-20261208T035900Z"]
+    T.strip forkTip @?= renderSha tip
+    length [() | CreatedRelease _ <- calls] @?= 1
+    assertContains "release: published unofficial-v1.2.6-linux-rc.1.20261208T035900Z (id 87), read back and compared" (T.unlines printed)
+    Map.lookup (forkRepo, Tag "unofficial-v1.2.6-linux-rc.1.20261208T035900Z") w3.tags @?= Just tip
+    state <- TIO.readFile (fx.out </> "publish.env")
+    assertContains "RELEASE_ID=87\n" state
+
+
+scenarioUnplayed :: Assertion
+scenarioUnplayed = withFixture $ \fx -> do
+    let u = dryFlags {unplayed = True}
+    (printed, e, w, _) <- runSteps fx (initialWorld fx) u [CheckStep, InputsStep, PackageStep, NotesStep]
+    e @?= Nothing
+    assertContains "(not played: --unplayed)" (T.unlines printed)
+    notes <- TE.decodeUtf8 <$> BS.readFile (fx.out </> "notes.md")
+    take 2 (drop 2 $ T.lines notes) @?= ["> [!WARNING]", "> **Not tested locally yet.** This build passed its automated tests and builds, but has not been run locally yet. If you want a build known to work, use the official [LarpCity v1.2.6-linux-rc.1](file://" <> T.pack fx.dir <> "/larpcity/larp/releases/tag/v1.2.6-linux-rc.1) instead. If something goes wrong, go back as described under \"Going back\" below."]
+    (_, e1, _, _) <- run fx w dryFlags {dryRun = False} PushStep
+    expectRefused "say --unplayed to push it as such" e1
+    (_, e2, _, _) <- run fx w dryFlags {dryRun = False} ReleaseStep
+    expectRefused "say --unplayed to release it as such" e2
+    forkRefs <- gitOut (fx.dir </> "user01/larp.git") ["for-each-ref"]
+    forkRefs @?= ""
+    (_, e3, _, _) <- runSteps fx w u {dryRun = False} [PushStep, ReleaseStep]
+    e3 @?= Nothing
+
+
+updated :: Assertion
+updated = withFixture $ \fx -> do
+    let real = dryFlags {dryRun = False}
+    (_, e0, w0, _) <- run fx (initialWorld fx) real AllSteps
+    e0 @?= Nothing
+    c1 <- tipOf fx
+    -- A new release of the same snapshot is refused; --update goes on.
+    (_, e1, _, _) <- run fx w0 real CheckStep
+    expectRefused "already on user01/larp" e1
+    let up = real {update = True}
+    (printed, e2, w2, _) <- runSteps fx w0 up [CheckStep, InputsStep, PackageStep, NotesStep]
+    e2 @?= Nothing
+    assertContains "check: --update: release 87" (T.unlines printed)
+    c2 <- tipOf fx
+    parent <- shaOf fx.repo (renderSha c2 <> "^")
+    parent @?= c1
+    gitOut fx.repo ["log", "-1", "--format=%s", T.unpack (renderSha c2)] >>= (@?= "Release inputs for play-20261208T035900Z (update)\n")
+    (_, e3, _, _) <- run fx w2 real PushStep
+    expectRefused "say --update to push it as such" e3
+    (printed', e4, w4, calls) <- runSteps fx w2 up [PushStep, ReleaseStep]
+    e4 @?= Nothing
+    assertContains "release: updated unofficial-v1.2.6-linux-rc.1.20261208T035900Z (id 87): new asset 4, old asset(s) 3 deleted" (T.unlines printed')
+    [() | DeletedAsset _ (AssetId 3) <- calls] @?= [()]
+    Map.lookup (forkRepo, Tag "unofficial-v1.2.6-linux-rc.1.20261208T035900Z") w4.tags @?= Just c1
+    gitOut (fx.dir </> "user01/larp.git") ["rev-parse", "refs/heads/play-20261208T035900Z"] >>= (@?= renderSha c2) . T.strip
+    -- The branch moved on with play's tree changed: no update.
+    moved <- gitOut fx.repo ["commit-tree", "-p", T.unpack (renderSha c2), "-m", "more", "root^{tree}"]
+    let w5 = w4 {branches = Map.insert (forkRepo, BranchName "play-20261208T035900Z") (shaFrom $ T.strip moved) w4.branches}
+    (_, e5, _, _) <- run fx w5 up CheckStep
+    expectRefused "is not the tree of play-20261208T035900Z" e5
+
+
+builtShaders :: Assertion
+builtShaders = withFixtureWith (Just "shaders/replace/0123456789abcdef.compute.views") $ \fx -> do
+    (printed, e, _, _) <- runSteps fx (initialWorld fx) dryFlags [CheckStep, InputsStep, PackageStep]
+    e @?= Nothing
+    assertContains "; built compiled shaders" (T.unlines printed)
+    let unpacked = fx.dir </> "unpacked"
+    runProcess_ $ proc "unzip" ["-q", fx.out </> T.unpack zipName, "-d", unpacked]
+    BS.readFile (unpacked </> "Larp/bin/shader-replace/c.interface") >>= (@?= "c1\r\nc2\r\n")
+    BS.readFile (unpacked </> "Larp/bin/shader-replace/a.dxil") >>= (@?= "a\n")
+    doesFileExist (unpacked </> "Larp/bin/shader-replace/d.dxil") >>= (@?= False)
+    BS.readFile (fx.play </> "bin/shader-replace/c.interface") >>= (@?= "c1\nc2\n")
+
+
+hardened :: Assertion
+hardened = withFixture $ \fx -> do
+    let g = git fx.repo
+    g ["switch", "-q", "-c", "user01/harden-600", "pr600"]
+    writeFile (fx.repo </> "h1") "h1\n" >> g ["add", "h1"] >> g ["commit", "-q", "-m", "harden one"]
+    writeFile (fx.repo </> "h2") "h2\n" >> g ["add", "h2"] >> g ["commit", "-q", "-m", "harden two"]
+    g ["push", "-q", "origin", "user01/harden-600"]
+    g ["fetch", "-q", "origin"]
+    rebuildPlay fx ["upstream/main", "origin/user01/harden-600", "user01/lone"]
+    (_, e, _, _) <- runSteps fx (initialWorld fx) dryFlags [CheckStep, InputsStep]
+    e @?= Nothing
+    facts <- TIO.readFile (fx.out </> "facts.json")
+    prHead <- shaOf fx.repo "pr600"
+    hard <- shaOf fx.repo "user01/harden-600"
+    assertContains "\"hardening\": 2" facts
+    assertContains ("\"from\": \"" <> renderSha prHead <> "\"") facts
+    assertContains ("\"to\": \"" <> renderSha hard <> "\"") facts
+    -- Without the PR's local ref: refused.
+    g ["update-ref", "-d", "refs/remotes/upstream-pr/600"]
+    (_, e', _, _) <- runSteps fx (initialWorld fx) dryFlags [CheckStep, InputsStep]
+    expectRefused "no local upstream-pr/600 ref for user01/harden-600" e'
+
+
+leadAndSwitches :: Assertion
+leadAndSwitches = withFixture $ \fx -> do
+    let lead = fx.dir </> "lead-src.md"
+    writeFile lead "**Fixes a hang.** It froze and crashed.\n\nCheck `journalctl -k` and report back.\n"
+    (_, e, _, _) <- runSteps fx (initialWorld fx) dryFlags {lead = Just lead} [CheckStep, InputsStep, PackageStep, NotesStep]
+    e @?= Nothing
+    notes <- T.lines . TE.decodeUtf8 <$> BS.readFile (fx.out </> "notes.md")
+    take 4 (drop 2 notes) @?= ["**Fixes a hang.** It froze and crashed.", "", "Check `journalctl -k` and report back.", ""]
+    tip <- tipOf fx
+    gitOut fx.repo ["show", T.unpack (renderSha tip) <> ":.github/fork-release/lead.md"] >>= assertContains "**Fixes a hang.**"
+    -- The notes take the recorded lead, not a later one.
+    writeFile lead "other\n"
+    (_, e2, _, _) <- run fx (initialWorld fx) dryFlags NotesStep
+    e2 @?= Nothing
+    BS.readFile (fx.out </> "notes.md") >>= assertNotContains "other" . TE.decodeUtf8
+    -- A missing lead, a blank one, one that would notify: refused at inputs.
+    forM_ [("missing", Nothing, "--lead names no file"), ("blank", Just "\n  \n", "is blank"), ("notify", Just "see #12\n", "would notify upstream")] $ \(name, body, why) -> do
+        let path = fx.dir </> name
+        mapM_ (writeFile path) body
+        (_, e3, _, _) <- run fx (initialWorld fx) dryFlags {lead = Just path} InputsStep
+        expectRefused why e3
+    -- A stale switch: its variable is not in play.
+    writeFile fx.switches "undo 600 LARP_GONE=0 | the shadows\n"
+    (_, e4, _, _) <- run fx (initialWorld fx) dryFlags InputsStep
+    expectRefused "LARP_GONE is not in" e4
+
+
+numbers :: Assertion
+numbers = withFixture $ \fx -> do
+    let g = git fx.repo
+        write path text = writeFile (fx.repo </> path) text >> g ["add", path]
+    prs <- forM [4064, 4065, 4887 :: Int] $ \n -> do
+        g ["switch", "-q", "-c", "pr" <> show n, "root"]
+        write ("pr" <> show n) ("LARP_PR" <> show n <> " switch\n")
+        g ["commit", "-q", "-m", "pr " <> show n]
+        shaOf fx.repo ("pr" <> T.pack (show n))
+    g ["update-ref", "refs/remotes/upstream-pr/4064", "pr4064"]
+    g ["update-ref", "refs/remotes/upstream-pr/4887", "pr4887"]
+    g ["branch", "user01/plain", "pr4065"]
+    g ["push", "-q", "origin", "user01/plain"]
+    g ["switch", "-q", "-c", "user01/harden-4887", "pr4887"]
+    write "h4887" "h\n" >> g ["commit", "-q", "-m", "harden 4887"]
+    g ["push", "-q", "origin", "user01/harden-4887"]
+    g ["fetch", "-q", "origin"]
+    g ["switch", "-q", "-c", "user01/note", "root"]
+    write "note" "note\n" >> g ["commit", "-q", "-m", "Note: fix for #4070, not owner/x#4100"]
+    rebuildPlay fx ["upstream-pr/4064", "origin/user01/plain", "origin/user01/harden-4887", "user01/note"]
+    writeFile fx.switches "undo 4887 LARP_PR4887=0 | the host\n"
+    let (p4064, p4065, p4887) = case prs of
+            [a, b, c] -> (a, b, c)
+            _ -> error "three"
+        web = "file://" <> T.pack fx.dir <> "/larpcity/larp"
+        withPulls ps = (initialWorld fx) {pulls = Map.fromList [(upstreamRepo, ps)]}
+        identity = withPulls [pullOf 4064 "Edge (fixes #4064)" "alice/edge" p4064, pullOf 4065 "Plain (see #4080)" "carol/plain" p4065, pullOf 4887 "Host abort" "user01/host-abort" p4887]
+        mirror =
+            withPulls
+                [ pullOf 4064 "Edge (fixes #4064)" "github-bot/gh-4064" p4064
+                , pullOf 4065 "Wrong one" "someone/branch" p4065
+                , pullOf 4066 "Plain (see #4080)" "github-bot/gh-4065" p4065
+                , pullOf 4887 "Wrong one" "github-bot/gh-4886" p4887
+                , pullOf 4888 "Host abort" "github-bot/gh-4887" p4887
+                ]
+        notesOf shift world = do
+            g ["push", "-q", "upstream", "pr4065:refs/pull/" <> (if shift == noShift then "4065" else "4066") <> "/head"]
+            (_, e, _, calls) <- runShiftedSteps shift fx world dryFlags [CheckStep, InputsStep, PackageStep, NotesStep]
+            e @?= Nothing
+            notes <- TIO.readFile (fx.out </> "notes.md")
+            pure (notes, calls)
+    (same, _) <- notesOf noShift identity
+    assertContains ("- [#4064](" <> web <> "/pulls/4064) Edge (fixes [#4064](" <> web <> "/issues/4064))\n") same
+    assertContains ("- [#4065](" <> web <> "/pulls/4065) Plain (see [#4080](" <> web <> "/issues/4080))\n") same
+    assertContains ("- [#4887](" <> web <> "/pulls/4887) Host abort, with hardening from this fork ([1 commit](") same
+    assertContains ("- extra change: Note: fix for [#4070](" <> web <> "/issues/4070), not [owner/x issue 4100](https://github.com/owner/x/issues/4100)\n") same
+    assertContains ("the cause is [#4887](" <> web <> "/pulls/4887).") same
+    let shifted = either error id $ mkNumberShift 4065 1
+    g ["push", "-q", "upstream", ":refs/pull/4065/head"]
+    (moved, calls) <- notesOf shifted mirror
+    assertContains ("- [#4064](" <> web <> "/pulls/4064) Edge (fixes [#4064](" <> web <> "/issues/4064))\n") moved
+    assertContains ("- [#4066](" <> web <> "/pulls/4066) Plain (see [#4081](" <> web <> "/issues/4081))\n") moved
+    assertContains ("- [#4888](" <> web <> "/pulls/4888) Host abort, with hardening from this fork ([1 commit](") moved
+    assertContains ("- extra change: Note: fix for [#4071](" <> web <> "/issues/4071), not [owner/x issue 4100](https://github.com/owner/x/issues/4100)\n") moved
+    assertContains ("the cause is [#4888](" <> web <> "/pulls/4888).") moved
+    mapM_ (`assertNotContains` moved) ["pulls/4065", "pulls/4887", "issues/4080", "issues/4070", "Wrong one"]
+    [n | GotPull (ForgeNumber n) <- calls, n `elem` [4065, 4887]] @?= []
+    -- A mirror read without its shift: the head labels give it away.
+    (_, e, _, _) <- runShiftedSteps noShift fx mirror dryFlags [CheckStep, InputsStep]
+    expectRefused "mirrors another" e
+  where
+    pullOf n title label headSha =
+        PullRequest
+            { number = ForgeNumber n
+            , title
+            , body = ""
+            , author = Login (T.takeWhile (/= '/') label)
+            , state = Open
+            , draft = False
+            , head = FrozenImport headSha
+            , headLabel = label
+            , baseRef = BranchName "main"
+            , locked = False
+            , mergeable = True
+            , requestedReviewers = []
+            , labels = []
+            , url = ""
+            }
+
+
+------------------------------------------------------------------------
+-- The fixture
+
+-- | The scratch folder and what is in it.
+data Fx = Fx
+    { dir :: FilePath
+    , repo :: FilePath
+    , play :: FilePath
+    , list :: FilePath
+    , switches :: FilePath
+    , template :: FilePath
+    , out :: FilePath
+    , baseZip :: ByteString
+    , tagCommit :: Sha
+    , pr600 :: Sha
+    , pr700 :: Sha
+    , other :: Sha
+    }
+
+
+withFixture :: (Fx -> IO ()) -> IO ()
+withFixture = withFixtureWith Nothing
+
+
+-- | mk_pub's fixture; the path, if any, is a shader input user01/lone
+-- also changes.
+withFixtureWith :: Maybe FilePath -> (Fx -> IO ()) -> IO ()
+withFixtureWith shaderChange body = withSystemTempDirectory "publish" $ \dir -> do
+    let repo = dir </> "repo"
+        g = git repo
+        write path text = createDirectoryIfMissing True (takeDirectory (repo </> path)) >> writeFile (repo </> path) text
+        commit message = g ["add", "-A"] >> g ["commit", "-q", "-m", message]
+    git dir ["init", "-q", "--bare", "larpcity/larp.git"]
+    git dir ["init", "-q", "--bare", "user01/larp.git"]
+    git dir ["init", "-q", "--bare", "origin.git"]
+    git dir ["init", "-q", "-b", "root", "repo"]
+    g ["config", "user.name", "t"]
+    g ["config", "user.email", "t@t"]
+    forM_ ["linux/build.sh", "linux/common.sh", "linux/run.sh", "linux/setup.sh", "linux/tests/proton-selection.sh", "linux/tests/reexec-in-nix.sh"] $ \f -> do
+        write f ("#!/bin/sh\necho " <> f <> "\n")
+        perms <- getPermissions (repo </> f)
+        setPermissions (repo </> f) (setOwnerExecutable True perms)
+    write "linux/config.example.env" "LARP_HOME=\n"
+    write "LICENSE" "GPL\nv3\n"
+    write "docs/controls.example.ini" "[keys]\na=b\n"
+    write "docs/linux.md" "# Linux\n"
+    write "crates/larp-shader/s.rs" "s\n"
+    write "crates/larp-gpu/src/pipeline/p.rs" "p\n"
+    write "shaders/replace/0123456789abcdef.compute.views" "v1\n"
+    commit "root"
+    g ["switch", "-q", "-c", "release/linux-v1.2.6-rc.1"]
+    write "rel" "rel\n" >> commit "release"
+    g ["tag", "-a", "-m", "the release", "v1.2.6-linux-rc.1"]
+    g ["switch", "-q", "-c", "main", "root"]
+    write "crates/larp-shader/s.rs" "m\n" >> commit "main: shader change"
+    g ["switch", "-q", "-c", "pr600", "root"]
+    write "pr600" "LARP_FIX600 switch\n" >> commit "pr 600"
+    g ["switch", "-q", "-c", "pr700", "root"]
+    write "pr700" "LARP_TRY700 switch\n" >> commit "pr 700"
+    g ["switch", "-q", "-c", "user01/feat", "pr700"]
+    write "feat" "feat\n" >> commit "Feat: fix for #12 and owner/x#5, thanks @someone"
+    g ["switch", "-q", "-c", "user01/lone", "root"]
+    write "lone" "lone\n"
+    forM_ shaderChange $ \p -> write p "v2\n"
+    commit "lone change"
+    g ["switch", "-q", "-c", "user01/other", "root"]
+    write "other" "other\n" >> commit "other change"
+    g ["remote", "add", "upstream", dir </> "larpcity/larp.git"]
+    g ["remote", "add", "origin", dir </> "origin.git"]
+    g ["remote", "add", "fork", dir </> "user01/larp.git"]
+    g ["push", "-q", "upstream", "release/linux-v1.2.6-rc.1", "main", "v1.2.6-linux-rc.1"]
+    g ["push", "-q", "origin", "user01/other"]
+    g ["fetch", "-q", "upstream"]
+    g ["fetch", "-q", "origin"]
+    g ["update-ref", "refs/remotes/upstream-pr/600", "pr600"]
+    g ["update-ref", "refs/remotes/upstream-pr/700", "pr700"]
+    g ["update-ref", "refs/remotes/upstream-pr/800", "main"]
+    tagCommit <- shaOf repo "v1.2.6-linux-rc.1^{commit}"
+    pr600 <- shaOf repo "pr600"
+    pr700 <- shaOf repo "pr700"
+    other <- shaOf repo "user01/other"
+    -- The played install.
+    let play = dir </> "Larp-play"
+        file path bytes = createDirectoryIfMissing True (takeDirectory path) >> BS.writeFile path bytes
+    file (play </> "bin/larp.exe") "played-exe\n"
+    file (play </> "bin/larp.pdb") "pdb\n"
+    file (play </> "bin/dlss/nvngx.dll") "dll\n"
+    file (play </> "bin/msvcp140.dll") "dll\n"
+    file (play </> "bin/shader-replace/a.dxil") "a\n"
+    file (play </> "bin/shader-replace/heap-2097152/b.views") "b\n"
+    file (play </> "bin/shader-replace/c.interface") "c1\nc2\n"
+    -- The base release's UPDATE zip.
+    let z = dir </> "basezip"
+    forM_ ["README.txt", "README-LINUX.txt", "configure.cmd", "series-x.cmd", "series-s.cmd", "bin/configure.ps1", "bin/launch.ps1"] $ \f ->
+        file (z </> "Larp" </> f) ("official " <> TE.encodeUtf8 (T.pack f) <> "\n")
+    file (z </> "Larp/bin/larp.exe") "official-exe\n"
+    file (z </> "Larp/bin/shader-replace/a.dxil") "official-a\n"
+    file (z </> "Larp/bin/shader-replace/d.dxil") "official-only\n"
+    file (z </> "Larp/bin/shader-replace/heap-2097152/b.views") "official b\r\n"
+    file (z </> "Larp/BUILD.txt") ("LarpCity v1.2.6-linux-rc.1\r\nCommit: " <> TE.encodeUtf8 (renderSha tagCommit) <> "\r\n")
+    file (z </> "INSTALL-UPDATE.txt") "official install\n"
+    runProcess_ $ setWorkingDir z $ proc "zip" ["-q", "-r", dir </> "base.zip", "Larp", "INSTALL-UPDATE.txt"]
+    baseZip <- BS.readFile (dir </> "base.zip")
+    let list = dir </> "list"
+        switches = dir </> "switches"
+        template = dir </> "INSTALL.md"
+    writeFile switches "# the help-test switches\nundo 600 LARP_FIX600=0 | shadow detail\ntry 700 LARP_TRY700=1 | turns on the new shadow filter | blocky shadow edges\nundo 999 LARP_NOT_CARRIED=0 | the sky\n"
+    writeFile template (T.unpack sampleTemplate)
+    let fx = Fx {dir, repo, play, list, switches, template, out = dir </> "out", baseZip, tagCommit, pr600, pr700, other}
+    rebuildPlay fx ["upstream/main", "upstream-pr/600", "user01/feat", "user01/lone", "origin/user01/other"]
+    body fx
+
+
+-- | Play rebuilt from the base with these merges, the list and the
+-- played install's BUILD.txt to match.
+rebuildPlay :: Fx -> [String] -> IO ()
+rebuildPlay fx refs = do
+    let g = git fx.repo
+    exists <- gitOut fx.repo ["branch", "--list", "user01/play"]
+    if T.null exists
+        then g ["switch", "-q", "-c", "user01/play", "upstream/release/linux-v1.2.6-rc.1"]
+        else g ["switch", "-q", "user01/play"] >> g ["reset", "-q", "--hard", "upstream/release/linux-v1.2.6-rc.1"]
+    forM_ refs $ \r -> g ["merge", "-q", "--no-ff", "--no-edit", "-m", "Merge " <> r <> " Into user01/play", r]
+    writeFile fx.list $ unlines $ "# list" : "base: upstream/release/linux-v1.2.6-rc.1" : refs
+    play <- shaOf fx.repo "user01/play"
+    installBuild fx play "clean"
+
+
+-- | The played install's BUILD.txt, as install-play.sh writes it.
+installBuild :: Fx -> Sha -> Text -> IO ()
+installBuild fx commit state = do
+    exe <- BS.readFile (fx.play </> "bin/larp.exe")
+    writeFile (fx.play </> "BUILD.txt") $
+        T.unpack $
+            T.unlines
+                [ "larp user01/play " <> renderSha commit <> " " <> state <> " - built 2026-12-08 01:54:28 EST"
+                , "bin/larp.exe SHA-256 " <> T.toLower (renderSha256Upper $ sha256Strict exe)
+                , "Overlaid on: larp v1.1.6"
+                ]
+
+
+-- | The fake forge: upstream's tag, release (its UPDATE zip and checksum
+-- file served), and pull requests (one from our branch user01/other, a
+-- decoy from another user's branch named user01/lone).
+initialWorld :: Fx -> World
+initialWorld fx =
+    emptyWorld
+        { tags = Map.fromList [((upstreamRepo, Tag "v1.2.6-linux-rc.1"), fx.tagCommit)]
+        , releases = Map.fromList [(upstreamRepo, [release])]
+        , downloads = Map.fromList [(url zipAsset, fx.baseZip), (url "SHA256SUMS.txt", sums)]
+        , pulls =
+            Map.fromList
+                [
+                    ( upstreamRepo
+                    ,
+                        [ pull 600 "Fix #77 for owner/x#5 (thanks @bob)" "alice" "fix-600" fx.pr600
+                        , pull 700 "Shadow fix" "carol" "shadow" fx.pr700
+                        , pull 3431 "Two samplers" "user01" "user01/other" fx.other
+                        , pull 999 "Decoy" "mallory" "user01/lone" fx.other
+                        ]
+                    )
+                ]
+        , user = Right (Login "user01")
+        }
+  where
+    zipAsset = "larp-v1.2.6-linux-rc.1-linux-UPDATE.zip"
+    sums = TE.encodeUtf8 $ renderSha256Upper (sha256Strict fx.baseZip) <> "  " <> zipAsset <> "\n"
+    url name = "https://forge.test/larpcity/larp/releases/download/v1.2.6-linux-rc.1/" <> name
+    release =
+        Release
+            { releaseId = ReleaseId 86
+            , tag = Tag "v1.2.6-linux-rc.1"
+            , target = "release/linux-v1.2.6-rc.1"
+            , title = "v1.2.6-linux-rc.1"
+            , body = ""
+            , author = Login "maintainer"
+            , publication = Published
+            , channel = PreRelease
+            , assets = [Asset {assetId = AssetId i, name = AssetName n, size = 1, download = url n} | (i, n) <- [(1, zipAsset), (2, "SHA256SUMS.txt")]]
+            }
+    pull :: Integer -> Text -> Text -> Text -> Sha -> PullRequest
+    pull n title author branch headSha =
+        PullRequest
+            { number = ForgeNumber (fromInteger n)
+            , title
+            , body = ""
+            , author = Login author
+            , state = Open
+            , draft = False
+            , head = FromBranch BranchHead {repo = upstreamRepo, branch = BranchName branch, sha = headSha}
+            , headLabel = author <> ":" <> branch
+            , baseRef = BranchName "main"
+            , locked = False
+            , mergeable = True
+            , requestedReviewers = []
+            , labels = []
+            , url = ""
+            }
+
+
+upstreamRepo, forkRepo :: RepoRef
+upstreamRepo = either (error . T.unpack) id $ parseRepoRef "larpcity/larp"
+forkRepo = either (error . T.unpack) id $ parseRepoRef "user01/larp"
+
+
+zipName :: Text
+zipName = "larp-unofficial-v1.2.6-linux-rc.1.20261208T035900Z-UPDATE.zip"
+
+
+-- | Every path the old fixture's zip carried.
+required :: [FilePath]
+required =
+    [ "Larp/bin/configure.ps1"
+    , "Larp/bin/larp.exe"
+    , "Larp/bin/launch.ps1"
+    , "Larp/controls.example.ini"
+    , "Larp/configure.cmd"
+    , "Larp/series-x.cmd"
+    , "Larp/series-s.cmd"
+    , "Larp/README-LINUX.txt"
+    , "Larp/README.txt"
+    , "Larp/linux/build.sh"
+    , "Larp/linux/common.sh"
+    , "Larp/linux/config.example.env"
+    , "Larp/linux/run.sh"
+    , "Larp/linux/setup.sh"
+    , "Larp/linux/tests/proton-selection.sh"
+    , "Larp/linux/tests/reexec-in-nix.sh"
+    , "Larp/docs/linux.md"
+    , "Larp/LICENSE.txt"
+    , "INSTALL-UPDATE.txt"
+    , "Larp/BUILD.txt"
+    , "Larp/bin/shader-replace/a.dxil"
+    , "Larp/bin/shader-replace/heap-2097152/b.views"
+    ]
+
+
+-- | A dry run at the fixture's time, played.
+dryFlags :: PublishFlags
+dryFlags = PublishFlags {unplayed = False, update = False, lead = Nothing, time = either (error . T.unpack) Just $ mkStamp "20261208T035900Z", dryRun = True}
+
+
+------------------------------------------------------------------------
+-- Running
+
+-- | One step on the world; what it printed, how it ended, the world
+-- after, the forge calls.
+run :: Fx -> World -> PublishFlags -> Step -> IO ([Text], Maybe PublishError, World, [FakeCall])
+run = runShifted noShift
+
+
+-- | 'run' on a host that numbers imports so.
+runShifted :: NumberShift -> Fx -> World -> PublishFlags -> Step -> IO ([Text], Maybe PublishError, World, [FakeCall])
+runShifted numberShift fx world flags' step = do
+    spec <- loadSpec "spec/releases.toml" >>= either (fail . T.unpack) pure
+    base <- either (fail . T.unpack) pure $ mkBaseUrl "https://forge.test"
+    let settings =
+            PublishSettings
+                { site = Site {web = "file://" <> T.pack fx.dir, upstream = upstreamRepo, fork = forkRepo, shift = numberShift}
+                , baseUrl = base
+                , hostId = HostId "test"
+                , agent = either (error . T.unpack) id $ mkUserAgent "larp-tools/0.1.0"
+                , gitUser = Login "user01"
+                , forkRemote = "fork"
+                , pushAuth = Nothing
+                , repo = fx.repo
+                , out = fx.out
+                , listFile = fx.list
+                , templateFile = fx.template
+                , switchesFile = fx.switches
+                , playDir = Just fx.play
+                , playBranch = BranchName "user01/play"
+                , owner = "user01"
+                , terms = []
+                , baseZip = Nothing
+                , toolVersion = "test"
+                , spec
+                }
+        input = PublishInput {step, flags = flags', settings, now = UTCTime (fromGregorian 2026 12 10) 0}
+    ((printed, failure), world', calls) <-
+        runEff
+            . runFake world
+            . runDownloadsDisk
+            . runReleasesFake
+            . runRefsFake
+            . runPullsFake
+            . runReleaseWritesDisk
+            . runArchiveProcess
+            . runFilesIO
+            . runRepoWritesSynced fx.repo
+            . runRepoProcess fx.repo []
+            . runGitProcess []
+            $ runPublish input
+    pure (printed, failure, world', calls)
+
+
+-- | A refusal whose message holds the text.
+expectRefused :: Text -> Maybe PublishError -> Assertion
+expectRefused why = \case
+    Just (Refused msg) -> assertContains why msg
+    got -> assertFailure $ "expected a refusal naming " <> show why <> ", got " <> show got
+
+
+-- | Steps in order on a world, stopping at the first failure.
+runSteps :: Fx -> World -> PublishFlags -> [Step] -> IO ([Text], Maybe PublishError, World, [FakeCall])
+runSteps = runShiftedSteps noShift
+
+
+-- | 'runSteps' on a host that numbers imports so.
+runShiftedSteps :: NumberShift -> Fx -> World -> PublishFlags -> [Step] -> IO ([Text], Maybe PublishError, World, [FakeCall])
+runShiftedSteps numberShift fx world flags' = \case
+    [] -> pure ([], Nothing, world, [])
+    s : rest -> do
+        (printed, e, world', calls) <- runShifted numberShift fx world flags' s
+        case e of
+            Just _ -> pure (printed, e, world', calls)
+            Nothing -> do
+                (more, e', world'', calls') <- runShiftedSteps numberShift fx world' flags' rest
+                pure (printed <> more, e', world'', calls <> calls')
+
+
+-- | The real repository writes; a push also moves the fake forge's
+-- branch, as the forge sees a push.
+runRepoWritesSynced :: (IOE :> es, State World :> es) => FilePath -> Eff (RepoWrites : es) a -> Eff es a
+runRepoWritesSynced repo = interpret_ $ \case
+    WriteInputsCommit c -> runRepoWritesProcess PushesSent repo [] $ writeInputsCommit c
+    FetchBranch remote branch -> runRepoWritesProcess PushesSent repo [] $ fetchBranch remote branch
+    PushBranch p -> do
+        result <- runRepoWritesProcess PushesSent repo [] $ pushBranch p
+        when (result == Right ()) $ modify $ \w -> w {branches = Map.insert (forkRepo, p.branch) p.commit w.branches}
+        pure result
+
+
+-- | The fake forge's release writes; an upload reads the zip from disk.
+runReleaseWritesDisk :: (IOE :> es, FakeForge es) => Eff (ReleaseWrites : es) a -> Eff es a
+runReleaseWritesDisk = interpret_ $ \case
+    CreateRelease repo new -> runReleaseWritesFake $ createRelease repo new
+    UploadAsset repo rid name file -> do
+        bytes <- liftIO $ BS.readFile file
+        modify $ \w -> w {files = Map.insert file bytes w.files}
+        runReleaseWritesFake $ uploadAsset repo rid name file
+    DeleteAsset repo rid aid -> runReleaseWritesFake $ deleteAsset repo rid aid
+    EditRelease repo rid edit -> runReleaseWritesFake $ editRelease repo rid edit
+
+
+-- | The fake forge's downloads; a download to a file writes the disk.
+runDownloadsDisk :: (IOE :> es, FakeForge es) => Eff (Downloads : es) a -> Eff es a
+runDownloadsDisk = interpret_ $ \case
+    DownloadToFile url path -> do
+        world :: World <- get
+        case Map.lookup (renderDownloadUrl url) world.downloads of
+            Nothing -> pure $ Left $ DownloadStatus (renderDownloadUrl url) 404
+            Just bytes -> liftIO (BS.writeFile path bytes) >> pure (Right ())
+    FetchBytes url limit -> runDownloadsFake $ fetchBytes url limit
+    HashDownload url -> runDownloadsFake $ hashDownload url
+
+
+------------------------------------------------------------------------
+-- git
+
+git :: FilePath -> [String] -> IO ()
+git dir args = do
+    env <- gitEnv
+    runProcess_ $ setEnv env $ setWorkingDir dir $ proc "git" args
+
+
+gitOut :: FilePath -> [String] -> IO Text
+gitOut dir args = do
+    env <- gitEnv
+    TE.decodeUtf8 . LBS.toStrict <$> readProcessStdout_ (setEnv env $ setWorkingDir dir $ proc "git" args)
+
+
+gitText :: FilePath -> FilePath -> [String] -> IO Text
+gitText dir program args = TE.decodeUtf8 . LBS.toStrict <$> readProcessStdout_ (setWorkingDir dir $ proc program args)
+
+
+-- | This process's environment, with no user or system git config and a
+-- fixed identity.
+gitEnv :: IO [(String, String)]
+gitEnv = do
+    env <- getEnvironment
+    let fixed =
+            [ ("GIT_CONFIG_NOSYSTEM", "1")
+            , ("GIT_CONFIG_GLOBAL", "/dev/null")
+            , ("GIT_AUTHOR_NAME", "t")
+            , ("GIT_AUTHOR_EMAIL", "t@t")
+            , ("GIT_COMMITTER_NAME", "t")
+            , ("GIT_COMMITTER_EMAIL", "t@t")
+            ]
+    pure $ fixed <> filter ((`notElem` map fst fixed) . fst) env
+
+
+shaOf :: FilePath -> Text -> IO Sha
+shaOf dir ref = shaFrom . T.strip <$> gitOut dir ["rev-parse", T.unpack ref]
+
+
+shaFrom :: Text -> Sha
+shaFrom = either (error . T.unpack) id . mkSha
+
+
+-- | The inputs commit the last inputs step recorded.
+tipOf :: Fx -> IO Sha
+tipOf fx = do
+    state <- T.lines <$> TIO.readFile (fx.out </> "publish.env")
+    case [c | l <- state, Just c <- [T.stripPrefix "COMMIT=" l], not (T.null c)] of
+        c : _ -> pure $ shaFrom c
+        [] -> assertFailure "no COMMIT in publish.env"

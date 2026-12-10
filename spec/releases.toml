@@ -66,3 +66,19 @@ label = "partial-or-full"
 # Where the snapshot's inputs commit keeps the release's inputs. An update
 # of a release requires play's tree unchanged everywhere else.
 inputs-dir = ".github/fork-release"
+# What the compiled shaders are made from (apps/larp/build.rs compiles
+# shaders/replace with the defines and dxc lookup in build_support/): when
+# none of these differs from the base release, the snapshot's UPDATE zip
+# keeps the base release's compiled shaders as they are.
+shader-inputs = ["shaders", "apps/larp/build.rs", "apps/larp/build_support"]
+# Files under Larp/ that the snapshot's UPDATE zip takes from the base
+# release's own UPDATE zip: upstream's packaging, not in the source tree.
+packaging = [
+  "README.txt",
+  "README-LINUX.txt",
+  "configure.cmd",
+  "series-x.cmd",
+  "series-s.cmd",
+  "bin/configure.ps1",
+  "bin/launch.ps1",
+]

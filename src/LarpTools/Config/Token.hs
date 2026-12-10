@@ -1,12 +1,17 @@
 {- | The forge token. 'Token' has no 'Show', 'Eq' or JSON instance and no
-accessor: its only use is 'authorization', a request header that req
-redacts when a request is shown, so the token cannot reach output, logs
-or error text by accident.
+accessor. It has two uses: 'authorization', a request header that req
+redacts when a request is shown, and 'gitAuth', the header a git push to
+the forge sends ('GitAuth', with no instances either, reaches git only
+through 'gitAuthEnvironment', the push's environment). So the token
+cannot reach output, logs, argv or error text by accident.
 -}
 module LarpTools.Config.Token
     ( Token
     , tokenFromBytes
     , authorization
+    , GitAuth
+    , gitAuth
+    , gitAuthEnvironment
     , EnvVar (..)
     , TokenOrigin (..)
     , renderTokenOrigin
@@ -25,6 +30,7 @@ import System.Exit (ExitCode (..))
 import System.Process.Typed (nullStream, proc, readProcessStdout, setStderr, setStdin)
 
 import Data.ByteString qualified as BS
+import Data.ByteString.Base64 qualified as Base64
 import Data.ByteString.Lazy qualified as LBS
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -43,6 +49,27 @@ tokenFromBytes = Token
 -- shown request.
 authorization :: Token -> Option scheme
 authorization (Token t) = headerRedacted "Authorization" ("token " <> t)
+
+
+-- | What a git push to the forge sends: an @Authorization: Basic@ header
+-- (the user and the token) for URLs under the forge's web root.
+data GitAuth = GitAuth Text ByteString
+
+
+-- | The push credentials for a forge (its web root, no trailing slash)
+-- and the user the token belongs to.
+gitAuth :: Text -> Text -> Token -> GitAuth
+gitAuth root user (Token t) = GitAuth root $ "Authorization: Basic " <> Base64.encode (TE.encodeUtf8 user <> ":" <> t)
+
+
+-- | The variables that give git the header for the forge's URLs only
+-- (@http.<root>/.extraHeader@), for a push's environment, never argv.
+gitAuthEnvironment :: GitAuth -> [(String, String)]
+gitAuthEnvironment (GitAuth root header) =
+    [ ("GIT_CONFIG_COUNT", "1")
+    , ("GIT_CONFIG_KEY_0", "http." <> T.unpack root <> "/.extraHeader")
+    , ("GIT_CONFIG_VALUE_0", T.unpack $ TE.decodeLatin1 header)
+    ]
 
 
 -- | The name of an environment variable, such as @LARP_TOKEN@.

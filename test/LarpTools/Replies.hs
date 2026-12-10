@@ -60,9 +60,9 @@ pullReply p =
         , "html_url" .= p.url
         , "base" .= object ["ref" .= p.baseRef.unBranchName]
         , "head" .= case p.head of
-            FromBranch b -> object ["ref" .= b.branch.unBranchName, "sha" .= renderSha b.sha, "repo" .= repo b.repo]
-            FrozenImport sha -> object ["ref" .= ("refs/pull/" <> T.pack (show p.number.unForgeNumber) <> "/head"), "sha" .= renderSha sha]
-            HeadRepoGone branch sha -> object ["ref" .= branch.unBranchName, "sha" .= renderSha sha, "repo" .= Aeson.Null]
+            FromBranch b -> object ["ref" .= b.branch.unBranchName, "sha" .= renderSha b.sha, "repo" .= repo b.repo, "label" .= p.headLabel]
+            FrozenImport sha -> object ["ref" .= ("refs/pull/" <> T.pack (show p.number.unForgeNumber) <> "/head"), "sha" .= renderSha sha, "label" .= p.headLabel]
+            HeadRepoGone branch sha -> object ["ref" .= branch.unBranchName, "sha" .= renderSha sha, "repo" .= Aeson.Null, "label" .= p.headLabel]
         ]
   where
     repo r = object ["owner" .= object ["login" .= r.owner.unOwner], "name" .= r.name.unRepoName]

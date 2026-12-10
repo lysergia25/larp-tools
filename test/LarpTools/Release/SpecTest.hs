@@ -52,6 +52,8 @@ tests =
             spec.checksumSources @?= SumsFileKind :| [BodyLineKind]
             spec.buildTxt.headerLines @?= 2
             spec.inputsDir @?= ".github/fork-release"
+            spec.shaderInputs @?= "shaders" :| ["apps/larp/build.rs", "apps/larp/build_support"]
+            toList spec.packaging @?= ["README.txt", "README-LINUX.txt", "configure.cmd", "series-x.cmd", "series-s.cmd", "bin/configure.ps1", "bin/launch.ps1"]
         , testCase "an unknown key, an unknown label and a source kind are refused, naming them" $ do
             text <- T.readFile "spec/releases.toml"
             unknown <- assertLeft $ parseSpec $ text <> "\n[extra]\nx = 1\n"

@@ -22,6 +22,13 @@ token-from = ["env", "zshrc-local"]
 # makes our releases, whose read-back checks their author. Default: the
 # fork's owner.
 # git-user = "user01"
+# Optional; `publish` needs it. The local larp checkout's git remote of the
+# fork: `publish push` pushes the snapshot branch there.
+fork-remote = "exzotik"
+# Optional. How the host numbers pull requests and issues imported from
+# GitHub (as local upstream-pr/N refs, harden-N branches and imported
+# text write them): from `from` on, `by` higher. None: the same numbers.
+# number-shift = { from = 4065, by = 1 }
 
 [hosts.exzotik.repos]
 # Where pull requests go.
@@ -34,6 +41,8 @@ url = "https://git.gtahub.st"
 token-env = "GTAHUB_TOKEN"
 token-from = ["env", "zshrc-local"]
 git-user = "Lysergia"
+fork-remote = "gtahub"
+number-shift = { from = 4065, by = 1 }
 
 [hosts.gtahub.repos]
 upstream = "gamingwithhomie69/larpcity"
@@ -47,3 +56,27 @@ fork = "Lysergia/larpcity"
 # here, never in the repository.
 [review]
 privacy-terms = ["Private/", "/home/", "Co-Authored-By", ".secret\\b"]
+
+# Needed by `publish`, which refuses to run without it. This machine's
+# paths (absolute), so keep the real table in the local config only.
+[publish]
+# The larp checkout play is built in.
+repo = "/path/to/larp"
+# play-branches.txt: the base: line, then the refs play merges.
+play-list = "/path/to/play-branches.txt"
+# The install text's template (INSTALL.md), with its placeholders.
+install-template = "/path/to/INSTALL.md"
+# The help-test settings (switches.txt).
+switches = "/path/to/switches.txt"
+# Optional: the played install (--play overrides it).
+# played-install = "/path/to/Larp-play"
+# Optional: the out folder (--out overrides it).
+# out = "/path/to/state/publish"
+# The owner part of our branch names (<owner>/harden-<N>) and the login of
+# our pull requests upstream.
+branch-owner = "user01"
+# Optional. Default: <branch-owner>/play.
+# play-branch = "user01/play"
+# Optional: text the release's public texts must not hold, matched as
+# privacy terms are (outside the host's own URLs).
+# public-text-terms = ["Private/"]

@@ -77,6 +77,7 @@ pull n author state headSha mergeable =
         , state
         , draft = False
         , head = FromBranch BranchHead {repo = upstream, branch = BranchName "topic", sha = headSha}
+        , headLabel = ""
         , baseRef = BranchName "main"
         , locked = False
         , mergeable

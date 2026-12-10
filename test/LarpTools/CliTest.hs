@@ -32,6 +32,7 @@ import LarpTools.Cli
     , FetchBaseOptions (..)
     , Invocation (..)
     , Parsed (..)
+    , PublishOptions (..)
     , PullOpenOptions (..)
     , PullReadyOptions (..)
     , ReleaseAction (..)
@@ -62,6 +63,8 @@ import LarpTools.Forge.Types
     , renderShaPrefix
     )
 import LarpTools.Log (Verbosity (..))
+import LarpTools.Publish (Step (..))
+import LarpTools.Publish.PlayList (mkStamp, renderStamp, stampAt)
 import LarpTools.Release.Spec (AssetKind (..))
 
 
@@ -164,12 +167,26 @@ table =
         , plain $ ReviewDismiss $ ReviewDismissOptions (ForgeNumber 12) (ReviewId 6495) "m.md" True
         )
     , (["review", "dismiss", "-d", "--message=m", "3", "4", "-c", "x.toml"], (plain $ ReviewDismiss $ ReviewDismissOptions (ForgeNumber 3) (ReviewId 4) "m" True) {configFile = Just "x.toml"})
+    , (["publish", "all"], plain $ Publish publishDefaults)
+    ,
+        ( ["publish", "--host", "gtahub", "--dry-run", "--unplayed", "--update", "--time", "20261210T053921Z", "--lead", "l.md", "--out", "o", "--play", "/p", "--list", "b.txt", "--base-zip", "z.zip", "check"]
+        , (plain $ Publish publishDefaults {step = CheckStep, unplayed = True, update = True, snapshotTime = Just stamp, lead = Just "l.md", out = Just "o", play = Just "/p", list = Just "b.txt", baseZip = Just "z.zip", dryRun = True})
+            { selectedHost = Just $ HostId "gtahub"
+            }
+        )
+    , (["pub", "-d", "release"], plain $ Publish publishDefaults {step = ReleaseStep, dryRun = True})
     ]
   where
     plain = Invocation Nothing Nothing Quiet
     shared = Invocation (Just "x.toml") (Just $ HostId "k") Verbose
     releaseFlags = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
     releaseOptions = ReleaseOptions (Tag "t") "T" "n.md" "z.zip" (full sha) Nothing
+    stamp = known "stamp" $ mkStamp "20261210T053921Z"
+
+
+-- | @publish all@ with no flags.
+publishDefaults :: PublishOptions
+publishDefaults = PublishOptions AllSteps False False Nothing Nothing Nothing Nothing Nothing Nothing False
 
 
 -- | Every mode, groups included: @--help@ and @-?@ print help and
@@ -212,6 +229,7 @@ modePaths =
     , ["review", "post"]
     , ["review", "request"]
     , ["review", "dismiss"]
+    , ["publish"]
     , ["pr"]
     , ["pr", "open"]
     , ["pr", "ready"]
@@ -249,6 +267,9 @@ refusals =
     , refused "review post: nothing" "usage" ["review", "post"]
     , refused "review post: one argument too many" "extra" (post ["c.json", "extra"])
     , refused "--allow not empty" "--allow" (post ["--allow", ""])
+    , refused "publish STEP is one of the steps" "STEP" ["publish", "everything"]
+    , refused "publish needs a STEP" "usage" ["publish", "--dry-run"]
+    , refused "--time is a stamp" "--time" ["publish", "--time", "2026-12-10", "all"]
     , refused "--only full or update" "--only" (fetch ["--only", "both"])
     , refused "--upstream owner/name" "--upstream" (fetch ["--upstream", "nope"])
     , refused "--into is needed" "--into" ["fetch-base", "v1"]
@@ -366,6 +387,18 @@ commands =
                 <*> Gen.bool
         , fmap ReviewDismiss $
             ReviewDismissOptions <$> numbers <*> (ReviewId <$> Gen.integral (Range.linear 1 100000)) <*> files <*> Gen.bool
+        , fmap Publish $
+            PublishOptions
+                <$> Gen.element [minBound .. maxBound]
+                <*> Gen.bool
+                <*> Gen.bool
+                <*> Gen.maybe files
+                <*> Gen.maybe (stampAt <$> times)
+                <*> Gen.maybe files
+                <*> Gen.maybe files
+                <*> Gen.maybe files
+                <*> Gen.maybe files
+                <*> Gen.bool
         ]
   where
     numbers = ForgeNumber <$> Gen.integral (Range.linear 1 100000)
@@ -460,7 +493,28 @@ render invocation = case invocation.command of
             <> ["--message", o.messageFile]
             <> ["--dry-run" | o.dryRun]
             <> [number o.number, show o.review.unReviewId]
+    Publish o ->
+        ["publish"]
+            <> common
+            <> ["--unplayed" | o.unplayed]
+            <> ["--update" | o.update]
+            <> opt "--lead" o.lead
+            <> opt "--time" (T.unpack . renderStamp <$> o.snapshotTime)
+            <> opt "--out" o.out
+            <> opt "--play" o.play
+            <> opt "--list" o.list
+            <> opt "--base-zip" o.baseZip
+            <> ["--dry-run" | o.dryRun]
+            <> [stepWord o.step]
   where
+    stepWord = \case
+        CheckStep -> "check"
+        InputsStep -> "inputs"
+        PackageStep -> "package"
+        NotesStep -> "notes"
+        PushStep -> "push"
+        ReleaseStep -> "release"
+        AllSteps -> "all"
     common =
         opt "--config" invocation.configFile
             <> opt "--host" (T.unpack . (.unHostId) <$> invocation.selectedHost)

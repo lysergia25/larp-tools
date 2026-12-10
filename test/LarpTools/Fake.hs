@@ -36,6 +36,7 @@ module LarpTools.Fake
 import Control.Applicative ((<|>))
 import Data.ByteString (ByteString)
 import Data.Either (fromRight)
+import Data.List (isPrefixOf)
 import Data.Map.Strict (Map)
 import Data.Maybe (listToMaybe)
 import Data.Set (Set)
@@ -430,6 +431,7 @@ runPullWritesFake = interpret_ $ \case
                                 , state = Open
                                 , draft = readsAsDraft world title
                                 , head = FromBranch BranchHead {repo = fork, branch = new.headBranch, sha = tip}
+                                , headLabel = ""
                                 , baseRef = new.base
                                 , locked = False
                                 , mergeable = True
@@ -781,6 +783,29 @@ runFilesFake = interpret_ $ \case
                 modify $ \w -> w {files = Map.insert to bytes $ Map.delete from w.files}
                 pure $ Right ()
     RemoveFile path -> modify $ \w -> w {files = Map.delete path w.files}
+    ReadBytes path -> withFile path Right
+    WriteBytes path bytes _ -> do
+        modify $ \w -> w {files = Map.insert path bytes w.files}
+        pure $ Right ()
+    CopyFileTo from to -> do
+        world :: World <- get
+        case Map.lookup from world.files of
+            Nothing -> pure $ Left $ FileFailure from "does not exist"
+            Just bytes -> do
+                modify $ \w -> w {files = Map.insert to bytes w.files}
+                pure $ Right ()
+    ListFiles dir -> do
+        world :: World <- get
+        pure $ Right [drop (length dir + 1) path | path <- Map.keys world.files, (dir <> "/") `isPrefixOf` path]
+    MakeDirectory dir -> do
+        modify $ \w -> w {dirs = Set.insert dir w.dirs}
+        pure $ Right ()
+    RemoveTree dir ->
+        modify $ \w ->
+            w
+                { files = Map.filterWithKey (\path _ -> not ((dir <> "/") `isPrefixOf` path)) w.files
+                , dirs = Set.filter (\d -> d /= dir && not ((dir <> "/") `isPrefixOf` d)) w.dirs
+                }
   where
     withFile path use = do
         world :: World <- get

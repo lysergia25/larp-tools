@@ -11,6 +11,7 @@ module LarpTools.Forge.Effect.ReleaseWrites
     , deleteAsset
     , editRelease
     , runReleaseWritesHttp
+    , runReleaseWritesRefused
     ) where
 
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
@@ -18,7 +19,7 @@ import Effectful.Dispatch.Dynamic (interpret_, send)
 
 import Data.Text qualified as T
 
-import LarpTools.Forge.Error (ApiFailure)
+import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http (Client, deleteOne, patchOne, postOne, uploadOne)
 import LarpTools.Forge.Release (Asset, AssetId (..), AssetName (..), NewRelease, Release, ReleaseEdit, ReleaseId (..))
 import LarpTools.Forge.Types (ApiPath, RepoRef, apiPath, repoSegments)
@@ -70,6 +71,17 @@ runReleaseWritesHttp client = interpret_ $ \case
         deleteOne client (assetsPath repo release [T.pack $ show asset.unAssetId])
     EditRelease repo release edit ->
         patchOne client (releasesPath repo [T.pack $ show release.unReleaseId]) (encodeReleaseEdit edit) decodeRelease
+
+
+-- | Send nothing: every write is refused, for a dry run.
+runReleaseWritesRefused :: Eff (ReleaseWrites : es) a -> Eff es a
+runReleaseWritesRefused = interpret_ $ \case
+    CreateRelease repo _ -> pure $ Left $ refused $ releasesPath repo []
+    UploadAsset repo release _ _ -> pure $ Left $ refused $ assetsPath repo release []
+    DeleteAsset repo release asset -> pure $ Left $ refused $ assetsPath repo release [T.pack $ show asset.unAssetId]
+    EditRelease repo release _ -> pure $ Left $ refused $ releasesPath repo [T.pack $ show release.unReleaseId]
+  where
+    refused path = Forbidden path "dry run: no write is sent"
 
 
 releasesPath :: RepoRef -> [T.Text] -> ApiPath

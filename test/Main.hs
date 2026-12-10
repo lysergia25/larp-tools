@@ -13,6 +13,13 @@ import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
 import LarpTools.GitTest qualified
+import LarpTools.Publish.ChangesTest qualified
+import LarpTools.Publish.GoldenTest qualified
+import LarpTools.Publish.MarkupTest qualified
+import LarpTools.Publish.NotesTest qualified
+import LarpTools.Publish.PlayListTest qualified
+import LarpTools.Publish.StepsTest qualified
+import LarpTools.PublishTest qualified
 import LarpTools.Pull.DraftTest qualified
 import LarpTools.Pull.OpenTest qualified
 import LarpTools.Release.ChecksumTest qualified
@@ -53,4 +60,11 @@ main =
             , LarpTools.Release.ChecksumTest.tests
             , LarpTools.Release.FetchBaseTest.tests
             , LarpTools.Release.PublishTest.tests
+            , LarpTools.Publish.MarkupTest.tests
+            , LarpTools.Publish.NotesTest.tests
+            , LarpTools.Publish.GoldenTest.tests
+            , LarpTools.Publish.PlayListTest.tests
+            , LarpTools.Publish.ChangesTest.tests
+            , LarpTools.PublishTest.tests
+            , LarpTools.Publish.StepsTest.tests
             ]

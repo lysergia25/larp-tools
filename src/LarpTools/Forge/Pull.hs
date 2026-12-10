@@ -35,6 +35,10 @@ data PullRequest = PullRequest
     -- ^ The forge's reading of the title: it starts with one of the
     -- instance's work-in-progress prefixes ("LarpTools.Pull.Draft").
     , head :: Head
+    , headLabel :: Text
+    -- ^ The forge's label for the head, as it sends it (empty when it
+    -- sends none). A mirror's import names its GitHub number there
+    -- (@github-bot/gh-<N>@).
     , baseRef :: BranchName
     , locked :: Bool
     , mergeable :: Bool

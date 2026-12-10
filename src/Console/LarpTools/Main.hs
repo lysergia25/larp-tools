@@ -6,6 +6,7 @@ module Console.LarpTools.Main
     ( run
     ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
 import Control.Monad (when)
@@ -14,10 +15,13 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Data.Time (UTCTime (..), getCurrentTime)
 import Data.Traversable (for)
-import Effectful (Eff, IOE, runEff)
-import System.Directory (getModificationTime)
+import Data.Version (showVersion)
+import Effectful (Eff, IOE, runEff, (:>))
+import Paths_larp_tools (version)
+import System.Directory (getCurrentDirectory, getModificationTime)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitWith)
+import System.FilePath ((</>))
 import System.IO (stderr)
 
 import Data.ByteString qualified as BS
@@ -26,6 +30,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as T
 
+import LarpTools.Archive (runArchiveProcess)
 import LarpTools.Cli
     ( Command (..)
     , CommentOptions (..)
@@ -33,6 +38,7 @@ import LarpTools.Cli
     , FetchBaseOptions (..)
     , Invocation (..)
     , Parsed (..)
+    , PublishOptions (..)
     , PullOpenOptions (..)
     , PullReadyOptions (..)
     , ReleaseAction (..)
@@ -47,6 +53,7 @@ import LarpTools.Comment (CommentInput (..), commentExitCode, describeCommentErr
 import LarpTools.Config
     ( Config (..)
     , HostConfig (..)
+    , PublishConfig (..)
     , Repos (..)
     , ReviewConfig (..)
     , defaultConfigPath
@@ -56,7 +63,7 @@ import LarpTools.Config
     , selectHost
     , spacingSeconds
     )
-import LarpTools.Config.Token (Token, describeTokenError, readToken)
+import LarpTools.Config.Token (Token, describeTokenError, gitAuth, readToken)
 import LarpTools.Doctor (DoctorInput (..), DoctorReport, TokenStatus (..), doctor, doctorPassed, renderDoctor)
 import LarpTools.Files (Files, runFilesIO)
 import LarpTools.Forge.Effect.CommentWrites (runCommentWritesHttp, runCommentWritesRefused)
@@ -65,7 +72,7 @@ import LarpTools.Forge.Effect.Issues (runIssuesHttp)
 import LarpTools.Forge.Effect.PullWrites (runPullWritesHttp, runPullWritesRefused)
 import LarpTools.Forge.Effect.Pulls (runPullsHttp)
 import LarpTools.Forge.Effect.Refs (Refs, runRefsHttp)
-import LarpTools.Forge.Effect.ReleaseWrites (runReleaseWritesHttp)
+import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites, runReleaseWritesHttp, runReleaseWritesRefused)
 import LarpTools.Forge.Effect.Releases (Releases, runReleasesHttp)
 import LarpTools.Forge.Effect.ReviewWrites (runReviewWritesHttp, runReviewWritesRefused)
 import LarpTools.Forge.Effect.ReviewerWrites (runReviewerWritesHttp, runReviewerWritesRefused)
@@ -74,9 +81,11 @@ import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
 import LarpTools.Forge.Http (Client, ClientSettings (..), newClient, systemClock)
 import LarpTools.Forge.Http.Retry (defaultRetryPolicy)
-import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..), renderRepoRef)
+import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..), renderBaseUrl, renderRepoRef)
 import LarpTools.Git (Git, runGitProcess)
 import LarpTools.Log (Log, runLogStderr)
+import LarpTools.Publish (PublishFlags (..), PublishInput (..), PublishSettings (..), describePublishError, publishExitCode, runPublish)
+import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Pull.Open
     ( OpenInput (..)
     , ReadyInput (..)
@@ -99,6 +108,7 @@ import LarpTools.Release.Publish
     , renderReleaseOutcome
     )
 import LarpTools.Release.Spec (ReleaseSpec (..), defaultSpecPath, loadSpec)
+import LarpTools.Repo (Pushes (..), runRepoProcess, runRepoWritesProcess)
 import LarpTools.Review.Comments (parseComments)
 import LarpTools.Review.Dismiss (DismissInput (..), describeDismissError, dismiss, dismissExitCode, renderDismissOutcome)
 import LarpTools.Review.Post (PostInput (..), describePostReviewError, postExitCode, postReview, renderOutcome, usableBody)
@@ -155,6 +165,7 @@ runInvocation invocation = do
         CommentPost options -> commentHost invocation options config selected
         ReviewRequest options -> reviewRequestHost invocation options selected
         ReviewDismiss options -> reviewDismissHost invocation options config selected
+        Publish options -> publishHost invocation options config selected
 
 
 -- | Run @fetch-base@ on a host: the spec, then the command; one line per
@@ -251,6 +262,82 @@ releaseHost invocation action options host = do
             T.hPutStrLn stderr $ "larp-tools: " <> prefix <> describeReleaseError fork options.tag failure
             exitWith $ ExitFailure $ releaseExitCode failure
         Right outcome -> T.putStrLn $ renderReleaseOutcome host.baseUrl fork outcome
+
+
+-- | Run @publish@ on a host: the settings from the config's @[publish]@
+-- table, the host and the flags; then the step. A dry run cannot push or
+-- write a release (both write interpreters refuse).
+publishHost :: Invocation -> PublishOptions -> Config -> HostConfig -> IO ()
+publishHost invocation options config host = do
+    pc <- maybe (failWith "publish: the config has no [publish] table (see config.example.toml)") pure config.publish
+    remote <- maybe (failWith $ "publish: host " <> host.hostId.unHostId <> " has no fork-remote (the local checkout's git remote of its fork)") pure host.forkRemote
+    spec <- defaultSpecPath >>= loadSpec >>= either (failWith . ("publish: the release spec: " <>)) pure
+    cwd <- getCurrentDirectory
+    out <- case options.out <|> pc.out of
+        Just dir -> pure $ cwd </> dir
+        Nothing -> failWith "publish: give --out DIR or [publish] out"
+    found <- readToken host.tokenEnv host.tokenFrom
+    let token = either (const Nothing) (Just . fst) found
+        web = T.dropWhileEnd (== '/') $ renderBaseUrl host.baseUrl
+        settings =
+            PublishSettings
+                { site = Site {web, upstream = host.repos.upstream, fork = host.repos.fork, shift = host.numberShift}
+                , baseUrl = host.baseUrl
+                , hostId = host.hostId
+                , agent = host.userAgent
+                , gitUser = host.gitUser
+                , forkRemote = remote
+                , pushAuth = gitAuth web host.gitUser.unLogin <$> token
+                , repo = pc.checkout
+                , out
+                , listFile = maybe pc.playList (cwd </>) options.list
+                , templateFile = pc.installTemplate
+                , switchesFile = pc.switches
+                , playDir = (cwd </>) <$> (options.play <|> pc.playedInstall)
+                , playBranch = pc.playBranch
+                , owner = pc.branchOwner
+                , terms = pc.publicTextTerms
+                , baseZip = (cwd </>) <$> options.baseZip
+                , toolVersion = T.pack $ showVersion version
+                , spec
+                }
+    client <- clientFor host token
+    now <- getCurrentTime
+    let input =
+            PublishInput
+                { step = options.step
+                , flags =
+                    PublishFlags
+                        { unplayed = options.unplayed
+                        , update = options.update
+                        , lead = (cwd </>) <$> options.lead
+                        , time = options.snapshotTime
+                        , dryRun = options.dryRun
+                        }
+                , settings
+                , now
+                }
+        pushes = if options.dryRun then PushesRefused else PushesSent
+        releaseWrites :: (IOE :> es, Log :> es) => Eff (ReleaseWrites : es) a -> Eff es a
+        releaseWrites = if options.dryRun then runReleaseWritesRefused else runReleaseWritesHttp client
+    (printed, failure) <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runReleasesHttp client
+            . runRefsHttp client
+            . runPullsHttp client
+            . runDownloadsHttp client
+            . runArchiveProcess
+            . runFilesIO
+            . runRepoWritesProcess pushes pc.checkout [host.tokenEnv]
+            . runRepoProcess pc.checkout [host.tokenEnv]
+            . runGitProcess [host.tokenEnv]
+            . releaseWrites
+            $ runPublish input
+    T.putStr $ T.unlines printed
+    for_ failure $ \e -> do
+        T.hPutStrLn stderr $ "larp-tools: publish: " <> describePublishError settings e
+        exitWith $ ExitFailure $ publishExitCode e
 
 
 -- | Run @review post@ on a host: read the files, then the command. A dry

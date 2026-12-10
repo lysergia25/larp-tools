@@ -12,7 +12,7 @@ import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
@@ -22,6 +22,7 @@ import LarpTools.Config
     ( Config (..)
     , ConfigError (..)
     , HostConfig (..)
+    , PublishConfig (..)
     , Repos (..)
     , ReviewConfig (..)
     , defaultHostId
@@ -36,13 +37,15 @@ import LarpTools.Config
     )
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
 import LarpTools.Forge.Types
-    ( HostId (..)
+    ( BranchName (..)
+    , HostId (..)
     , Login (..)
     , RepoRef
     , parseRepoRef
     , renderBaseUrl
     , renderUserAgent
     )
+import LarpTools.Publish.Numbers (mkNumberShift, noShift)
 import LarpTools.Review.Privacy (renderTerm)
 
 
@@ -69,6 +72,13 @@ tests =
             gtahub.tokenEnv @?= EnvVar "GTAHUB_TOKEN"
             gtahub.repos.upstream @?= repo "gamingwithhomie69/larpcity"
             gtahub.repos.fork @?= repo "Lysergia/larpcity"
+            exzotik.forkRemote @?= Just "exzotik"
+            exzotik.numberShift @?= noShift
+            gtahub.numberShift @?= either error id (mkNumberShift 4065 1)
+            publish <- maybe (assertFailure "no [publish]") pure config.publish
+            publish.playBranch @?= BranchName "user01/play"
+            publish.branchOwner @?= "user01"
+            publish.publicTextTerms @?= []
         , testCase "the first single-host shape reads as one host that is the default" $ do
             text <- T.readFile "test/fixtures/config-single-host.toml"
             config <- assertRight $ parseConfig text
@@ -77,6 +87,15 @@ tests =
             host.hostId @?= HostId "exzotik"
             host.repos.fork @?= repo "user01/larp"
             void (assertRight (selectHost (Just $ HostId "exzotik") config.hosts))
+        , testCase "[publish]: absolute paths only; a bad number-shift and an unknown key are refused" $ do
+            text <- T.readFile "config.example.toml"
+            assertLeft (parseConfig $ T.replace "repo = \"/path/to/larp\"" "repo = \"larp\"" text) >>= assertContains "not an absolute path: larp" . T.unlines
+            assertLeft (parseConfig $ T.replace "number-shift = { from = 4065, by = 1 }" "number-shift = { from = 4065, by = 0 }" text) >>= assertContains "number-shift" . T.unlines
+            assertLeft (parseConfig $ T.replace "number-shift = { from = 4065, by = 1 }" "number-shift = { from = -1, by = 1 }" text) >>= assertContains "number-shift" . T.unlines
+            assertLeft (parseConfig $ T.replace "branch-owner = \"user01\"" "branch-owner = \"user01\"\nplay = 1" text) >>= assertContains "play" . T.unlines
+            withTerms <- assertRight $ parseConfig $ T.replace "# public-text-terms = [\"Private/\"]" "public-text-terms = [\"Private/\"]\nplay-branch = \"me/play\"" text
+            fmap (map renderTerm . (.publicTextTerms)) withTerms.publish @?= Just ["Private/"]
+            fmap (.playBranch) withTerms.publish @?= Just (BranchName "me/play")
         , testCase "both shapes at once are refused" $ do
             single <- T.readFile "test/fixtures/config-single-host.toml"
             errs <- assertLeft $ parseConfig $ single <> T.unlines ["[hosts.x]", "url = \"https://x.test\""]

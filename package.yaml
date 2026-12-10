@@ -50,7 +50,9 @@ library:
         src
     dependencies:
         - aeson >= 2.2 && < 3
+        - aeson-pretty >= 0.8 && < 0.9
         - base16-bytestring >= 1 && < 2
+        - base64-bytestring >= 1 && < 2
         - bytestring < 1
         - case-insensitive < 2
         - containers < 1
@@ -72,6 +74,7 @@ library:
         - toml-parser >= 2 && < 3
         - transformers < 1
         - typed-process < 1
+        - unix < 3
 
 executables:
     larp-tools:
@@ -98,6 +101,7 @@ tests:
         dependencies:
             - larp-tools
             - aeson
+            - base64-bytestring
             - bytestring
             - containers
             - directory

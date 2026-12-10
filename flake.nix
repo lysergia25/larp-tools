@@ -98,10 +98,27 @@
           ./test
         ];
       };
-      # The suite runs git (LarpTools.GitTest) on a scratch repository.
+      # The suite runs git, zip and unzip on scratch repositories and folders
+      # (LarpTools.GitTest, LarpTools.Publish.StepsTest). The installed tool
+      # finds zip and unzip (publish) after the user's own PATH.
       larp-tools = lib.pipe (hsPkgs.callCabal2nix "larp-tools" hsSrc { }) [
         (pkgs.haskell.lib.compose.appendConfigureFlag "--ghc-option=-Werror")
-        (pkgs.haskell.lib.compose.addTestToolDepends [ pkgs.git ])
+        (pkgs.haskell.lib.compose.addTestToolDepends [
+          pkgs.git
+          pkgs.zip
+          pkgs.unzip
+        ])
+        (pkgs.haskell.lib.compose.overrideCabal (drv: {
+          buildTools = (drv.buildTools or [ ]) ++ [ pkgs.makeWrapper ];
+          postInstall = (drv.postInstall or "") + ''
+            wrapProgram $out/bin/larp-tools --suffix PATH : ${
+              lib.makeBinPath [
+                pkgs.zip
+                pkgs.unzip
+              ]
+            }
+          '';
+        }))
       ];
       hsDirs = "app src test";
       # A check that runs a command in a copy of the repository's tracked files.

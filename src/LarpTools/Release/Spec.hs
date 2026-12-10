@@ -72,6 +72,13 @@ data ReleaseSpec = ReleaseSpec
     , inputsDir :: Text
     -- ^ Where a snapshot's inputs commit keeps the release's inputs,
     -- relative to the repository's top.
+    , shaderInputs :: NonEmpty Text
+    -- ^ What the compiled shaders are made from: when none of these
+    -- paths differs from the base release, our zip keeps the official
+    -- compiled shaders.
+    , packaging :: NonEmpty Text
+    -- ^ The files under @Larp/@ our UPDATE zip takes from the base
+    -- release's own UPDATE zip (they are not in the source tree).
     }
     deriving stock (Eq, Show)
 
@@ -215,8 +222,12 @@ instance FromValue SpecFile where
         checksumSources <- reqKeyOf "checksums" $ parseTableFromValue $ reqKeyOf "sources" $ nonEmptyOf "sources" checksumKind
         buildTxt <- reqKeyOf "build-txt" $ parseTableFromValue buildTxtTable
         cacheRules <- reqKeyOf "cache-label" $ listOf $ \_ -> parseTableFromValue cacheRuleTable
-        inputsDir <- reqKeyOf "fork-release" $ parseTableFromValue $ reqKey "inputs-dir"
-        pure $ SpecFile ReleaseSpec {linuxFull, linuxUpdate, sumsFiles, checksumSources, buildTxt, cacheRules, inputsDir}
+        (inputsDir, shaderInputs, packaging) <- reqKeyOf "fork-release" $ parseTableFromValue $ do
+            dir <- reqKey "inputs-dir"
+            shaders <- reqKeyOf "shader-inputs" $ nonEmptyOf "shader-inputs" fromValue
+            files <- reqKeyOf "packaging" $ nonEmptyOf "packaging" fromValue
+            pure (dir, shaders, files)
+        pure $ SpecFile ReleaseSpec {linuxFull, linuxUpdate, sumsFiles, checksumSources, buildTxt, cacheRules, inputsDir, shaderInputs, packaging}
 
 
 assetsTable :: ParseTable l (NonEmpty NamePattern, NonEmpty NamePattern, NonEmpty AssetName)

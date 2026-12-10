@@ -23,6 +23,15 @@ extra-source-files:
     test/fixtures/issue-comments.json
     test/fixtures/issue.json
     test/fixtures/issues-updated.json
+    test/fixtures/publish-56d-exzotik-BUILD.txt
+    test/fixtures/publish-56d-exzotik-INSTALL-UPDATE.txt
+    test/fixtures/publish-56d-exzotik-notes.md
+    test/fixtures/publish-56d-facts.json
+    test/fixtures/publish-56d-gtahub-BUILD.txt
+    test/fixtures/publish-56d-gtahub-INSTALL-UPDATE.txt
+    test/fixtures/publish-56d-gtahub-notes.md
+    test/fixtures/publish-56d-INSTALL.md
+    test/fixtures/publish-56d-lead.md
     test/fixtures/pull-branch.json
     test/fixtures/pull-import.json
     test/fixtures/pull.diff
@@ -39,6 +48,7 @@ data-files:
 library
   exposed-modules:
       Console.LarpTools.Main
+      LarpTools.Archive
       LarpTools.Cli
       LarpTools.Comment
       LarpTools.Config
@@ -73,6 +83,17 @@ library
       LarpTools.Forge.WriteFailure
       LarpTools.Git
       LarpTools.Log
+      LarpTools.Publish
+      LarpTools.Publish.Changes
+      LarpTools.Publish.Facts
+      LarpTools.Publish.Markup
+      LarpTools.Publish.Notes
+      LarpTools.Publish.Numbers
+      LarpTools.Publish.Package
+      LarpTools.Publish.PlainText
+      LarpTools.Publish.PlayList
+      LarpTools.Publish.PublicText
+      LarpTools.Publish.State
       LarpTools.Pull.Draft
       LarpTools.Pull.Open
       LarpTools.Release.BuildTxt
@@ -81,6 +102,7 @@ library
       LarpTools.Release.Publish
       LarpTools.Release.Sha256
       LarpTools.Release.Spec
+      LarpTools.Repo
       LarpTools.Review.Activity
       LarpTools.Review.Comments
       LarpTools.Review.Diff
@@ -102,8 +124,10 @@ library
   ghc-options: -Wall -Wcompat -Wincomplete-record-updates -Wincomplete-uni-patterns -Wredundant-constraints -Wmissing-export-lists -Wunused-packages
   build-depends:
       aeson >=2.2 && <3
+    , aeson-pretty ==0.8.*
     , base >=4.7 && <5
     , base16-bytestring ==1.*
+    , base64-bytestring ==1.*
     , bytestring <1
     , case-insensitive <2
     , cmdargs >=0.10 && <1
@@ -125,6 +149,7 @@ library
     , toml-parser ==2.*
     , transformers <1
     , typed-process <1
+    , unix <3
   default-language: GHC2024
 
 executable larp-tools
@@ -162,6 +187,13 @@ test-suite larp-tools-test
       LarpTools.Forge.HttpTest
       LarpTools.Forge.WireTest
       LarpTools.GitTest
+      LarpTools.Publish.ChangesTest
+      LarpTools.Publish.GoldenTest
+      LarpTools.Publish.MarkupTest
+      LarpTools.Publish.NotesTest
+      LarpTools.Publish.PlayListTest
+      LarpTools.Publish.StepsTest
+      LarpTools.PublishTest
       LarpTools.Pull.DraftTest
       LarpTools.Pull.OpenTest
       LarpTools.Release.ChecksumTest
@@ -185,6 +217,7 @@ test-suite larp-tools-test
   build-depends:
       aeson
     , base >=4.7 && <5
+    , base64-bytestring
     , bytestring
     , containers
     , directory

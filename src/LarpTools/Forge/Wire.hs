@@ -129,6 +129,7 @@ decodePull = withObject "PullRequest" $ \o -> do
     state <- prState =<< ((,) <$> o .: "state" <*> o .: "merged")
     draft <- o .: "draft"
     headInfo <- o .: "head" >>= decodeHead
+    headLabel <- o .: "head" >>= withObject "head" (\h -> fromMaybe "" <$> h .:? "label")
     baseRef <- o .: "base" >>= withObject "base" (fmap BranchName . (.: "ref"))
     locked <- o .: "is_locked"
     mergeable <- o .: "mergeable"
@@ -144,6 +145,7 @@ decodePull = withObject "PullRequest" $ \o -> do
             , state
             , draft
             , head = headInfo
+            , headLabel
             , baseRef
             , locked
             , mergeable

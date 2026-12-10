@@ -1,0 +1,290 @@
+{
+  "base_commit": "3a274a5a62e6fd17974ecbe72b88ec4e3fc1b5d4",
+  "cache": "full",
+  "changes": [
+    {
+      "kind": "extra",
+      "subjects": [
+        "pipeline blobs: a deferred compute pipeline is passed over while warming"
+      ]
+    },
+    {
+      "at": "3fe1d518fb04ec29c7967679f766e3a02a74249d",
+      "count": 65,
+      "date": "2026-12-09",
+      "kind": "upstream-branch",
+      "name": "main"
+    },
+    {
+      "at": "0e4e63e7840d6c9b8295ee5db2a9418e63a4a427",
+      "count": 3,
+      "date": "2026-12-09",
+      "kind": "upstream-branch",
+      "name": "linux-test"
+    },
+    {
+      "kind": "extra",
+      "subjects": [
+        "Docs: Screen Blanking once in play's docs/linux.md (play)"
+      ]
+    },
+    {
+      "adds": {
+        "count": 4,
+        "side": "fork",
+        "tip": "35ec62ab3ee8c5bd6292d330020725db4bedc83a"
+      },
+      "extra": null,
+      "kind": "pull",
+      "number": 3445,
+      "title": "fix(gpu): one static-sampler order on Windows and Wine, one list, one blob-name path"
+    },
+    {
+      "adds": {
+        "count": 7,
+        "side": "fork",
+        "tip": "7c7c932f2d7e9e248cf6b6d0f73c25a10d338491"
+      },
+      "extra": null,
+      "kind": "pull",
+      "number": 3431,
+      "title": "fix(gpu/samplers): list the title's last two static samplers"
+    },
+    {
+      "adds": null,
+      "extra": null,
+      "kind": "pull",
+      "number": 3824,
+      "title": "linux: skip an old proton-cachyos on RADV by its version file, not its folder name"
+    },
+    {
+      "adds": {
+        "count": 3,
+        "side": "fork",
+        "tip": "d2e98e4e4d4fcda2e4b4723f56fbdf483c31ad92"
+      },
+      "extra": {
+        "from": "0551737bc842e88dd879d45842f8d64db0671aec",
+        "hardening": 1,
+        "to": "d2e98e4e4d4fcda2e4b4723f56fbdf483c31ad92"
+      },
+      "kind": "pull",
+      "number": 3518,
+      "title": "fix(gpu/blobs): guard GetCachedBlob pointers and slice lengths"
+    },
+    {
+      "adds": {
+        "count": 10,
+        "side": "fork",
+        "tip": "6b357af7015b60a783a207f7bfc79d732b038294"
+      },
+      "extra": {
+        "from": "f58f891c04f59bc03a221be01c4cb6a5945a21cc",
+        "hardening": 7,
+        "to": "6b357af7015b60a783a207f7bfc79d732b038294"
+      },
+      "kind": "pull",
+      "number": 2253,
+      "title": "perf(gpu): start copy-queue uploads ahead of texture_send in Host::submit"
+    },
+    {
+      "adds": {
+        "count": 9,
+        "side": "fork",
+        "tip": "895100611bd5af98034f3ea865e6bd0f4af8f560"
+      },
+      "extra": {
+        "from": "586e5198621d160fad08ba1372eb97bf4ffdde5a",
+        "hardening": 6,
+        "to": "895100611bd5af98034f3ea865e6bd0f4af8f560"
+      },
+      "kind": "pull",
+      "number": 3249,
+      "title": "fix(shader): read point samples as texel loads on the Linux/Proton path"
+    },
+    {
+      "adds": {
+        "count": 6,
+        "side": "fork",
+        "tip": "82d0c145f4cc26ee10276a66d3b5470414ef7bbe"
+      },
+      "extra": {
+        "from": "4038c384c1622e623893829af245d3a32d9a61c9",
+        "hardening": 1,
+        "to": "82d0c145f4cc26ee10276a66d3b5470414ef7bbe"
+      },
+      "kind": "pull",
+      "number": 2998,
+      "title": "Bound atmospheric fog tile worklists to the visible grid"
+    },
+    {
+      "adds": {
+        "count": 5,
+        "side": "fork",
+        "tip": "a2bfb426f2e54c1bc9376224cde80ac3f5fbd77a"
+      },
+      "extra": {
+        "from": "391b31a439129fb53abb9ed071b2ef2c6cbe2255",
+        "hardening": 3,
+        "to": "a2bfb426f2e54c1bc9376224cde80ac3f5fbd77a"
+      },
+      "kind": "pull",
+      "number": 1957,
+      "title": "fix(shaders): bind the cascade tile list as R32_UINT"
+    },
+    {
+      "adds": {
+        "count": 8,
+        "side": "fork",
+        "tip": "706ae0f51b4419356aafcf99a49d72654fea6ed4"
+      },
+      "extra": {
+        "from": "1959a3a622679231d27b212ed45a280713db9520",
+        "hardening": 2,
+        "to": "706ae0f51b4419356aafcf99a49d72654fea6ed4"
+      },
+      "kind": "pull",
+      "number": 995,
+      "title": "perf(rt): gate rt_counts atomics behind LARP_RT_COUNTS in non-diagnostics builds"
+    },
+    {
+      "adds": {
+        "count": 10,
+        "side": "fork",
+        "tip": "57cfbefeca9b9a09caa08b7f282546d9dd3c5fde"
+      },
+      "extra": {
+        "from": "88e555b1d2478a090023d5768d51a0803ce9d591",
+        "hardening": 6,
+        "to": "57cfbefeca9b9a09caa08b7f282546d9dd3c5fde"
+      },
+      "kind": "pull",
+      "number": 844,
+      "title": "shader: LARP_LOOP_EXIT keeps a lane's loops bounded after it meets a limit"
+    },
+    {
+      "adds": null,
+      "extra": null,
+      "kind": "pull",
+      "number": 3669,
+      "title": "Release title input after F10 closes with the stick held"
+    },
+    {
+      "adds": null,
+      "extra": null,
+      "kind": "pull",
+      "number": 3534,
+      "title": "fix(input): accept LARP_PROMPTS=pad for the stock Xbox prompts (carries #1261)"
+    },
+    {
+      "adds": {
+        "count": 3,
+        "side": "upstream",
+        "tip": "d0bbeac7fbb061b5ff58db083b0c1f0dbd001e22"
+      },
+      "extra": null,
+      "kind": "pull",
+      "number": 3531,
+      "title": "fix(shader): guard idle LDS reads in water culling and the plane shot (carries #2404, #2410)"
+    },
+    {
+      "adds": {
+        "count": 3,
+        "side": "upstream",
+        "tip": "e43641061381ba94df1fa5762b10ba95f2bd4758"
+      },
+      "extra": null,
+      "kind": "pull",
+      "number": 3746,
+      "title": "perf(gpu/pager): throttle tight refusal spin-loop with wake-on-free backoff [goal:frame-pacing-perf]"
+    },
+    {
+      "adds": {
+        "count": 2,
+        "side": "upstream",
+        "tip": "07d7b40c3d751426f08cf2d2cc922c88438a8d7f"
+      },
+      "extra": null,
+      "kind": "pull",
+      "number": 3640,
+      "title": "fix(gpu/descriptor): find a free dynamic slot run that lies across the search start"
+    },
+    {
+      "adds": null,
+      "extra": null,
+      "kind": "pull",
+      "number": 3756,
+      "title": "perf(fsr): remove temporary allocations from dispatch bookkeeping"
+    },
+    {
+      "adds": {
+        "count": 2,
+        "side": "upstream",
+        "tip": "7bc04c056bff217fbb7f59379b857a320b8659b3"
+      },
+      "extra": null,
+      "kind": "pull",
+      "number": 3527,
+      "title": "input: let go of mouse buttons whose up message the window never got (supersedes #1889, #3125)"
+    },
+    {
+      "adds": {
+        "count": 22,
+        "side": "fork",
+        "tip": "ab7a5026654863010c911d91a581f2ee222ef21c"
+      },
+      "extra": {
+        "from": "4ce095a9306a8188b4d14861d19f1d720fba007d",
+        "hardening": 9,
+        "to": "ab7a5026654863010c911d91a581f2ee222ef21c"
+      },
+      "kind": "pull",
+      "number": 4021,
+      "title": "fix(gpu/rt): on NVIDIA under Wine, keep structures that take updates whole (#2426)"
+    },
+    {
+      "kind": "extra",
+      "subjects": [
+        "fix(gpu/rt): on NVIDIA under Wine, finish position copies before builds",
+        "refactor(gpu/rt): keeps_whole asks host_facts for the Wine and vendor answers"
+      ]
+    },
+    {
+      "kind": "extra",
+      "subjects": [
+        "larp-hle: say both ways a host abort ends the process"
+      ]
+    },
+    {
+      "kind": "extra",
+      "subjects": [
+        "Shaders: no dxil.dll validator on a Linux host in the rayquery test (play)",
+        "Shaders: six aux sources with #844's loop_exit_tests.rs (play)"
+      ]
+    }
+  ],
+  "commit": "56d7c3ff62e3165359c24e4a2600b2551c196ba8",
+  "release": "v1.3.1-linux-rc.3",
+  "snapshot": "play-20261210T053921Z",
+  "switches": [
+    {
+      "number": 2253,
+      "undo": "texture loading",
+      "value": "0",
+      "variable": "LARP_EARLY_UPLOADS"
+    },
+    {
+      "number": 3249,
+      "undo": "texture sampling",
+      "value": "0",
+      "variable": "LARP_SHADER_POINT_LOADS"
+    },
+    {
+      "number": 844,
+      "try": "makes a shader loop that reaches its limit leave through its own exit, as on Windows",
+      "value": "1",
+      "variable": "LARP_LOOP_EXIT",
+      "watch": "shapes or pixels that look wrong, and any change in smoothness"
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 {-# LANGUAGE TypeFamilies #-}
 
-{- | The local files a command reads, hashes, moves or removes. Commands
-reach the disk only through this effect, so tests run them on an
-in-memory file system.
+{- | The local files a command reads, writes, hashes, copies, moves or
+removes. Commands reach the disk only through this effect, so tests run
+them on an in-memory file system.
 -}
 module LarpTools.Files
     ( Files (..)
@@ -11,22 +11,33 @@ module LarpTools.Files
     , pathExists
     , moveFile
     , removeFile
+    , readBytes
+    , writeBytes
+    , copyFileTo
+    , listFiles
+    , makeDirectory
+    , removeTree
     , FileFailure (..)
     , describeFileFailure
     , runFilesIO
     ) where
 
 import Control.Exception (IOException, try)
+import Data.Bits (complement, shiftR, (.&.), (.|.))
+import Data.ByteString (ByteString)
+import Data.List (sort)
 import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, liftIO, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 import Numeric.Natural (Natural)
 import System.Directory (doesPathExist, getFileSize, renameFile)
+import System.FilePath (takeDirectory, (</>))
 import System.IO (IOMode (ReadMode), withBinaryFile)
 
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import System.Directory qualified as Directory
+import System.Posix.Files qualified as Posix
 
 import LarpTools.Release.Sha256 (Sha256, feedHashing, finishHashing, startHashing)
 
@@ -38,6 +49,12 @@ data Files :: Effect where
     PathExists :: FilePath -> Files m Bool
     MoveFile :: FilePath -> FilePath -> Files m (Either FileFailure ())
     RemoveFile :: FilePath -> Files m ()
+    ReadBytes :: FilePath -> Files m (Either FileFailure ByteString)
+    WriteBytes :: FilePath -> ByteString -> Bool -> Files m (Either FileFailure ())
+    CopyFileTo :: FilePath -> FilePath -> Files m (Either FileFailure ())
+    ListFiles :: FilePath -> Files m (Either FileFailure [FilePath])
+    MakeDirectory :: FilePath -> Files m (Either FileFailure ())
+    RemoveTree :: FilePath -> Files m ()
 
 
 type instance DispatchOf Files = Dynamic
@@ -70,6 +87,39 @@ removeFile :: (Files :> es) => FilePath -> Eff es ()
 removeFile = send . RemoveFile
 
 
+-- | A file's bytes.
+readBytes :: (Files :> es) => FilePath -> Eff es (Either FileFailure ByteString)
+readBytes = send . ReadBytes
+
+
+-- | Write a file (its folders made as needed), executable or not; what
+-- was there is replaced.
+writeBytes :: (Files :> es) => FilePath -> ByteString -> Bool -> Eff es (Either FileFailure ())
+writeBytes path bytes executable = send $ WriteBytes path bytes executable
+
+
+-- | Copy a file with its permissions (the target's folders made as
+-- needed); what was there is replaced.
+copyFileTo :: (Files :> es) => FilePath -> FilePath -> Eff es (Either FileFailure ())
+copyFileTo from to = send $ CopyFileTo from to
+
+
+-- | Every file under a folder, as paths relative to it, sorted.
+listFiles :: (Files :> es) => FilePath -> Eff es (Either FileFailure [FilePath])
+listFiles = send . ListFiles
+
+
+-- | Make a folder and its parents, if they are not there.
+makeDirectory :: (Files :> es) => FilePath -> Eff es (Either FileFailure ())
+makeDirectory = send . MakeDirectory
+
+
+-- | Remove a folder the command made, with what is in it, if it is
+-- there. Like 'removeFile', a failure is ignored.
+removeTree :: (Files :> es) => FilePath -> Eff es ()
+removeTree = send . RemoveTree
+
+
 -- | A file operation that failed: the path and why.
 data FileFailure = FileFailure FilePath Text
     deriving stock (Eq, Show)
@@ -93,6 +143,34 @@ runFilesIO = interpret_ $ \case
     MoveFile from to -> liftIO $ caught from $ renameFile from to
     RemoveFile path -> liftIO $ do
         _ <- try @IOException $ Directory.removeFile path
+        pure ()
+    ReadBytes path -> liftIO $ caught path $ BS.readFile path
+    WriteBytes path bytes executable -> liftIO $ caught path $ do
+        Directory.createDirectoryIfMissing True $ takeDirectory path
+        BS.writeFile path bytes
+        -- Executable for whoever may read it (as git checks out a 755
+        -- file); otherwise as the umask left it.
+        mode <- Posix.fileMode <$> Posix.getFileStatus path
+        let readable = mode .&. 0o444
+        Posix.setFileMode path $ if executable then mode .|. (readable `shiftR` 2) else mode .&. complement 0o111
+    CopyFileTo from to -> liftIO $ caught from $ do
+        Directory.createDirectoryIfMissing True $ takeDirectory to
+        Directory.copyFileWithMetadata from to
+    ListFiles dir -> liftIO $ caught dir $ sort <$> walk ""
+      where
+        walk rel = do
+            names <- Directory.listDirectory (dir </> rel)
+            concat
+                <$> mapM
+                    ( \name -> do
+                        let path = if null rel then name else rel </> name
+                        isDir <- Directory.doesDirectoryExist (dir </> path)
+                        if isDir then walk path else pure [path]
+                    )
+                    names
+    MakeDirectory dir -> liftIO $ caught dir $ Directory.createDirectoryIfMissing True dir
+    RemoveTree dir -> liftIO $ do
+        _ <- try @IOException $ Directory.removePathForcibly dir
         pure ()
   where
     caught path action = either (\(e :: IOException) -> Left $ FileFailure path $ T.pack $ show e) Right <$> try action
