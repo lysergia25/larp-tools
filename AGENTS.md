@@ -51,6 +51,7 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
 ```
 flake.nix  flake.lock        every build, check, formatter and the dev shell
 package.yaml                 hpack; larp-tools.cabal is generated and committed
+.hlint.yaml                  the module fences (see Module rules)
 config.example.toml          every config key, with its meaning
 spec/releases.toml           release knowledge as data (installed as a data file)
 README.md                    for people: commands, install, configure
@@ -89,6 +90,18 @@ at every level:
 - Tests follow the layers: the pure layer gets the properties and most
   unit tests, with no fakes; the effect layer gets scenario tests on the
   fakes; the interpreters get the fixture-server tests.
+
+## Module rules
+
+- An implementation detail several modules of X share goes in
+  `X.Internal` (or `X.Internal.*`), which only X and X's own modules
+  import. `.hlint.yaml` fences each one (the flake's hlint check enforces
+  it), and `ModuleRulesTest` fails when an Internal module has no fence.
+  Today: `LarpTools.Cli.Internal.*` (the cmdargs machinery and the
+  values flags take) and `LarpTools.Publish.Internal` (the step monad
+  and helpers).
+- `Console.*` is the app layer: only itself and the executable import it
+  (fenced too); `LarpTools.*` never does.
 
 ## Architecture, top down
 

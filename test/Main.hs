@@ -43,6 +43,7 @@ import LarpTools.Shader.ProtocolTest qualified
 import LarpTools.Shader.RenderTest qualified
 import LarpTools.Shader.SettingsTest qualified
 import LarpTools.WatchTest qualified
+import ModuleRulesTest qualified
 
 
 main :: IO ()
@@ -50,7 +51,8 @@ main =
     defaultMain $
         testGroup
             "larp-tools"
-            [ LarpTools.ConfigTest.tests
+            [ ModuleRulesTest.tests
+            , LarpTools.ConfigTest.tests
             , LarpTools.Config.TokenTest.tests
             , LarpTools.CliTest.tests
             , LarpTools.Forge.WireTest.tests

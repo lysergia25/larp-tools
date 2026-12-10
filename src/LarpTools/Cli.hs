@@ -9,51 +9,44 @@ module LarpTools.Cli
     , parseTime
     ) where
 
-import Control.Applicative ((<|>))
-import Control.Monad (guard)
-import Data.Bifunctor (first)
-import Data.Char (isDigit)
-import Data.List (isPrefixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
-import Data.Time (UTCTime, zonedTimeToUTC)
-import Data.Time.Format.ISO8601 (iso8601ParseM)
-import Data.Version (showVersion)
+import Data.Time (UTCTime)
 import Numeric.Natural (Natural)
-import System.Console.CmdArgs.Explicit
-    ( Arg (..)
-    , Flag (..)
-    , FlagHelp
-    , Group (..)
-    , Help
-    , HelpFormat (..)
-    , Mode (..)
-    , Name
-    , Update
-    , flagArg
-    , flagBool
-    , flagHelpFormat
-    , flagNumericVersion
-    , flagReq
-    , flagVersion
-    , helpText
-    , modeEmpty
-    , process
-    , remap2
-    , toGroup
+import System.Console.CmdArgs.Explicit (Flag, Help, Name, flagBool)
+
+import LarpTools.Cli.Internal.Node (Node (..), Spec (..), group, leaf, onPart)
+import LarpTools.Cli.Internal.Value
+    ( assetKind
+    , branch
+    , coreChoice
+    , dryRunFlag
+    , filePath
+    , forgeNumber
+    , need
+    , nonEmptyText
+    , parseTime
+    , positional
+    , positiveNumber
+    , programHash
+    , publishStep
+    , repoRef
+    , reviewEvent
+    , seconds
+    , seenAfterFlag
+    , settingsSpec
+    , sha
+    , shaPrefix
+    , stamp
+    , time
+    , valued
     )
-import System.Console.CmdArgs.Text (showText)
-import Text.Read (readMaybe)
-
-import Data.Text qualified as T
-
 import LarpTools.Cli.Types
     ( Command (..)
     , CommentOptions (..)
     , Common (..)
     , DoctorScope (..)
     , FetchBaseOptions (..)
-    , Invocation (..)
     , LogRemovalOptions (..)
     , MutateOptions (..)
     , Parsed (..)
@@ -68,42 +61,22 @@ import LarpTools.Cli.Types
     , ShaderInfoOptions (..)
     , WatchOptions (..)
     )
-import LarpTools.Cpu.CoreChoice (CoreChoice, parseCoreChoice)
+import LarpTools.Cpu.CoreChoice (CoreChoice)
 import LarpTools.Forge.Release (ReleaseId (..))
-import LarpTools.Forge.Review (ReviewEvent, ReviewId (..), parseReviewEvent)
-import LarpTools.Forge.Types
-    ( BranchName (..)
-    , ForgeNumber (..)
-    , HostId (..)
-    , Login (..)
-    , RepoRef
-    , Sha
-    , ShaPrefix
-    , Tag (..)
-    , mkSha
-    , mkShaPrefix
-    , parseRepoRef
-    )
-import LarpTools.Log (Verbosity (..))
-import LarpTools.Publish.PlayList (Stamp, mkStamp)
-import LarpTools.Publish.Step (Step, parseStep)
-import LarpTools.Release.AssetKind (AssetKind (..), parseAssetKind)
-import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash)
+import LarpTools.Forge.Review (ReviewEvent, ReviewId (..))
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber, Login (..), RepoRef, Sha, ShaPrefix, Tag (..))
+import LarpTools.Publish.PlayList (Stamp)
+import LarpTools.Publish.Step (Step)
+import LarpTools.Release.AssetKind (AssetKind (..))
+import LarpTools.Shader.ProgramHash (ProgramHash)
 import LarpTools.Shader.Selection (Selection (..))
-import LarpTools.Shader.Settings (SettingsSpec, noOverrides, parseSettingsSpec)
-import Paths_larp_tools (version)
+import LarpTools.Shader.Settings (SettingsSpec, noOverrides)
 
 
 -- | Parse the arguments; 'Left' carries the message for a usage error,
 -- which names the command and the flag or argument at fault.
 parseArgs :: [String] -> Either String Parsed
 parseArgs = program.parse []
-
-
--- | An ISO 8601 time with a zone (@2026-12-08T10:05:00Z@ or
--- @2026-12-08T11:05:00+01:00@), as UTC.
-parseTime :: String -> Maybe UTCTime
-parseTime raw = iso8601ParseM raw <|> (zonedTimeToUTC <$> iso8601ParseM raw)
 
 
 -- | @larp-tools COMMAND ...@: every command, in the order help lists them.
@@ -719,262 +692,3 @@ mutateCommand =
 -- | @--target@, for @create@ and @update@.
 targetFlag :: (Maybe BranchName -> a -> a) -> Flag a
 targetFlag set = valued ["target"] "BRANCH" "create, update: the snapshot branch" branch $ set . Just
-
-
--- | @--seen-after@, for @review post@ and @comment@.
-seenAfterFlag :: (UTCTime -> a -> a) -> Flag a
-seenAfterFlag = valued ["seen-after", "s"] "TIME" "Others' comments and reviews up to this ISO 8601 time have been read" time
-
-
--- | @--dry-run@, with the short names given.
-dryRunFlag :: [Name] -> (Bool -> a -> a) -> Flag a
-dryRunFlag shorts set = flagBool ("dry-run" : shorts) set "Run every check, then print what would be sent instead of sending"
-
-
-------------------------------------------------------------------------
--- The values flags and arguments take
-
--- | A value's parser; 'Left' says what was wanted.
-type Parse a = String -> Either String a
-
-
--- | A whole number above 0, digits only.
-positiveNumber :: Parse Natural
-positiveNumber raw = maybe (Left "a number above 0") Right $ do
-    guard $ not (null raw) && all isDigit raw
-    n <- readMaybe raw
-    n <$ guard (n > 0)
-
-
-forgeNumber :: Parse ForgeNumber
-forgeNumber = fmap ForgeNumber . positiveNumber
-
-
-seconds :: Parse Natural
-seconds raw = first (const $ "give a number of seconds above 0, not " <> raw) $ positiveNumber raw
-
-
-time :: Parse UTCTime
-time raw = maybe (Left $ "not a time: " <> raw) Right $ parseTime raw
-
-
-nonEmptyText :: Parse Text
-nonEmptyText = \case
-    "" -> Left "give a value, not an empty one"
-    raw -> Right $ T.pack raw
-
-
-filePath :: Parse FilePath
-filePath = fmap T.unpack . nonEmptyText
-
-
-branch :: Parse BranchName
-branch = fmap BranchName . nonEmptyText
-
-
-sha :: Parse Sha
-sha = first T.unpack . mkSha . T.pack
-
-
-shaPrefix :: Parse ShaPrefix
-shaPrefix = first T.unpack . mkShaPrefix . T.pack
-
-
-repoRef :: Parse RepoRef
-repoRef = first T.unpack . parseRepoRef . T.pack
-
-
-reviewEvent :: Parse ReviewEvent
-reviewEvent = first T.unpack . parseReviewEvent . T.pack
-
-
-publishStep :: Parse Step
-publishStep = first T.unpack . parseStep . T.pack
-
-
-stamp :: Parse Stamp
-stamp = first T.unpack . mkStamp . T.pack
-
-
-programHash :: Parse ProgramHash
-programHash = first T.unpack . mkProgramHash . T.pack
-
-
-settingsSpec :: Parse SettingsSpec
-settingsSpec = first T.unpack . parseSettingsSpec . T.pack
-
-
-coreChoice :: Parse CoreChoice
-coreChoice = first T.unpack . parseCoreChoice . T.pack
-
-
-assetKind :: Parse AssetKind
-assetKind = first T.unpack . parseAssetKind . T.pack
-
-
--- | A flag taking a value (names: the long one first), parsed into its
--- type as it is read; an error names the flag.
-valued :: [Name] -> FlagHelp -> Help -> Parse v -> (v -> a -> a) -> Flag a
-valued names typ help parse set = flagReq names update typ help
-  where
-    update raw a = first (("--" <> concat (take 1 names) <> ": ") <>) $ (`set` a) <$> parse raw
-
-
--- | A positional argument, parsed into its type as it is read. cmdargs
--- words the error as @Unhandled argument, TYP must be WANTED: VALUE@.
--- Every positional argument is optional to cmdargs, so that @--help@ works
--- without them; the command's 'finish' requires them.
-positional :: FlagHelp -> String -> Parse v -> (v -> a -> a) -> Arg a
-positional typ wanted parse set = flagArg update typ
-  where
-    update raw a = case parse raw of
-        Right v -> Right $ set v a
-        Left _ -> Left $ filter (`notElem` ("[]" :: String)) typ <> " must be " <> wanted
-
-
--- | A required value, or the message for its absence.
-need :: String -> Maybe a -> Either String a
-need missing = maybe (Left missing) Right
-
-
-------------------------------------------------------------------------
--- The machinery: commands, groups, and the options they share
-
--- | A command or a group of commands. 'shape' is its mode for listings
--- and help (named by its own word); 'parse' reads the arguments after its
--- word, given the words before it.
-data Node = Node
-    { shape :: Mode ()
-    , parse :: [String] -> [String] -> Either String Parsed
-    }
-
-
--- | One command, defined once: its word and help, the value its flags
--- and arguments build, and how that value becomes the command.
-data Spec b = Spec
-    { name :: Name
-    , help :: Help
-    , start :: b
-    -- ^ Before any flag or argument.
-    , flags :: [Flag b]
-    -- ^ Its own flags, after the shared ones in help.
-    , args :: ([Arg b], Maybe (Arg b))
-    -- ^ Its positional arguments in order, and what takes the rest.
-    , finish :: Common -> b -> Either String Command
-    -- ^ At the line's end: the required values, and the rules across
-    -- flags, checked in one place.
-    }
-
-
--- | A command's line so far: the shared options, its own value, and the
--- text to print instead of running (help, the version).
-data Draft b = Draft
-    { shared :: Common
-    , own :: b
-    , shown :: Maybe String
-    }
-
-
--- | A group's line: a command picked, text to print, or neither.
-data Pick
-    = Picked Node
-    | Shown String
-    | NoCommand
-
-
--- | A command's node. Every error is prefixed with the command's words;
--- @--help@ wins over a missing value because nothing is required until
--- 'finish'.
-leaf :: Spec b -> Node
-leaf spec = Node {shape = remap2 (const ()) (const startDraft) $ commandMode [spec.name], parse}
-  where
-    startDraft = Draft {shared = Common Nothing Nothing Quiet, own = spec.start, shown = Nothing}
-    parse before argv = first ((unwords (drop 1 before <> [spec.name]) <> ": ") <>) $ do
-        line <- process (commandMode $ before <> [spec.name]) argv
-        case line.shown of
-            Just text -> Right $ ShowText text
-            Nothing -> Run . invocation line.shared <$> spec.finish line.shared line.own
-    invocation common command' = Invocation {common, command = command'}
-    commandMode words' = self
-      where
-        self =
-            (modeEmpty startDraft)
-                { modeNames = [unwords words']
-                , modeHelp = spec.help
-                , modeArgs = (map ownArg $ fst spec.args, ownArg <$> snd spec.args)
-                , modeGroupFlags =
-                    Group
-                        { groupUnnamed = []
-                        , groupHidden = []
-                        , groupNamed =
-                            [
-                                ( "Common flags"
-                                , map (onPart (.shared) (\v d -> d {shared = v})) sharedFlags
-                                    <> map (onPart (.own) (\v d -> d {own = v})) spec.flags
-                                    <> textFlags (\v d -> d {shown = Just v}) ["larp-tools " <> showVersion version] self id
-                                )
-                            ]
-                        }
-                }
-    ownArg a = a {argValue = onUpdate (.own) (\v d -> d {own = v}) a.argValue}
-
-
--- | A group: its word, help, the message when no command follows, and
--- its commands. The first argument picks a command when it is not a flag
--- (cmdargs' own lookup: a unique prefix will do); otherwise the group's
--- own flags are read.
-group :: Name -> Help -> String -> [Node] -> Node
-group name help refusal children = Node {shape = remap2 (const ()) (const NoCommand) $ groupMode [name], parse}
-  where
-    parse before argv =
-        first (prefix <>) (process (groupMode words') picking) >>= \case
-            Picked child -> child.parse words' rest
-            Shown text -> Right $ ShowText text
-            NoCommand -> Left refusal
-      where
-        words' = before <> [name]
-        prefix = concatMap (<> ": ") $ take 1 $ filter (not . null) [unwords $ drop 1 words']
-        (picking, rest) = case argv of
-            word : more | not ("-" `isPrefixOf` word) -> ([word], more)
-            _ -> (argv, [])
-    groupMode words' = self
-      where
-        self =
-            (modeEmpty NoCommand)
-                { modeNames = [unwords words']
-                , modeHelp = help
-                , modeGroupModes = toGroup [remap2 (const $ Picked child) (const ()) child.shape | child <- children]
-                , modeGroupFlags = toGroup $ textFlags (const . Shown) [] self oneMode
-                }
-    oneMode = \case
-        HelpFormatDefault -> HelpFormatOne
-        other -> other
-
-
--- | @--help@ (with cmdargs' formats), @--version@ and @--numeric-version@,
--- each setting the text to print; help has the header lines given.
-textFlags :: (String -> a -> a) -> [String] -> Mode a -> (HelpFormat -> HelpFormat) -> [Flag a]
-textFlags set header self format =
-    [ flagHelpFormat $ \helpFormat textFormat -> set $ showText textFormat $ helpText header (format helpFormat) self
-    , flagVersion $ set $ "larp-tools " <> showVersion version <> "\n"
-    , flagNumericVersion $ set $ showVersion version <> "\n"
-    ]
-
-
-sharedFlags :: [Flag Common]
-sharedFlags =
-    [ valued ["config", "c"] "FILE" "Config file (default: $XDG_CONFIG_HOME/larp-tools/config.toml)" filePath $
-        \v s -> s {configFile = Just v}
-    , valued ["host", "h"] "ID" "The configured host to use (default: the config's default-host)" (fmap HostId . nonEmptyText) $
-        \v s -> s {selectedHost = Just v}
-    , flagBool ["verbose", "v"] (\on s -> s {verbosity = if on then Verbose else Quiet}) "Log each request to stderr"
-    ]
-
-
--- | A flag over a part of a larger value.
-onPart :: (whole -> part) -> (part -> whole -> whole) -> Flag part -> Flag whole
-onPart get set f = f {flagValue = onUpdate get set f.flagValue}
-
-
-onUpdate :: (whole -> part) -> (part -> whole -> whole) -> Update part -> Update whole
-onUpdate get set update raw whole = (`set` whole) <$> update raw (get whole)

@@ -54,190 +54,45 @@ import Control.Monad (forM, forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Bifunctor (first)
-import Data.ByteString (ByteString)
 import Data.List (isSuffixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
-import Data.Time (UTCTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
-import Effectful (Eff, (:>))
+import Effectful (Eff)
 import System.FilePath (takeFileName, (</>))
 
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 
-import LarpTools.Archive (Archive, ArchiveFailure, describeArchiveFailure, listEntries, makeZip, readEntry, unpack)
-import LarpTools.Config.Token (GitAuth)
-import LarpTools.Files (FileFailure, Files, copyFileTo, describeFileFailure, fileSize, hashFile, listFiles, makeDirectory, pathExists, readBytes, removeFile, removeTree, writeBytes)
-import LarpTools.Forge.Effect.Downloads (Downloads)
-import LarpTools.Forge.Effect.Pulls (Pulls)
-import LarpTools.Forge.Effect.Refs (Refs, getBranchCommit, getTagCommit)
-import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites)
-import LarpTools.Forge.Effect.Releases (Releases, getReleaseByTag)
-import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
-import LarpTools.Forge.Release (Release (..), ReleaseId (..))
-import LarpTools.Forge.Types (BaseUrl, BranchName (..), HostId (..), Login (..), Owner (..), RepoRef (..), Sha, Tag (..), UserAgent, mkSha, renderRepoRef, renderSha)
-import LarpTools.Git (Git, GitFailure, describeGitFailure)
+import LarpTools.Archive (describeArchiveFailure, listEntries, makeZip, readEntry, unpack)
+import LarpTools.Files (copyFileTo, fileSize, hashFile, listFiles, makeDirectory, pathExists, readBytes, removeFile, removeTree, writeBytes)
+import LarpTools.Forge.Effect.Refs (getBranchCommit, getTagCommit)
+import LarpTools.Forge.Effect.Releases (getReleaseByTag)
+import LarpTools.Forge.Error (describeApiFailure)
+import LarpTools.Forge.Release (Release (..))
+import LarpTools.Forge.Types (BranchName (..), HostId (..), Login (..), Owner (..), RepoRef (..), Sha, Tag (..), mkSha, renderRepoRef, renderSha)
 import LarpTools.Publish.Changes (ChangesInput (..), describeChangesError, gatherFacts, gatherMerges)
-import LarpTools.Publish.Facts (Change (..), Extra (..), Facts (..), Switch (..), SwitchKind (..), decodeFacts, encodeFacts, retarget)
+import LarpTools.Publish.Error (PublishError (..), ReleaseCommand (..), describePublishError, publishExitCode)
+import LarpTools.Publish.Facts (Change (..), Extra (..), Facts (..), Switch (..), SwitchKind (..), encodeFacts, retarget)
+import LarpTools.Publish.Internal (Run, Steps, absent, archive, fileOp, flagRules, git, gitWrite, loadState, readFacts, refuseAll, refuseLeft, resolved, showId, utf8, writeState)
 import LarpTools.Publish.Markup (Site (..), notifyProblems)
 import LarpTools.Publish.Notes (Rendering (..), describeNotesError, notesBody)
 import LarpTools.Publish.Notes qualified as Notes
 import LarpTools.Publish.Numbers (shiftBy, shiftFrom)
 import LarpTools.Publish.Package (Entry (..), PackageFacts (..), Source (..), checkListing, planPackage, toCrlf)
-import LarpTools.Publish.PlayList (Base (..), BaseRelease (..), Names (..), PlayList (..), Stamp, baseRelease, parsePlayList, renderStamp, snapshotNames, stampAt, stampTime)
+import LarpTools.Publish.PlayList (Base (..), BaseRelease (..), Names (..), PlayList (..), baseRelease, parsePlayList, renderStamp, snapshotNames, stampAt, stampTime)
 import LarpTools.Publish.PublicText (ownWordProblems, termProblems)
-import LarpTools.Publish.State (Inputs (..), Packaged (..), Play (..), Shaders (..), State (..), UpdateOf (..), parseState, renderState, shellQuote, stateNames, stateTesting)
+import LarpTools.Publish.State (Inputs (..), Packaged (..), Play (..), Shaders (..), State (..), UpdateOf (..), shellQuote, stateNames, stateTesting)
 import LarpTools.Publish.Step (Step (..))
+import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
 import LarpTools.Release.AssetKind (AssetKind (..))
 import LarpTools.Release.Checksum (verifiedPath)
 import LarpTools.Release.FetchBase (FetchInput (..), Fetched (..), describeFetchBaseError, fetchBase, fetchExitCode)
-import LarpTools.Release.Publish (CreateInput (..), Outcome (..), ReleaseError, UpdateInput (..), Wanted (..), describeReleaseError, releaseCreate, releaseExitCode, releaseUpdate, renderReleaseOutcome)
+import LarpTools.Release.Publish (CreateInput (..), Outcome (..), UpdateInput (..), Wanted (..), releaseCreate, releaseUpdate, renderReleaseOutcome)
 import LarpTools.Release.Sha256 (Sha256, parseSha256, renderSha256)
 import LarpTools.Release.Spec (ReleaseSpec (..))
-import LarpTools.Repo
-    ( CommitInfo (..)
-    , InputFile (..)
-    , InputsCommit (..)
-    , Push (..)
-    , Repo
-    , RepoWrites
-    , changedPaths
-    , commitInfo
-    , fetchBranch
-    , isAncestorOf
-    , pushBranch
-    , remoteUrl
-    , resolveCommit
-    , resolveTree
-    , showFile
-    , treeFiles
-    , treesMatchOutside
-    , writeInputsCommit
-    )
-import LarpTools.Review.Privacy (Term)
-
-
--- | The command line's choices.
-data PublishFlags = PublishFlags
-    { unplayed :: Bool
-    , update :: Bool
-    , lead :: Maybe FilePath
-    -- ^ inputs: markdown printed first in the notes (what this release
-    -- is for), recorded as @lead.md@.
-    , time :: Maybe Stamp
-    -- ^ check: the snapshot's time instead of now.
-    , dryRun :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | The host, this machine's paths, and the release knowledge.
-data PublishSettings = PublishSettings
-    { site :: Site
-    , baseUrl :: BaseUrl
-    , hostId :: HostId
-    , agent :: UserAgent
-    , gitUser :: Login
-    -- ^ Pushes to the fork and makes the release.
-    , forkRemote :: Text
-    , pushAuth :: Maybe GitAuth
-    -- ^ For a push to the forge; absent without a token.
-    , repo :: FilePath
-    , out :: FilePath
-    -- ^ Absolute.
-    , listFile :: FilePath
-    , templateFile :: FilePath
-    , switchesFile :: FilePath
-    , playDir :: Maybe FilePath
-    , playBranch :: BranchName
-    , owner :: Text
-    , terms :: [Term]
-    , baseZip :: Maybe FilePath
-    -- ^ The base release's UPDATE zip for package, instead of the one
-    -- check fetched.
-    , toolVersion :: Text
-    , spec :: ReleaseSpec
-    }
-
-
--- | A run.
-data PublishInput = PublishInput
-    { step :: Step
-    , flags :: PublishFlags
-    , settings :: PublishSettings
-    , now :: UTCTime
-    }
-
-
--- | Why a step stopped.
-data PublishError
-    = -- | A check said no; nothing public was written.
-      Refused Text
-    | -- | A read, a tool or a local write failed; nothing public was
-      -- written.
-      Broken Text
-    | -- | The push happened and the branch is not as planned.
-      PushedWrong Text
-    | -- | The release command failed (its own error says what is left).
-      ReleaseFailed ReleaseCommand Tag ReleaseError
-    | -- | After an update, the tag moved.
-      TagMoved Text
-    deriving stock (Eq, Show)
-
-
--- | Which @release@ command the release step ran.
-data ReleaseCommand
-    = CreateRelease
-    | UpdateRelease
-    deriving stock (Eq, Show)
-
-
--- | As the command line spells it.
-releaseCommandWord :: ReleaseCommand -> Text
-releaseCommandWord = \case
-    CreateRelease -> "create"
-    UpdateRelease -> "update"
-
-
--- | One message for a person.
-describePublishError :: PublishSettings -> PublishError -> Text
-describePublishError settings = \case
-    Refused why -> why
-    Broken why -> why
-    PushedWrong why -> why
-    ReleaseFailed command tag failure -> "release " <> releaseCommandWord command <> ": " <> describeReleaseError settings.site.fork tag failure
-    TagMoved why -> why
-
-
--- | 1 refused or failed with nothing public written; 5 something public
--- was written and is not as planned (fix it by hand). (2, usage and
--- config, is Main's.)
-publishExitCode :: PublishError -> Int
-publishExitCode = \case
-    Refused _ -> 1
-    Broken _ -> 1
-    PushedWrong _ -> 5
-    ReleaseFailed _ _ failure -> if releaseExitCode failure == 5 then 5 else 1
-    TagMoved _ -> 5
-
-
-type Steps es =
-    ( Repo :> es
-    , RepoWrites :> es
-    , Files :> es
-    , Archive :> es
-    , Pulls :> es
-    , Refs :> es
-    , Releases :> es
-    , ReleaseWrites :> es
-    , Downloads :> es
-    , Git :> es
-    )
-
-
-type Run es a = ExceptT PublishError (Eff es) a
+import LarpTools.Repo (CommitInfo (..), InputFile (..), InputsCommit (..), Push (..), changedPaths, commitInfo, fetchBranch, isAncestorOf, pushBranch, remoteUrl, resolveCommit, resolveTree, showFile, treeFiles, treesMatchOutside, writeInputsCommit)
 
 
 -- | Run a step (or all); the lines each step printed, and the error that
@@ -1035,99 +890,3 @@ stepRelease input = do
                 Verified r -> r.releaseId
         writeState s state {inputs = Just inputs {packaged = Just packaged {released = Just rid}}}
         pure ["release: " <> renderReleaseOutcome s.baseUrl s.site.fork outcome]
-
-
-------------------------------------------------------------------------
--- The state and the flags
-
--- | The state the check step left, with the flags' rules checked.
-loadState :: (Steps es) => PublishInput -> Run es State
-loadState input = do
-    let path = input.settings.out </> "publish.env"
-    exists <- lift $ pathExists path
-    unless exists $ throwE $ Refused $ "no " <> T.pack path <> "; run the check step first"
-    text <- utf8 path =<< fileOp (readBytes path)
-    state <- either (throwE . Broken . ("publish.env: " <>)) pure $ parseState text
-    refuseLeft $ flagRules input.step input.flags state
-    pure state
-
-
--- | This run's @--update@ and @--unplayed@ against the state: a later
--- step may say them only for a snapshot the check step made so, and push
--- and release (public) must say them for one.
-flagRules :: Step -> PublishFlags -> State -> Either Text ()
-flagRules step flags state
-    | flags.update && isNothing state.update = Left "--update, but the check step ran without it: this snapshot makes a new release"
-    | Just u <- state.update
-    , not flags.update
-    , public =
-        Left $ "the check step ran with --update: this updates release " <> showId u.releaseId <> "; say --update to " <> stepName <> " it as such"
-    | flags.unplayed && state.play /= NotPlayed = Left "--unplayed, but the check step ran without it: this snapshot is of the played install"
-    | state.play == NotPlayed && not flags.unplayed && public =
-        Left $ "the check step ran with --unplayed: this snapshot was not tested locally; say --unplayed to " <> stepName <> " it as such"
-    | otherwise = Right ()
-  where
-    public = step `elem` [PushStep, ReleaseStep]
-    stepName = case step of
-        PushStep -> "push"
-        _ -> "release"
-
-
-writeState :: (Steps es) => PublishSettings -> State -> Run es ()
-writeState s state = fileOp $ writeBytes (s.out </> "publish.env") (TE.encodeUtf8 $ renderState state) False
-
-
-readFacts :: (Steps es) => PublishSettings -> Run es Facts
-readFacts s = do
-    bytes <- fileOp $ readBytes (s.out </> "facts.json")
-    either (throwE . Broken . ("facts.json: " <>) . T.pack) pure $ decodeFacts bytes
-
-
-------------------------------------------------------------------------
--- Helpers
-
-git :: Text -> Eff es (Either GitFailure a) -> Run es a
-git what call = ExceptT $ first (\e -> Broken $ "git " <> what <> ": " <> describeGitFailure e) <$> call
-
-
-gitWrite :: Text -> Eff es (Either GitFailure a) -> Run es a
-gitWrite what call = ExceptT $ first (\e -> Broken $ what <> " failed: " <> describeGitFailure e) <$> call
-
-
-fileOp :: Eff es (Either FileFailure a) -> Run es a
-fileOp call = ExceptT $ first (Broken . describeFileFailure) <$> call
-
-
-archive :: Eff es (Either ArchiveFailure a) -> Run es a
-archive call = ExceptT $ first (Broken . describeArchiveFailure) <$> call
-
-
--- | A read where 'NotFound' is an answer.
-absent :: Eff es (Either ApiFailure a) -> Run es (Maybe a)
-absent call =
-    lift call >>= \case
-        Right a -> pure $ Just a
-        Left (NotFound _) -> pure Nothing
-        Left other -> throwE $ Broken $ "cannot read the forge: " <> describeApiFailure other
-
-
-resolved :: Text -> Maybe a -> Run es a
-resolved why = maybe (throwE $ Refused why) pure
-
-
-refuseLeft :: Either Text a -> Run es a
-refuseLeft = either (throwE . Refused) pure
-
-
-refuseAll :: [Text] -> Run es ()
-refuseAll = \case
-    [] -> pure ()
-    problems -> throwE $ Refused $ "public text: " <> T.intercalate "; " problems
-
-
-utf8 :: FilePath -> ByteString -> Run es Text
-utf8 path bytes = either (const $ throwE $ Refused $ T.pack path <> " is not UTF-8") pure $ TE.decodeUtf8' bytes
-
-
-showId :: ReleaseId -> Text
-showId rid = T.pack $ show rid.unReleaseId

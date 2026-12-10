@@ -64,6 +64,8 @@ library
       Console.LarpTools.Main
       LarpTools.Archive
       LarpTools.Cli
+      LarpTools.Cli.Internal.Node
+      LarpTools.Cli.Internal.Value
       LarpTools.Cli.Types
       LarpTools.Comment
       LarpTools.Config
@@ -115,7 +117,9 @@ library
       LarpTools.Pool
       LarpTools.Publish
       LarpTools.Publish.Changes
+      LarpTools.Publish.Error
       LarpTools.Publish.Facts
+      LarpTools.Publish.Internal
       LarpTools.Publish.Markup
       LarpTools.Publish.Notes
       LarpTools.Publish.Numbers
@@ -125,6 +129,7 @@ library
       LarpTools.Publish.PublicText
       LarpTools.Publish.State
       LarpTools.Publish.Step
+      LarpTools.Publish.Types
       LarpTools.Pull.Draft
       LarpTools.Pull.Open
       LarpTools.Release.AssetKind
@@ -260,6 +265,7 @@ test-suite larp-tools-test
       LarpTools.Shader.RenderTest
       LarpTools.Shader.SettingsTest
       LarpTools.WatchTest
+      ModuleRulesTest
       Paths_larp_tools
   hs-source-dirs:
       test

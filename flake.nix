@@ -92,6 +92,8 @@
         fileset = lib.fileset.unions [
           ./larp-tools.cabal
           ./AGENTS.md
+          # the module fences, which ModuleRulesTest reads
+          ./.hlint.yaml
           ./config.example.toml
           ./spec
           ./app
