@@ -266,6 +266,44 @@ fn warnings(meta: &Meta, base: &Side, head: &Side, cross: Option<&[Run]>) -> Vec
                 .to_owned(),
         );
     }
+    // Pass 1 writes to a store of its own, empty when it starts.
+    let first_loaded: u64 = [base, head]
+        .into_iter()
+        .flat_map(|s| s.runs.iter())
+        .chain(cross.into_iter().flatten())
+        .filter_map(|r| r.passes.first())
+        .map(|p| p.loaded_with_blob)
+        .sum();
+    if first_loaded > 0 {
+        out.push(format!(
+            "pass 1 loaded {first_loaded} pipelines with a blob: its store was not empty, so \
+             its numbers are not those of a first start"
+        ));
+    }
+    let failed = |runs: &[Run]| -> usize {
+        runs.iter()
+            .flat_map(|r| r.passes.iter())
+            .flat_map(|p| p.creations.iter())
+            .filter(|c| !c.ok)
+            .count()
+    };
+    let failures: Vec<String> = [
+        ("base", base.runs.as_slice()),
+        ("head", head.runs.as_slice()),
+        ("the cross-store", cross.unwrap_or_default()),
+    ]
+    .into_iter()
+    .map(|(name, runs)| (name, failed(runs)))
+    .filter(|&(_, n)| n > 0)
+    .map(|(name, n)| format!("{n} creations failed in {name}"))
+    .collect();
+    if !failures.is_empty() {
+        out.push(format!(
+            "{}: a failed creation is timed like the others, so a side whose creations fail \
+             fast looks faster (see the `failed` rows)",
+            failures.join(", ")
+        ));
+    }
     if all().any(|p| p.writes_left > 0) {
         out.push(
             "a pass ended with blob writes still queued: the next pass had fewer blobs to read"
@@ -630,6 +668,32 @@ mod tests {
         }
         let positive = render(&meta(), &side("a", &[0]), &side("b", &[0]), None);
         assert!(!positive.contains("Warning"), "{positive}");
+    }
+
+    /// Pass 1 writes to an empty store: a blob it loaded came from somewhere else (a store
+    /// left from an earlier run), and its numbers are not those of a first start.
+    #[test]
+    fn a_first_pass_that_loaded_blobs_is_warned() {
+        let mut head = side("b", &[0]);
+        head.runs[0].passes[0].loaded_with_blob = 2;
+        head.runs[0].passes[0].made_without_blob = 2;
+        let r = render(&meta(), &side("a", &[0]), &head, None);
+        assert!(r.contains("pass 1 loaded 2 pipelines with a blob"), "{r}");
+        let mut cross = side("c", &[0]).runs;
+        cross[0].passes[0].loaded_with_blob = 1;
+        cross[0].passes[0].made_without_blob = 3;
+        let r = render(&meta(), &side("a", &[0]), &side("b", &[0]), Some(&cross));
+        assert!(r.contains("pass 1 loaded 1 pipelines with a blob"), "{r}");
+    }
+
+    /// A creation that failed is timed like the others: a head that fails fast looks faster.
+    #[test]
+    fn a_failed_creation_is_warned() {
+        let mut head = side("b", &[0, 0, 0]);
+        head.runs[1].passes[1].creations[0].ok = false;
+        let r = render(&meta(), &side("a", &[2, 2, 2]), &head, None);
+        assert!(r.contains("1 creations failed"), "{r}");
+        assert!(r.contains("head"), "{r}");
     }
 
     #[test]
