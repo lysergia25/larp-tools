@@ -21,18 +21,20 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
   the config (`LARP_TOKEN`), never in the config, argv, a log, an error or
   test output. In code it exists only as `Token`
   (`LarpTools.Config.Token`), which has no `Show`, `Eq` or JSON instance;
-  its one use is `authorization`, a header req redacts when a request is
-  shown. Shell work that needs it sources `~/.zshrc.local` in a subshell,
+  its uses are `authorization`, a header req redacts when a request is
+  shown, and `gitAuth`, the push's `http.<forge>/.extraHeader`, which
+  reaches git only through its environment (`gitAuthEnvironment`). Shell work that needs it sources `~/.zshrc.local` in a subshell,
   without `set -x`.
 - Every request carries the honest User-Agent `larp-tools/<version>`.
   Cloudflare in front of the host challenges curl's default agent, no
   agent, and browser agents (`cf-mitigated: challenge`, HTTP 403). Never
   send a browser-like agent; config validation refuses one.
-- Forgejo only: one host per run, one `ForgeNumber`. No GitHub API, no
-  number mapping. gtahub renumbered imported pull requests above GitHub's
-  #4064 by +1 (exzotik keeps GitHub's numbers); no command needs that yet,
-  so the config has no field for it. A command that turns imported text's
-  numbers into links adds a per-host field then.
+- Forgejo only: one host per run, one `ForgeNumber`. No GitHub API.
+  gtahub renumbered imported pull requests and issues from GitHub's #4065
+  on by +1 (exzotik keeps GitHub's numbers): a host's `number-shift`
+  (`LarpTools.Publish.Numbers`) says so, and `toForge` is the one place an
+  imported number (a local `upstream-pr/N` ref, a `harden-N` branch, the
+  switches file, `#N` in imported text) becomes the host's.
 - Writes to the forge (POST, PATCH, PUT, DELETE) need the owner's go. Live
   checks are GETs, few, spaced at least 0.3 s apart.
 - The CLI is one typed definition per command; no parallel untyped
@@ -110,9 +112,14 @@ at every level:
   token); plus `Git` (`LarpTools.Git`: a remote's HEAD, and in a local
   repository whether one commit is an ancestor of another and whether two
   trees match outside some paths), `Files` (`LarpTools.Files`: hash,
-  size, exists, move, remove a file) and `Log` (`LarpTools.Log`). Each has
-  a real interpreter (`run*Http`, `runGitProcess`, `runFilesIO`,
-  `runLogStderr`) and a fake in `test/LarpTools/Fake.hs`.
+  size, exists, move, remove, read, write, copy and list files, make and
+  remove folders) and `Log` (`LarpTools.Log`). Each has a real
+  interpreter (`run*Http`, `runGitProcess`, `runFilesIO`, `runLogStderr`)
+  and a fake in `test/LarpTools/Fake.hs`. Publishing adds `Repo` and
+  `RepoWrites` (`LarpTools.Repo`: one local checkout's history read, and
+  the inputs commit, a fetch and a push written) and `Archive`
+  (`LarpTools.Archive`: zip and unzip); these have no fake, and their
+  tests run the real programs on scratch repositories and folders.
 - `LarpTools.Forge.Http` makes every request: a GET (or a write: POST,
   PATCH, DELETE, a multipart upload) under `/api/v1`, spaced by an
   injected `Clock`, no redirect followed, every reply classified by
@@ -387,6 +394,67 @@ release create|update|verify --tag T --title T --body FILE --zip FILE
   (TAG) exists on FORK: clean it up by hand; nothing was deleted`, `is
   partly updated (new asset ...)`, `is unchanged`).
 
+## publish
+
+`LarpTools.Publish` (with `LarpTools.Publish.*`) replaces the
+orchestrator's `publish-play.sh` and `release-notes.py` (the script
+stays as a wrapper that maps its variables to flags). `larp-tools publish
+[--unplayed] [--update] [--lead FILE] [--time YYYYMMDDTHHMMSSZ] [--out
+DIR] [--play DIR] [--list FILE] [--base-zip FILE] [--dry-run]
+check|inputs|package|notes|push|release|all`; paths come from the config's
+`[publish]` table (this machine's: keep it in the local config) and the
+host's `fork-remote` and `number-shift`.
+
+- The steps, each reading what the earlier ones left in the out folder's
+  `publish.env` (`Publish.State`: one typed record, rewritten whole):
+  `check` (play's commit; unless `--unplayed`, the played install is a
+  clean install-play.sh build of play's tree with the `larp.exe` it
+  recorded; the list's `base:` line is an official Linux release whose
+  tag, or pin, is the base's commit, and play contains it; the list is
+  what play merged; the fork has no snapshot branch or tag, or with
+  `--update` has both, the tag on the branch, play's tree unchanged, and
+  the release; upstream's release has one Linux UPDATE zip its checksums
+  vouch for, built from the base; whose compiled shaders the zip takes),
+  `inputs` (the facts, and the inputs commit: play's tree plus
+  `.github/fork-release/` holding release.env, facts.json, forge.env,
+  INSTALL.md, larp-tools.txt and lead.md; no ref moves), `package`,
+  `notes`, `push` (the snapshot branch to `fork-remote`, the token as a
+  header when the remote is on the forge, read back through the API),
+  `release` (`release create` or `update`, in process). `--unplayed` and
+  `--update` must be repeated for push and release.
+- Each step gathers, decides with pure functions (`flagRules`,
+  `judgeInstall`, `baseRelease`, `matchList`, `planChanges`,
+  `planPackage`, `checkListing`, the renderers), then carries out.
+  `--dry-run` runs every step, but push and release print what they
+  would do; Main gives it write interpreters that refuse pushes and
+  release writes.
+- The facts (`Publish.Facts`, also `facts.json`) are typed: the change
+  list (an upstream branch at a commit with its count; a pull request
+  with its title, the fork's plus or hardening, and what its line adds to
+  the base; an extra change's subjects), the switches that apply, the
+  cache label. `Publish.Changes` gathers them in rounds (git per line;
+  the pull request each line is about; then the titles the list needs)
+  and `planChanges` decides, as release-notes.py did: each pull request
+  once, at the line about it or else the first line carrying it; one the
+  base or an upstream branch holds whole never; a hardened branch carries
+  nothing else. A pull request read whose head label names a mirror's
+  GitHub number (`.../gh-N`) other than its shifted number stops the run.
+- The texts (`Publish.Notes`) are pure: the body, `BUILD.txt` (CRLF) and
+  `INSTALL-UPDATE.txt` (`Publish.PlainText`: Python's textwrap at 72
+  columns, URLs whole). Imported text is cleaned into pieces
+  (`Publish.Markup`: no `@`, every `#N` and `owner/repo#N` a link) and
+  rendered as markdown or plain text. The 56d release's three texts
+  regenerate byte for byte for both hosts (`GoldenTest`).
+- Public text (`Publish.PublicText`): the body never notifies upstream
+  (checked again before release, as notes.md may be edited); our own
+  words (the lead, the template, the switches' texts, our commits'
+  subjects) never say "game", never use the first person, name none of
+  our logins; no text holds `/home/` or a `[publish] public-text-terms`
+  term outside the host's URLs.
+- Exits (`publishExitCode`): 0 done, 1 refused or failed with nothing
+  public written, 2 usage or config, 5 pushed or released and not as
+  planned (fix by hand).
+
 ## The release spec
 
 `spec/releases.toml`, decoded by `LarpTools.Release.Spec` into closed
@@ -396,7 +464,10 @@ types (unknown keys refused): the Linux zips' name patterns per kind
 fields; `LarpTools.Release.BuildTxt` parses and renders it in CRLF), the
 cache-label rules (`cacheLabel`: path prefixes to `full` or
 `partial-or-full`, else "probably none"; release-notes.py's rules), and
-the snapshot's `inputs-dir`. It installs as a cabal data file
+the snapshot's `inputs-dir`, the `shader-inputs` (when none differs from
+the base, the zip keeps the official compiled shaders) and the
+`packaging` files taken from the base release's zip. It installs as a
+cabal data file
 (`defaultSpecPath`); the flake's source set includes `spec/`.
 
 ## Where a change goes
@@ -481,7 +552,11 @@ the snapshot's `inputs-dir`. It installs as a cabal data file
   a create makes the tag at the branch, an upload serves the file's bytes
   at the asset's URL.
 - `LarpTools.GitTest` runs the real git on a scratch repository (the
-  flake adds git to the suite's tools). They share a `World` in a state
+  flake adds git, zip and unzip to the suite's tools).
+  `LarpTools.Publish.StepsTest` runs the publish steps on a scratch larp
+  repository (bare upstream and fork repositories beside it, a played
+  install, a base zip) with the real `Repo`, `Files` and `Archive` and
+  the fake forge; a push there also moves the fake forge's branch. They share a `World` in a state
   effect (`runFake` returns the result, the world after, and the calls) and
   log each call as a typed `FakeCall`, so tests count calls by
   constructor.
@@ -495,7 +570,9 @@ the snapshot's `inputs-dir`. It installs as a cabal data file
   fixture server records request bodies, so tests check POST payloads.
 - Fixtures are real replies (GET on the configured hosts) with their keys
   and shapes kept and every value made neutral: the repository is public,
-  so no real login, title, body or host appears in them. `EffectsTest` runs each program
+  so no real login, title, body or host appears in them. The one
+  exception is `publish-56d-*`: the 56d release's texts and inputs as
+  published on both hosts (already public), kept whole for the goldens. `EffectsTest` runs each program
   through the real interpreter on a local server and through the fake, and
   requires equal results.
 - The fixture server (`Fixture.hs`, warp) records every request, so tests
@@ -534,8 +611,6 @@ revisions that carry that directory. The workspace pins larp's toolchain
 
 ## Not built yet
 
-Notes (`release-notes.py`: facts, BUILD.txt, the install text, the
-body; the spec's `BUILD.txt` fields and cache rules wait for it) and
-triage. In `rust/`: copying
+Triage. In `rust/`: copying
 `translate-native` into each revision's worktree, and the typed JSON
 adapter protocol with fixtures shared by both languages.

@@ -5,6 +5,8 @@
     "rust/target/**",
     "dist-newstyle/**",
     // A one-line `@AGENTS.md` import for Claude Code, not a document.
-    "CLAUDE.md"
+    "CLAUDE.md",
+    // Release texts kept byte for byte as published, for the goldens.
+    "test/fixtures/**"
   ]
 }

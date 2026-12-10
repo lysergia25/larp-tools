@@ -42,6 +42,13 @@ token.
   --repo DIR`: same tag, the tag's commit an ancestor of the new commit,
   play unchanged), or read it back only. Every run ends with a read-back
   of the title, notes, asset, download, Latest and the tag's commit.
+- `larp-tools publish [--unplayed] [--update] [--lead FILE] [--time T]
+  [--dry-run] check|inputs|package|notes|push|release|all`: publish the
+  play build as a release on the fork, in steps (the checks, the inputs
+  commit, the UPDATE zip, the notes, the push, the release); `all` runs
+  them in order, and `--dry-run` stops short of the push and the
+  release. Needs the config's `[publish]` table and the host's
+  `fork-remote`.
 - `larp-tools --help`, `larp-tools COMMAND --help` and, for the groups,
   `larp-tools review|pr|release --help` list the commands and every
   option; `--version` works at every level. `--host ID` picks a
@@ -69,7 +76,12 @@ nix profile upgrade larp-tools
    `token-from` lists `zshrc-local`). The token never goes in the config.
    `git-user` names the account the token belongs to (it makes our
    releases); it defaults to the fork's owner.
-3. Run `larp-tools doctor` (or `doctor --all-hosts`): every line should
+3. For `publish`, add the `[publish]` table (this machine's paths: the
+   larp checkout, the play list, the install template, the switches file)
+   and each host's `fork-remote`; a host that renumbered GitHub's imports
+   gets `number-shift`. `zip` and `unzip` must be on the PATH (the Nix
+   package brings its own as a fallback).
+4. Run `larp-tools doctor` (or `doctor --all-hosts`): every line should
    say `OK`.
 
 ## Contributing

@@ -238,6 +238,11 @@ updated = withFixture $ \fx -> do
     -- A new release of the same snapshot is refused; --update goes on.
     (_, e1, _, _) <- run fx w0 real CheckStep
     expectRefused "already on user01/larp" e1
+    -- The tag on a sibling of the branch's commit (same tree): not on the branch.
+    sibling <- gitOut fx.repo ["commit-tree", "-p", T.unpack (renderSha c1) <> "^", "-m", "sibling", T.unpack (renderSha c1) <> "^{tree}"]
+    let offBranch = w0 {tags = Map.insert (forkRepo, Tag "unofficial-v1.2.6-linux-rc.1.20261208T035900Z") (shaFrom $ T.strip sibling) w0.tags}
+    (_, eSib, _, _) <- run fx offBranch real {update = True} CheckStep
+    expectRefused "is not on the snapshot branch play-20261208T035900Z" eSib
     let up = real {update = True}
     (printed, e2, w2, _) <- runSteps fx w0 up [CheckStep, InputsStep, PackageStep, NotesStep]
     e2 @?= Nothing
