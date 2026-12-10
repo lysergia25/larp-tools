@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::options::{DriverCache, Kind};
+use crate::options::Kind;
 
 /// The bench's test, as larp-gpu's test binary names it.
 pub const TEST: &str = "pipeline::make::pipeline_ab_bench::bench";
@@ -95,21 +95,28 @@ pub struct PassSpec<'a> {
     pub skip: usize,
     pub kind: Kind,
     pub threads: usize,
-    pub driver_cache: DriverCache,
-    /// With `DriverCache::Private`: its folder.
-    pub driver_dir: Option<&'a Path>,
+    pub driver: DriverDir<'a>,
+}
+
+/// Where the driver's own disk cache is for one pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverDir<'a> {
+    /// Nowhere: off (`--driver-cache off`).
+    Off,
+    /// In this folder of the run's (`--driver-cache private`).
+    In(&'a Path),
 }
 
 /// The variables that keep the driver's own disk cache off, or in a folder of the run's: NVIDIA's
 /// (`__GL_SHADER_DISK_CACHE*`) and Mesa's (`MESA_SHADER_CACHE_*`). On Windows a driver's cache
 /// is not set by variables, and none is set.
-pub fn driver_cache_env(cache: DriverCache, dir: Option<&Path>) -> Vec<(String, String)> {
-    let pairs: Vec<(&str, String)> = match (cache, dir) {
-        (DriverCache::Off, _) | (DriverCache::Private, None) => vec![
+pub fn driver_cache_env(driver: DriverDir) -> Vec<(String, String)> {
+    let pairs: Vec<(&str, String)> = match driver {
+        DriverDir::Off => vec![
             ("__GL_SHADER_DISK_CACHE", "0".into()),
             ("MESA_SHADER_CACHE_DISABLE", "true".into()),
         ],
-        (DriverCache::Private, Some(dir)) => {
+        DriverDir::In(dir) => {
             let dir = dir.display().to_string();
             vec![
                 ("__GL_SHADER_DISK_CACHE", "1".into()),
@@ -183,7 +190,7 @@ pub fn pass_invocation(platform: &Platform, spec: &PassSpec) -> Invocation {
             dir: spec.run_dir.to_owned(),
         },
         Platform::Wine(wine) => {
-            env.extend(driver_cache_env(spec.driver_cache, spec.driver_dir));
+            env.extend(driver_cache_env(spec.driver));
             let (wine_env, unset) = wine_env(wine);
             env.extend(wine_env);
             let mut args = vec![path(&exe)];
@@ -212,7 +219,7 @@ mod tests {
         })
     }
 
-    fn spec<'a>(cache: DriverCache, dir: Option<&'a Path>) -> PassSpec<'a> {
+    fn spec(driver: DriverDir<'_>) -> PassSpec<'_> {
         PassSpec {
             run_dir: Path::new("/w/run-base"),
             view: Path::new("/w/view"),
@@ -222,14 +229,13 @@ mod tests {
             skip: 0,
             kind: Kind::Both,
             threads: 8,
-            driver_cache: cache,
-            driver_dir: dir,
+            driver,
         }
     }
 
     #[test]
     fn under_wine_the_bench_gets_wine_paths_and_protons_dlls() {
-        let i = pass_invocation(&wine(), &spec(DriverCache::Off, None));
+        let i = pass_invocation(&wine(), &spec(DriverDir::Off));
         assert_eq!(i.program, "/opt/wine/bin/wine");
         assert_eq!(
             i.args,
@@ -264,7 +270,7 @@ mod tests {
     #[test]
     fn a_private_driver_cache_is_a_linux_path() {
         let dir = Path::new("/w/driver-base-1");
-        let i = pass_invocation(&wine(), &spec(DriverCache::Private, Some(dir)));
+        let i = pass_invocation(&wine(), &spec(DriverDir::In(dir)));
         assert_eq!(i.env("__GL_SHADER_DISK_CACHE"), Some("1"));
         assert_eq!(
             i.env("__GL_SHADER_DISK_CACHE_PATH"),
@@ -276,7 +282,7 @@ mod tests {
 
     #[test]
     fn replacements_are_a_bench_path() {
-        let mut s = spec(DriverCache::Off, None);
+        let mut s = spec(DriverDir::Off);
         s.shader_replace = Some(Path::new("/r/shader-replace"));
         let i = pass_invocation(&wine(), &s);
         assert_eq!(i.env("LARP_SHADER_REPLACE"), Some(r"Z:\r\shader-replace"));
@@ -284,7 +290,7 @@ mod tests {
 
     #[test]
     fn on_windows_the_bench_runs_as_it_is() {
-        let i = pass_invocation(&Platform::Windows, &spec(DriverCache::Off, None));
+        let i = pass_invocation(&Platform::Windows, &spec(DriverDir::Off));
         assert!(i.program.ends_with(EXE_NAME), "{}", i.program);
         assert_eq!(i.args[0], TEST);
         assert_eq!(i.env("WINEPREFIX"), None);

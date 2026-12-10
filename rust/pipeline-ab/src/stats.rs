@@ -24,7 +24,9 @@ pub struct PassStats {
     pub wall_us: u64,
 }
 
-/// The value at quantile `q` of sorted values (nearest rank), 0 for none.
+/// The value at quantile `q` of sorted values: the one at place round((n - 1) q), so the median
+/// of an even count is the upper of the middle two (`spread`'s median averages them); 0 for
+/// none.
 pub fn quantile(sorted: &[u64], q: f64) -> u64 {
     if sorted.is_empty() {
         return 0;

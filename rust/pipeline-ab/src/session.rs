@@ -16,7 +16,7 @@ use crate::options::{DriverCache, Options};
 use crate::output::{self, PassOutput};
 use crate::overlay;
 use crate::report::{self, Meta, Run, Side};
-use crate::runner::{self, Invocation, PassSpec, Platform, Wine};
+use crate::runner::{self, DriverDir, Invocation, PassSpec, Platform, Wine};
 
 /// The last lines of a child's output, for an error message.
 fn tail(bytes: &[u8], lines: usize) -> String {
@@ -363,12 +363,7 @@ struct Passes<'a> {
 
 impl Passes<'_> {
     /// One pass of a side's bench on a view.
-    fn pass(
-        &self,
-        which: &str,
-        view: &Path,
-        driver_dir: Option<&Path>,
-    ) -> Result<PassOutput, Failure> {
+    fn pass(&self, which: &str, view: &Path, driver: DriverDir) -> Result<PassOutput, Failure> {
         let run_dir = self.work.join(format!("run-{which}"));
         let shader_cache = self.work.join(format!("shaders-{which}"));
         std::fs::create_dir_all(&shader_cache).or_else(|e| fail(at(&shader_cache)(e), ERROR))?;
@@ -383,8 +378,7 @@ impl Passes<'_> {
                 skip: self.o.skip,
                 kind: self.o.kind,
                 threads: self.o.threads,
-                driver_cache: self.o.driver_cache,
-                driver_dir,
+                driver,
             },
         );
         let result = execute(&inv);
@@ -431,7 +425,8 @@ impl Passes<'_> {
                 }
             );
             let started = Instant::now();
-            let pass = self.pass(which, &view, driver_dir.as_deref())?;
+            let driver = driver_dir.as_deref().map_or(DriverDir::Off, DriverDir::In);
+            let pass = self.pass(which, &view, driver)?;
             let s = crate::stats::pass_stats(&pass);
             eprintln!(
                 "pipeline-ab: {name} pass {}/{} ({which}): {} made, {} with a blob, {} over \
@@ -544,15 +539,34 @@ fn describe_platform(platform: &Platform) -> String {
     }
 }
 
-/// The `LARP_*` variables a run inherits, which larp reads as settings.
-fn inherited_settings() -> Vec<String> {
-    let mut out: Vec<String> = std::env::vars()
+/// The `LARP_*` variables a run inherits, which larp reads as settings, with their values.
+fn inherited_settings() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = std::env::vars()
         .filter(|(k, _)| k.starts_with("LARP_") && !k.starts_with("LARP_PIPELINE_AB_"))
         .filter(|(k, _)| k != "LARP_SHADER_REPLACE")
-        .map(|(k, v)| format!("{k}={v}"))
         .collect();
     out.sort();
     out
+}
+
+/// What the report says of the inherited settings, after how the bench ran: their names only,
+/// since a value may be a private path and the report is meant for a PR (the values go to
+/// standard error).
+fn describe_settings(settings: &[(String, String)]) -> String {
+    if settings.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = settings.iter().map(|(k, _)| k.as_str()).collect();
+    format!(
+        "; larp settings from the environment (values on standard error): `{}`",
+        names.join(" ")
+    )
+}
+
+/// Whether both sides ran one bench (an A/A): `same_commit`, and no bench given for one side
+/// that differs from the other's.
+fn same_bench(o: &Options, same_commit: bool) -> bool {
+    same_commit && o.base_exe == o.head_exe
 }
 
 /// The run's own folder, the cleanup that removes it, and where the bench runs.
@@ -669,9 +683,10 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
     }
     let settings = inherited_settings();
     if !settings.is_empty() {
+        let all: Vec<String> = settings.iter().map(|(k, v)| format!("{k}={v}")).collect();
         eprintln!(
             "pipeline-ab: the bench inherits these larp settings: {}",
-            settings.join(" ")
+            all.join(" ")
         );
     }
 
@@ -706,12 +721,7 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
     let runs_wall_us = runs_started.elapsed().as_micros() as u64;
 
     let mut runner = describe_platform(&platform);
-    if !settings.is_empty() {
-        runner.push_str(&format!(
-            "; larp settings from the environment: `{}`",
-            settings.join(" ")
-        ));
-    }
+    runner.push_str(&describe_settings(&settings));
     let [base, head] = sides;
     let meta = Meta {
         count: o.count,
@@ -722,7 +732,7 @@ pub fn run(o: &Options) -> Result<i32, Failure> {
         driver_cache: o.driver_cache,
         shader_replace: o.shader_replace.is_some(),
         runner,
-        same_revision: same,
+        same_revision: same_bench(o, same),
         builds: [builds[0].clone(), builds[1].clone()],
         runs_wall_us,
         total_wall_us: started.elapsed().as_micros() as u64,
@@ -843,6 +853,39 @@ mod tests {
             run_plan(1, false),
             [step("base-1", 0, 0), step("head-1", 1, 1)]
         );
+    }
+
+    /// The report is meant for a PR: a setting's value may be a private path.
+    #[test]
+    fn the_report_names_inherited_settings_without_their_values() {
+        let said = describe_settings(&[
+            ("LARP_A".into(), "1".into()),
+            ("LARP_DUMP".into(), "/home/someone/dumps".into()),
+        ]);
+        assert!(
+            said.contains("LARP_A") && said.contains("LARP_DUMP"),
+            "{said}"
+        );
+        assert!(!said.contains("/home/someone"), "{said}");
+        assert_eq!(describe_settings(&[]), "");
+    }
+
+    /// Two benches given for one commit are not an A/A: their difference need not be noise.
+    #[test]
+    fn an_aa_is_one_bench_on_both_sides() {
+        let args = |extra: &str| -> Options {
+            let line = format!("--base a --head a --pipelines /p {extra}");
+            let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            crate::options::parse_args(&words).unwrap()
+        };
+        assert!(same_bench(&args(""), true), "positive control");
+        assert!(!same_bench(&args(""), false));
+        assert!(same_bench(&args("--base-exe x.exe --head-exe x.exe"), true));
+        assert!(!same_bench(
+            &args("--base-exe x.exe --head-exe y.exe"),
+            true
+        ));
+        assert!(!same_bench(&args("--head-exe y.exe"), true));
     }
 
     #[test]

@@ -59,7 +59,7 @@ fn each(values: &[u64]) -> String {
     v.join(", ")
 }
 
-/// The median over the repeats, and their range when they differ: `1.2 ms (1.0-1.4 ms)`.
+/// The median over the repeats, and their range when they differ: `1.2 ms (1.0 ms - 1.4 ms)`.
 fn timed(values: &[u64]) -> String {
     match stats::spread(values) {
         None => "-".to_owned(),
@@ -666,6 +666,11 @@ mod tests {
         ] {
             assert!(r.contains(said), "no {said:?} in {r}");
         }
+        let (warned, passes) = (r.find("**Warning:**"), r.find("#### Pass 1"));
+        assert!(
+            warned < passes,
+            "the warnings must come before the tables:\n{r}"
+        );
         let positive = render(&meta(), &side("a", &[0]), &side("b", &[0]), None);
         assert!(!positive.contains("Warning"), "{positive}");
     }
