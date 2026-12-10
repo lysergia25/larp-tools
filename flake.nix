@@ -92,14 +92,17 @@
           ./larp-tools.cabal
           ./AGENTS.md
           ./config.example.toml
+          ./spec
           ./app
           ./src
           ./test
         ];
       };
-      larp-tools = pkgs.haskell.lib.compose.appendConfigureFlag "--ghc-option=-Werror" (
-        hsPkgs.callCabal2nix "larp-tools" hsSrc { }
-      );
+      # The suite runs git (LarpTools.GitTest) on a scratch repository.
+      larp-tools = lib.pipe (hsPkgs.callCabal2nix "larp-tools" hsSrc { }) [
+        (pkgs.haskell.lib.compose.appendConfigureFlag "--ghc-option=-Werror")
+        (pkgs.haskell.lib.compose.addTestToolDepends [ pkgs.git ])
+      ];
       hsDirs = "app src test";
       # A check that runs a command in a copy of the repository's tracked files.
       repoCheck =

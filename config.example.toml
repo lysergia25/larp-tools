@@ -18,6 +18,10 @@ token-from = ["env", "zshrc-local"]
 # user-agent = "larp-tools/0.1.0"
 # Optional. The least time between two requests, in ms; at least 300.
 # spacing-ms = 300
+# Optional. The account the token belongs to: it pushes to the fork and
+# makes our releases, whose read-back checks their author. Default: the
+# fork's owner.
+# git-user = "user01"
 
 [hosts.exzotik.repos]
 # Where pull requests go.
@@ -29,6 +33,7 @@ fork = "user01/larp"
 url = "https://git.gtahub.st"
 token-env = "GTAHUB_TOKEN"
 token-from = ["env", "zshrc-local"]
+git-user = "Lysergia"
 
 [hosts.gtahub.repos]
 upstream = "gamingwithhomie69/larpcity"

@@ -20,6 +20,9 @@ extra-source-files:
     - config.example.toml
     - test/fixtures/*
 
+data-files:
+    - spec/releases.toml
+
 
 language: GHC2024
 
@@ -47,10 +50,12 @@ library:
         src
     dependencies:
         - aeson >= 2.2 && < 3
+        - base16-bytestring >= 1 && < 2
         - bytestring < 1
         - case-insensitive < 2
         - containers < 1
         - cmdargs >= 0.10 && < 1
+        - cryptohash-sha256 >= 0.11 && < 0.12
         - directory < 2
         - filepath < 2
         - effectful-core >= 2.6 && < 3
@@ -95,6 +100,8 @@ tests:
             - aeson
             - bytestring
             - containers
+            - directory
+            - filepath
             - temporary
             - transformers
             - effectful-core
@@ -110,5 +117,6 @@ tests:
             - tasty-hunit >= 0.10 && < 1
             - text
             - time
+            - typed-process
             - wai >= 3.2 && < 4
             - warp >= 3.4 && < 4

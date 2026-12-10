@@ -8,11 +8,29 @@ import Data.Maybe (isJust)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
+import Data.List.NonEmpty (NonEmpty (..))
 import LarpTools.Assert (assertLeft, assertRight)
-import LarpTools.Cli (Command (..), DoctorScope (..), Invocation (..), Parsed (..), ReviewPostOptions (..), WatchOptions (..), parseArgs, parseTime)
+
+import Data.Text qualified as T
+
+import LarpTools.Cli
+    ( Command (..)
+    , DoctorScope (..)
+    , FetchBaseOptions (..)
+    , Invocation (..)
+    , Parsed (..)
+    , ReleaseAction (..)
+    , ReleaseOptions (..)
+    , ReviewPostOptions (..)
+    , WatchOptions (..)
+    , parseArgs
+    , parseTime
+    )
+import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..))
-import LarpTools.Forge.Types (ForgeNumber (..), HostId (..), renderShaPrefix)
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Tag (..), renderRepoRef, renderSha, renderShaPrefix)
 import LarpTools.Log (Verbosity (..))
+import LarpTools.Release.Spec (AssetKind (..))
 
 
 tests :: TestTree
@@ -90,6 +108,53 @@ tests =
                 , ["--seen-after"]
                 , []
                 ]
+        , testCase "fetch-base: the tag, the folder, --only and --upstream" $ do
+            parsed <- assertRight $ parseArgs ["fetch-base", "--into", "/tmp/x", "--only", "update", "--upstream", "o/u", "--host", "k", "v1.3.1-linux-rc.3"]
+            case (.command) <$> invocationOf parsed of
+                Just (FetchBase o) -> (o.tag, o.into, o.kinds, renderRepoRef <$> o.upstreamGuard) @?= (Tag "v1.3.1-linux-rc.3", "/tmp/x", UpdateZip :| [], Just "o/u")
+                other -> assertFailure $ "expected fetch-base, got " <> show other
+            bare <- assertRight $ parseArgs ["fetch-base", "--into", "d", "v1"]
+            case (.command) <$> invocationOf bare of
+                Just (FetchBase o) -> (o.kinds, o.upstreamGuard) @?= (FullZip :| [UpdateZip], Nothing)
+                other -> assertFailure $ "expected fetch-base, got " <> show other
+        , testCase "fetch-base refuses no folder, no tag, two tags, a bad --only and a bad --upstream" $
+            mapM_
+                (assertLeft . parseArgs . ("fetch-base" :))
+                [ ["v1"]
+                , ["--into", "d"]
+                , ["--into", "d", "v1", "v2"]
+                , ["--into", "d", "--only", "both", "v1"]
+                , ["--into", "d", "--upstream", "nope", "v1"]
+                ]
+        , testCase "release create, update and verify, each with what it takes" $ do
+            let common' = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
+            create <- assertRight $ parseArgs $ ["release", "create", "--target", "play-1", "--fork", "o/f"] <> common'
+            case (.command) <$> invocationOf create of
+                Just (Release (CreateAction b) o) -> (b, o.tag, o.title, o.bodyFile, o.zipFile, renderRepoRef <$> o.forkGuard) @?= (BranchName "play-1", Tag "t", "T", "n.md", "z.zip", Just "o/f")
+                other -> assertFailure $ "expected release create, got " <> show other
+            update <- assertRight $ parseArgs $ ["release", "update", "--target", "play-1", "--repo", "/r", "--release-id", "482"] <> common'
+            case (.command) <$> invocationOf update of
+                Just (Release (UpdateAction b r i) _) -> (b, r, i) @?= (BranchName "play-1", "/r", Just $ ReleaseId 482)
+                other -> assertFailure $ "expected release update, got " <> show other
+            verify <- assertRight $ parseArgs $ ["release", "verify"] <> common'
+            case (.command) <$> invocationOf verify of
+                Just (Release VerifyAction o) -> renderSha o.commit @?= T.pack sha
+                other -> assertFailure $ "expected release verify, got " <> show other
+        , testCase "release refuses a missing flag, a flag of another command, a short commit, and no command" $ do
+            let common' = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
+            mapM_
+                (assertLeft . parseArgs . ("release" :))
+                [ ["create"] <> common'
+                , ["create", "--target", "p"] <> drop 2 common'
+                , ["create", "--target", "p", "--repo", "/r"] <> common'
+                , ["update", "--target", "p"] <> common'
+                , ["update", "--repo", "/r"] <> common'
+                , ["update", "--target", "p", "--repo", "/r", "--release-id", "0"] <> common'
+                , ["verify", "--target", "p"] <> common'
+                , ["verify", "--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", "abcdef1"]
+                , []
+                ]
+            void $ assertRight $ parseArgs $ ["release", "verify"] <> common'
         , testCase "review alone is a usage error" $
             void (assertLeft (parseArgs ["review"]))
         , testCase "no command and an unknown command are usage errors" $ do
@@ -101,6 +166,7 @@ tests =
             (isText help, isText version) @?= (True, True)
         ]
   where
+    sha = "4b250ee1167782a43c786007a7c2f1b1d223764e"
     invocationOf = \case
         Run invocation -> Just invocation
         ShowText _ -> Nothing

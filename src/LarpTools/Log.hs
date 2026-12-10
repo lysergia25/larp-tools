@@ -47,6 +47,9 @@ data LogEvent
       Spaced NominalDiffTime
     | -- | A request was retried this many times before its final answer.
       Retried ApiPath Int
+    | -- | A download (no token) is about to go out, to this URL: the
+      -- asset's public address, or where its host redirected.
+      DownloadSent Text
     deriving stock (Eq, Show)
 
 
@@ -72,13 +75,18 @@ runLogStderr verbosity = interpret_ $ \case
 renderLogEvent :: LogEvent -> Text
 renderLogEvent =
     ("larp-tools: " <>) . \case
-        RequestSent method path ->
-            (case method of HttpGet -> "GET "; HttpPost -> "POST ") <> renderApiPath path
+        RequestSent method path -> methodName method <> " " <> renderApiPath path
         PageFetched path page count ->
             renderApiPath path <> ": page " <> tshow page <> ", " <> tshow count <> " entries"
         NullsSkipped path count -> renderApiPath path <> ": skipped " <> tshow count <> " null entries"
         Spaced wait -> "waited " <> tshow wait <> " between requests"
         Retried path count -> renderApiPath path <> ": retried " <> tshow count <> " times"
+        DownloadSent url -> "download " <> url
   where
+    methodName = \case
+        HttpGet -> "GET"
+        HttpPost -> "POST"
+        HttpPatch -> "PATCH"
+        HttpDelete -> "DELETE"
     tshow :: (Show a) => a -> Text
     tshow = T.pack . show

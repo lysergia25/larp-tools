@@ -16,6 +16,8 @@ maintainer:     lysergia25
 build-type:     Simple
 extra-source-files:
     config.example.toml
+    test/fixtures/branch.json
+    test/fixtures/build-official.txt
     test/fixtures/challenge.html
     test/fixtures/config-single-host.toml
     test/fixtures/issue-comments.json
@@ -26,9 +28,12 @@ extra-source-files:
     test/fixtures/release.json
     test/fixtures/review-comments.json
     test/fixtures/reviews.json
+    test/fixtures/tag.json
     test/fixtures/timeline.json
 extra-doc-files:
     AGENTS.md
+data-files:
+    spec/releases.toml
 
 library
   exposed-modules:
@@ -37,9 +42,13 @@ library
       LarpTools.Config
       LarpTools.Config.Token
       LarpTools.Doctor
+      LarpTools.Files
+      LarpTools.Forge.Effect.Downloads
       LarpTools.Forge.Effect.Issues
       LarpTools.Forge.Effect.Pulls
+      LarpTools.Forge.Effect.Refs
       LarpTools.Forge.Effect.Releases
+      LarpTools.Forge.Effect.ReleaseWrites
       LarpTools.Forge.Effect.Reviews
       LarpTools.Forge.Effect.ReviewWrites
       LarpTools.Forge.Effect.Server
@@ -58,6 +67,12 @@ library
       LarpTools.Forge.Wire
       LarpTools.Git
       LarpTools.Log
+      LarpTools.Release.BuildTxt
+      LarpTools.Release.Checksum
+      LarpTools.Release.FetchBase
+      LarpTools.Release.Publish
+      LarpTools.Release.Sha256
+      LarpTools.Release.Spec
       LarpTools.Review.Comments
       LarpTools.Review.Diff
       LarpTools.Review.Post
@@ -76,10 +91,12 @@ library
   build-depends:
       aeson >=2.2 && <3
     , base >=4.7 && <5
+    , base16-bytestring ==1.*
     , bytestring <1
     , case-insensitive <2
     , cmdargs >=0.10 && <1
     , containers <1
+    , cryptohash-sha256 ==0.11.*
     , directory <2
     , effectful-core >=2.6 && <3
     , filepath <2
@@ -131,6 +148,11 @@ test-suite larp-tools-test
       LarpTools.Forge.Http.StatusTest
       LarpTools.Forge.HttpTest
       LarpTools.Forge.WireTest
+      LarpTools.GitTest
+      LarpTools.Release.ChecksumTest
+      LarpTools.Release.FetchBaseTest
+      LarpTools.Release.PublishTest
+      LarpTools.Release.SpecTest
       LarpTools.Review.DiffTest
       LarpTools.Review.PostTest
       LarpTools.WatchTest
@@ -147,7 +169,9 @@ test-suite larp-tools-test
     , base >=4.7 && <5
     , bytestring
     , containers
+    , directory
     , effectful-core
+    , filepath
     , hedgehog >=1.4 && <2
     , http-client
     , http-types
@@ -163,6 +187,7 @@ test-suite larp-tools-test
     , text
     , time
     , transformers
+    , typed-process
     , wai >=3.2 && <4
     , warp >=3.4 && <4
   default-language: GHC2024

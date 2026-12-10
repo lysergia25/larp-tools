@@ -9,26 +9,31 @@ module Console.LarpTools.Main
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
 import Control.Monad (when)
-import Data.Foldable (toList)
+import Data.Foldable (for_, toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Data.Time (UTCTime (..), getCurrentTime)
 import Data.Traversable (for)
-import Effectful (runEff)
+import Effectful (Eff, IOE, runEff)
 import System.Directory (getModificationTime)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (stderr)
 
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as T
 
 import LarpTools.Cli
     ( Command (..)
     , DoctorScope (..)
+    , FetchBaseOptions (..)
     , Invocation (..)
     , Parsed (..)
+    , ReleaseAction (..)
+    , ReleaseOptions (..)
     , ReviewPostOptions (..)
     , WatchOptions (..)
     , parseArgs
@@ -45,19 +50,37 @@ import LarpTools.Config
     , selectHost
     , spacingSeconds
     )
-import LarpTools.Config.Token (Token, readToken)
+import LarpTools.Config.Token (Token, describeTokenError, readToken)
 import LarpTools.Doctor (DoctorInput (..), DoctorReport, TokenStatus (..), doctor, doctorPassed, renderDoctor)
+import LarpTools.Files (Files, runFilesIO)
+import LarpTools.Forge.Effect.Downloads (Downloads, runDownloadsHttp)
 import LarpTools.Forge.Effect.Issues (runIssuesHttp)
 import LarpTools.Forge.Effect.Pulls (runPullsHttp)
+import LarpTools.Forge.Effect.Refs (Refs, runRefsHttp)
+import LarpTools.Forge.Effect.ReleaseWrites (runReleaseWritesHttp)
+import LarpTools.Forge.Effect.Releases (Releases, runReleasesHttp)
 import LarpTools.Forge.Effect.ReviewWrites (runReviewWritesHttp, runReviewWritesRefused)
 import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
 import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
 import LarpTools.Forge.Http (Client, ClientSettings (..), newClient, systemClock)
 import LarpTools.Forge.Http.Retry (defaultRetryPolicy)
-import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..))
-import LarpTools.Git (runGitProcess)
-import LarpTools.Log (runLogStderr)
+import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..), renderRepoRef)
+import LarpTools.Git (Git, runGitProcess)
+import LarpTools.Log (Log, runLogStderr)
+import LarpTools.Release.FetchBase (FetchInput (..), describeFetchBaseError, fetchBase, fetchExitCode, renderFetched)
+import LarpTools.Release.Publish
+    ( CreateInput (..)
+    , UpdateInput (..)
+    , Wanted (..)
+    , describeReleaseError
+    , releaseCreate
+    , releaseExitCode
+    , releaseUpdate
+    , releaseVerify
+    , renderReleaseOutcome
+    )
+import LarpTools.Release.Spec (ReleaseSpec (..), defaultSpecPath, loadSpec)
 import LarpTools.Review.Comments (parseComments)
 import LarpTools.Review.Post (PostInput (..), describePostReviewError, postExitCode, postReview, renderOutcome, usableBody)
 import LarpTools.Review.Privacy (withoutTerm)
@@ -75,8 +98,9 @@ import LarpTools.Watch.State (loadState, saveState, stateFilePath)
 
 
 -- | Run the tool with the process's arguments. Exit codes: 0 done and every
--- check passed, 1 a check failed (doctor) or the command failed (watch),
--- 2 a usage or config error.
+-- check passed, 1 a check failed (doctor) or the command failed, 2 a usage
+-- or config error; @review post@, @fetch-base@ and @release@ have more
+-- (their modules' exit-code functions).
 run :: IO ()
 run =
     getArgs >>= \args -> case parseArgs args of
@@ -104,6 +128,104 @@ runInvocation invocation = do
             exitWith $ if and passed then ExitSuccess else ExitFailure 1
         Watch options -> watchHost invocation options selected
         ReviewPost options -> reviewHost invocation options config selected
+        FetchBase options -> fetchBaseHost invocation options selected
+        Release action options -> releaseHost invocation action options selected
+
+
+-- | Run @fetch-base@ on a host: the spec, then the command; one line per
+-- verified zip.
+fetchBaseHost :: Invocation -> FetchBaseOptions -> HostConfig -> IO ()
+fetchBaseHost invocation options host = do
+    for_ options.upstreamGuard $ \wanted ->
+        when (wanted /= host.repos.upstream) $
+            failWith $
+                "fetch-base: host "
+                    <> host.hostId.unHostId
+                    <> "'s upstream is "
+                    <> renderRepoRef host.repos.upstream
+                    <> ", not "
+                    <> renderRepoRef wanted
+    spec <- defaultSpecPath >>= loadSpec >>= either (failWith . ("fetch-base: the release spec: " <>)) pure
+    found <- readToken host.tokenEnv host.tokenFrom
+    client <- clientFor host $ fst <$> either (const Nothing) Just found
+    let input =
+            FetchInput
+                { repo = host.repos.upstream
+                , tag = options.tag
+                , into = options.into
+                , kinds = options.kinds
+                , spec
+                }
+    result <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runFilesIO
+            . runDownloadsHttp client
+            . runReleasesHttp client
+            $ fetchBase input
+    case result of
+        Left failure -> do
+            T.hPutStrLn stderr $ "larp-tools: fetch-base: " <> describeFetchBaseError failure
+            exitWith $ ExitFailure $ fetchExitCode failure
+        Right fetched -> T.putStr $ T.unlines $ map renderFetched $ toList fetched
+
+
+-- | Run a @release@ command on a host's fork. @create@ and @update@ need
+-- the token; @verify@ runs without the write effect, so it cannot write.
+releaseHost :: Invocation -> ReleaseAction -> ReleaseOptions -> HostConfig -> IO ()
+releaseHost invocation action options host = do
+    let fork = host.repos.fork
+        name = case action of
+            CreateAction _ -> "create"
+            UpdateAction {} -> "update"
+            VerifyAction -> "verify"
+        prefix = "release " <> name <> ": "
+    for_ options.forkGuard $ \wanted ->
+        when (wanted /= fork) $
+            failWith $
+                prefix <> "host " <> host.hostId.unHostId <> "'s fork is " <> renderRepoRef fork <> ", not " <> renderRepoRef wanted
+    body <-
+        try (BS.readFile options.bodyFile) >>= \case
+            Left (e :: IOException) -> failWith $ prefix <> T.pack (show e)
+            Right raw -> either (const $ failWith $ prefix <> "the body file is not UTF-8") pure $ TE.decodeUtf8' raw
+    found <- readToken host.tokenEnv host.tokenFrom
+    token <- case (found, action) of
+        (Right (t, _), _) -> pure $ Just t
+        (Left _, VerifyAction) -> pure Nothing
+        (Left errs, _) -> failWith $ prefix <> "no token: " <> T.intercalate "; " (map describeTokenError $ toList errs)
+    client <- clientFor host token
+    let wanted =
+            Wanted
+                { fork
+                , author = host.gitUser
+                , tag = options.tag
+                , title = options.title
+                , body
+                , zipFile = options.zipFile
+                , commit = options.commit
+                }
+        reads' :: Eff '[Git, Files, Downloads, Refs, Releases, Log, IOE] a -> IO a
+        reads' =
+            runEff
+                . runLogStderr invocation.verbosity
+                . runReleasesHttp client
+                . runRefsHttp client
+                . runDownloadsHttp client
+                . runFilesIO
+                . runGitProcess [host.tokenEnv]
+    result <- case action of
+        CreateAction branch -> reads' $ runReleaseWritesHttp client $ releaseCreate CreateInput {wanted, branch}
+        UpdateAction branch repoDir expectedId -> do
+            spec <- defaultSpecPath >>= loadSpec >>= either (failWith . (prefix <>) . ("the release spec: " <>)) pure
+            reads' $
+                runReleaseWritesHttp client $
+                    releaseUpdate UpdateInput {wanted, branch, repoDir, inputsDir = spec.inputsDir, expectedId}
+        VerifyAction -> reads' $ releaseVerify wanted
+    case result of
+        Left failure -> do
+            T.hPutStrLn stderr $ "larp-tools: " <> prefix <> describeReleaseError fork options.tag failure
+            exitWith $ ExitFailure $ releaseExitCode failure
+        Right outcome -> T.putStrLn $ renderReleaseOutcome host.baseUrl fork outcome
 
 
 -- | Run @review post@ on a host: read the files, then the command. A dry

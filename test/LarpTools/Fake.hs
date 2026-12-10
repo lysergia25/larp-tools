@@ -3,7 +3,9 @@ answered the way the forge answers (a missing object is 'NotFound' at the
 same path the real interpreter would ask). The world lives in a state
 effect, so what a program writes it can read back, and every call is
 logged as a typed 'FakeCall'. A 'World' with 'blockedBy' set fails every
-API call with that failure, as a challenged host does.
+API call with that failure, as a challenged host does. The world also
+holds the downloads (by URL), a local disk ('files') and a local git
+history ('commits'), so release commands run end to end in memory.
 -}
 module LarpTools.Fake
     ( World (..)
@@ -18,33 +20,59 @@ module LarpTools.Fake
     , runReviewWritesFake
     , WriteQuirk (..)
     , runReleasesFake
+    , runRefsFake
+    , runReleaseWritesFake
+    , runDownloadsFake
+    , runFilesFake
     , runServerFake
     , runGitFake
     , runLogCollect
+    , assetUrl
     ) where
 
+import Control.Applicative ((<|>))
+import Data.ByteString (ByteString)
+import Data.Either (fromRight)
 import Data.Map.Strict (Map)
 import Data.Maybe (listToMaybe)
+import Data.Set (Set)
 import Data.Text (Text)
 import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, reinterpret_)
 import Effectful.State.Static.Local (State, get, modify, runState)
 
+import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text qualified as T
 
+import LarpTools.Files (FileFailure (..), Files (..))
+import LarpTools.Forge.Effect.Downloads (Downloads (..))
 import LarpTools.Forge.Effect.Issues (Issues (..))
 import LarpTools.Forge.Effect.Pulls (Pulls (..))
+import LarpTools.Forge.Effect.Refs (Refs (..))
+import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites (..))
 import LarpTools.Forge.Effect.Releases (Releases (..))
 import LarpTools.Forge.Effect.ReviewWrites (ReviewWrites (..))
 import LarpTools.Forge.Effect.Reviews (Reviews (..))
 import LarpTools.Forge.Effect.Server (Server (..))
 import LarpTools.Forge.Effect.Timeline (Timeline (..))
 import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
 import LarpTools.Forge.Issue (IssueComment, Thread (..))
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
-import LarpTools.Forge.Release (Release (..))
+import LarpTools.Forge.Release
+    ( Asset (..)
+    , AssetId (..)
+    , AssetName (..)
+    , Channel (..)
+    , NewRelease (..)
+    , Publication (..)
+    , Release (..)
+    , ReleaseEdit (..)
+    , ReleaseId (..)
+    )
 import LarpTools.Forge.Review
     ( InlineComment (..)
     , NewReview (..)
@@ -60,17 +88,20 @@ import LarpTools.Forge.Review
     )
 import LarpTools.Forge.Timeline (TimelineEntry (..))
 import LarpTools.Forge.Types
-    ( ForgeNumber (..)
-    , Login
+    ( BranchName (..)
+    , ForgeNumber (..)
+    , Login (..)
     , RepoRef
     , ServerVersion
     , Sha
     , Tag (..)
     , apiPath
+    , renderRepoRef
     , repoSegments
     )
 import LarpTools.Git (Git (..), GitFailure (..))
 import LarpTools.Log (Log (..), LogEvent)
+import LarpTools.Release.Sha256 (sha256Strict)
 import LarpTools.Review.Diff (Side (..), positionExtraLines, positionLine, positionPath, positionSide)
 
 
@@ -88,6 +119,18 @@ data World = World
     , user :: Either ApiFailure Login
     , remoteHeads :: Map Text Sha
     -- ^ By clone URL; a URL not here fails as git does for a missing repo.
+    , tags :: Map (RepoRef, Tag) Sha
+    , branches :: Map (RepoRef, BranchName) Sha
+    , downloads :: Map Text ByteString
+    -- ^ What each download URL serves; a URL not here answers 404.
+    , failDownloads :: Map Text DownloadFailure
+    , files :: Map FilePath ByteString
+    -- ^ The local disk's files, by path.
+    , dirs :: Set FilePath
+    -- ^ The local disk's folders.
+    , commits :: Map Sha ([Sha], Text)
+    -- ^ A local repository's commits: parents, and a name for the tree
+    -- outside the inputs folder (equal names, equal trees).
     , blockedBy :: Maybe ApiFailure
     , failOn :: FakeCall -> Maybe ApiFailure
     -- ^ One kind of call failing while the rest answer.
@@ -107,6 +150,10 @@ data WriteQuirk
       MoveHeadAfterReads Int Sha
     | -- | Every write fails so.
       WritesFail ApiFailure
+    | -- | A created or edited release stores this body instead.
+      StoreReleaseBodyAs Text
+    | -- | An uploaded asset serves these bytes added to the file's.
+      CorruptUploads ByteString
     deriving stock (Eq, Show)
 
 
@@ -125,6 +172,13 @@ emptyWorld =
         , version = Left $ NotFound $ apiPath ["version"]
         , user = Left $ NotFound $ apiPath ["user"]
         , remoteHeads = Map.empty
+        , tags = Map.empty
+        , branches = Map.empty
+        , downloads = Map.empty
+        , failDownloads = Map.empty
+        , files = Map.empty
+        , dirs = Set.empty
+        , commits = Map.empty
         , blockedBy = Nothing
         , failOn = const Nothing
         , quirks = []
@@ -146,8 +200,16 @@ data FakeCall
     | GotTimeline ForgeNumber UTCTime
     | GotRelease Tag
     | ListedReleases
+    | GotLatestRelease
+    | GotTagCommit Tag
+    | GotBranchCommit BranchName
     | CreatedReview ForgeNumber NewReview
     | SubmittedReview ForgeNumber ReviewId ReviewEvent
+    | CreatedRelease NewRelease
+    | UploadedAsset ReleaseId AssetName
+    | DeletedAsset ReleaseId AssetId
+    | EditedRelease ReleaseId ReleaseEdit
+    | Downloaded Text
     deriving stock (Eq, Show)
 
 
@@ -330,7 +392,8 @@ runTimelineFake = interpret_ $ \case
         Right $ filter ((>= since) . (.at)) $ Map.findWithDefault [] (repo, number) world.timelines
 
 
--- | Answer from the world.
+-- | Answer from the world. The Latest release is the newest (highest id)
+-- published, stable one.
 runReleasesFake :: (FakeForge es) => Eff (Releases : es) a -> Eff es a
 runReleasesFake = interpret_ $ \case
     GetReleaseByTag repo tag -> answer (GotRelease tag) $ \world ->
@@ -338,8 +401,167 @@ runReleasesFake = interpret_ $ \case
             release : _ -> Right release
             [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["releases", "tags", tag.unTag]
     ListReleases repo -> answer ListedReleases $ Right . inRepo repo
+    GetLatestRelease repo -> answer GotLatestRelease $ \world ->
+        case reverse [r | r <- inRepo repo world, r.publication == Published, r.channel == Stable] of
+            newest : _ -> Right newest
+            [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["releases", "latest"]
   where
     inRepo repo world = Map.findWithDefault [] repo world.releases
+
+
+-- | Answer from the world's tags and branches.
+runRefsFake :: (FakeForge es) => Eff (Refs : es) a -> Eff es a
+runRefsFake = interpret_ $ \case
+    GetTagCommit repo tag -> answer (GotTagCommit tag) $ \world ->
+        maybe (Left $ NotFound $ apiPath $ repoSegments repo <> ["tags", tag.unTag]) Right $
+            Map.lookup (repo, tag) world.tags
+    GetBranchCommit repo branch -> answer (GotBranchCommit branch) $ \world ->
+        maybe (Left $ NotFound $ apiPath $ repoSegments repo <> ["branches", branch.unBranchName]) Right $
+            Map.lookup (repo, branch) world.branches
+
+
+-- | Write releases as the forge does: a create makes the tag at the
+-- branch's tip (refused for a tag that has a release, or a branch that
+-- is not there); an upload serves the local file's bytes at the asset's
+-- URL; a delete removes the asset; an edit replaces title and body.
+runReleaseWritesFake :: (FakeForge es) => Eff (ReleaseWrites : es) a -> Eff es a
+runReleaseWritesFake = interpret_ $ \case
+    CreateRelease repo new -> write (CreatedRelease new) $ \world -> do
+        let existing = Map.findWithDefault [] repo world.releases
+            path = apiPath $ repoSegments repo <> ["releases"]
+        case Map.lookup (repo, new.target) world.branches of
+            _ | any ((== new.tag) . (.tag)) existing -> Left $ Rejected path 409 "release already exists"
+            Nothing -> Left $ Rejected path 422 "target branch does not exist"
+            Just tip -> do
+                let release =
+                        Release
+                            { releaseId = ReleaseId $ 1 + maximum (6 : [i | r <- concat (Map.elems world.releases), let ReleaseId i = r.releaseId])
+                            , tag = new.tag
+                            , target = new.target.unBranchName
+                            , title = new.title
+                            , body = storedBody world new.body
+                            , author = fromRight (Login "nobody") world.user
+                            , publication = Published
+                            , channel = Stable
+                            , assets = []
+                            }
+                Right
+                    ( release
+                    , world
+                        { releases = Map.insert repo (existing <> [release]) world.releases
+                        , tags = Map.insertWith (\_ old -> old) (repo, new.tag) tip world.tags
+                        }
+                    )
+    UploadAsset repo rid name file -> write (UploadedAsset rid name) $ \world ->
+        withRelease repo rid world $ \release -> case Map.lookup file world.files of
+            Nothing -> Left $ Rejected (assetsPath repo rid) 400 "no file"
+            Just bytes -> do
+                let asset =
+                        Asset
+                            { assetId = AssetId $ 1 + maximum (0 : [i | r <- concat (Map.elems world.releases), a <- r.assets, let AssetId i = a.assetId])
+                            , name
+                            , size = fromIntegral $ BS.length bytes
+                            , download = assetUrl repo release.tag name
+                            }
+                    served = bytes <> BS.concat [extra | CorruptUploads extra <- world.quirks]
+                Right
+                    ( asset
+                    , (replaceRelease repo release {assets = release.assets <> [asset]} world)
+                        { downloads = Map.insert asset.download served world.downloads
+                        }
+                    )
+    DeleteAsset repo rid aid -> write (DeletedAsset rid aid) $ \world ->
+        withRelease repo rid world $ \release ->
+            if any ((== aid) . (.assetId)) release.assets
+                then Right ((), replaceRelease repo release {assets = filter ((/= aid) . (.assetId)) release.assets} world)
+                else Left $ NotFound $ apiPath $ repoSegments repo <> ["releases", idText rid, "assets", T.pack $ show aid.unAssetId]
+    EditRelease repo rid edit -> write (EditedRelease rid edit) $ \world ->
+        withRelease repo rid world $ \release ->
+            let Release {releaseId, tag, target, author, publication, channel, assets} = release
+                edited = Release {releaseId, tag, target, title = edit.title, body = storedBody world edit.body, author, publication, channel, assets}
+             in Right (edited, replaceRelease repo edited world)
+  where
+    write call change = do
+        modify (call :)
+        world :: World <- get
+        case world.blockedBy <|> world.failOn call of
+            Just failure -> pure $ Left failure
+            Nothing -> case change world of
+                Left failure -> pure $ Left failure
+                Right (a, world') -> do
+                    modify (const world')
+                    pure $ Right a
+    storedBody world body = last $ body : [b | StoreReleaseBodyAs b <- world.quirks]
+    withRelease repo rid world k = case filter ((== rid) . (.releaseId)) (Map.findWithDefault [] repo world.releases) of
+        release : _ -> k release
+        [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["releases", idText rid]
+    replaceRelease repo release world =
+        world {releases = Map.adjust (map $ \r -> if r.releaseId == release.releaseId then release else r) repo world.releases}
+    assetsPath repo rid = apiPath $ repoSegments repo <> ["releases", idText rid, "assets"]
+    idText rid = T.pack $ show rid.unReleaseId
+
+
+-- | Where the fake forge serves a release's asset.
+assetUrl :: RepoRef -> Tag -> AssetName -> Text
+assetUrl repo tag name = "https://forge.test/" <> renderRepoRef repo <> "/releases/download/" <> tag.unTag <> "/" <> name.unAssetName
+
+
+-- | Serve the world's downloads; a URL in 'failDownloads' fails so, one
+-- not in 'downloads' answers 404. Each download is logged.
+runDownloadsFake :: (FakeForge es) => Eff (Downloads : es) a -> Eff es a
+runDownloadsFake = interpret_ $ \case
+    FetchBytes url limit ->
+        served url $ \bytes _ ->
+            if fromIntegral (BS.length bytes) > limit
+                then Left $ DownloadUnkept (renderDownloadUrl url) "over the limit"
+                else Right bytes
+    DownloadToFile url path -> do
+        result <- served url $ \bytes world ->
+            if Set.member (dirOf path) world.dirs
+                then Right bytes
+                else Left $ DownloadUnkept (renderDownloadUrl url) "no such folder"
+        case result of
+            Left failure -> pure $ Left failure
+            Right bytes -> do
+                modify $ \w -> w {files = Map.insert path bytes w.files}
+                pure $ Right ()
+    HashDownload url -> served url $ \bytes _ -> Right $ sha256Strict bytes
+  where
+    served url use = do
+        let key = renderDownloadUrl url
+        modify (Downloaded key :)
+        world :: World <- get
+        case (Map.lookup key world.failDownloads, Map.lookup key world.downloads) of
+            (Just failure, _) -> pure $ Left failure
+            (_, Nothing) -> pure $ Left $ DownloadStatus key 404
+            (_, Just bytes) -> pure $ use bytes world
+
+
+-- | The parent folder of a path.
+dirOf :: FilePath -> FilePath
+dirOf = reverse . drop 1 . dropWhile (/= '/') . reverse
+
+
+-- | The world's local disk.
+runFilesFake :: (FakeForge es) => Eff (Files : es) a -> Eff es a
+runFilesFake = interpret_ $ \case
+    HashFile path -> withFile path $ Right . sha256Strict
+    FileSize path -> withFile path $ Right . fromIntegral . BS.length
+    PathExists path -> do
+        world :: World <- get
+        pure $ Map.member path world.files || Set.member path world.dirs
+    MoveFile from to -> do
+        world :: World <- get
+        case Map.lookup from world.files of
+            Nothing -> pure $ Left $ FileFailure from "does not exist"
+            Just bytes -> do
+                modify $ \w -> w {files = Map.insert to bytes $ Map.delete from w.files}
+                pure $ Right ()
+    RemoveFile path -> modify $ \w -> w {files = Map.delete path w.files}
+  where
+    withFile path use = do
+        world :: World <- get
+        pure $ maybe (Left $ FileFailure path "does not exist") use $ Map.lookup path world.files
 
 
 -- | Answer from the world.
@@ -349,7 +571,8 @@ runServerFake = interpret_ $ \case
     GetCurrentUser -> answer AskedUser (.user)
 
 
--- | Answer from the world's remote heads.
+-- | Answer from the world's remote heads and its local history; a commit
+-- the history lacks fails as git does (exit 128).
 runGitFake :: (State World :> es) => Eff (Git : es) a -> Eff es a
 runGitFake = interpret_ $ \case
     RemoteHead url -> do
@@ -357,6 +580,18 @@ runGitFake = interpret_ $ \case
         pure $ case Map.lookup url world.remoteHeads of
             Just sha -> Right sha
             Nothing -> Left $ GitFailed 128 $ "fatal: repository '" <> url <> "' not found"
+    IsAncestor _ older newer -> do
+        world :: World <- get
+        pure $ do
+            _ <- known world older
+            _ <- known world newer
+            Right $ older `elem` ancestry world newer
+    SameTreeOutside _ a b _ -> do
+        world :: World <- get
+        pure $ (==) . snd <$> known world a <*> (snd <$> known world b)
+  where
+    known world sha = maybe (Left $ GitFailed 128 "fatal: Not a valid commit name") Right $ Map.lookup sha world.commits
+    ancestry world sha = sha : concatMap (ancestry world) (maybe [] fst $ Map.lookup sha world.commits)
 
 
 -- | Keep every event, in order, and return them with the result.

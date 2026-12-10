@@ -42,6 +42,7 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
 flake.nix  flake.lock        every build, check, formatter and the dev shell
 package.yaml                 hpack; larp-tools.cabal is generated and committed
 config.example.toml          every config key, with its meaning
+spec/releases.toml           release knowledge as data (installed as a data file)
 README.md                    for people: commands, install, configure
 app/Main.hs                  calls Console.LarpTools.Main.run
 src/                         the library (tour below)
@@ -56,16 +57,17 @@ The owner's rule, after Matt Parsons' "Three Layer Haskell Cake", applied
 at every level:
 
 - Layer 1, IO wiring: the effects' real interpreters (`run*Http` over
-  `LarpTools.Forge.Http`, `runGitProcess`, `runLogStderr`), file and clock
-  access, config loading, and `Console.LarpTools.Main`. Thin: no
-  decisions.
-- Layer 2, capabilities: the effects in `LarpTools.Forge.Effect.*`, `Git`
-  and `Log`, the mockable interface commands are written against.
+  `LarpTools.Forge.Http`, `runGitProcess`, `runFilesIO`, `runLogStderr`),
+  clock access, config and spec loading, and `Console.LarpTools.Main`.
+  Thin: no decisions.
+- Layer 2, capabilities: the effects in `LarpTools.Forge.Effect.*`, `Git`,
+  `Files` and `Log`, the mockable interface commands are written against.
 - Layer 3, pure logic, which holds every decision: status classification,
   paging verdicts (`pageStep`), request spacing (`nextStart`), whether
   `doctor` asks `/user` (`skipUser`), decoding, diff parsing and `locate`, watch-state
   transitions and what counts as news, exit codes, the privacy scan,
-  read-back comparison, rendering.
+  read-back comparison, asset picking and checksum judging, release
+  gates, rendering.
 - Inside each command the same shape repeats: gather facts through
   effects, decide with a pure function over the typed facts (a plan or a
   verdict), then carry the plan out through effects. `watchOnce` gathers
@@ -90,13 +92,25 @@ at every level:
   function.
 - Effects (effectful, one per capability): `Pulls` (with the `.diff`),
   `Reviews` (with each review's diff-line comments), `Issues` (threads
-  updated since a time, conversation comments), `Timeline`, `Releases`,
-  `Server` in `LarpTools.Forge.Effect.*`, plus `Git` (`LarpTools.Git`) and
-  `Log` (`LarpTools.Log`). Each has a real interpreter (`run*Http`,
-  `runGitProcess`, `runLogStderr`) and a fake in `test/LarpTools/Fake.hs`.
-- `LarpTools.Forge.Http` makes every request: a GET under `/api/v1`,
-  spaced by an injected `Clock`, no redirect followed, every reply
-  classified by `LarpTools.Forge.Http.Status.classify` before decoding.
+  updated since a time, conversation comments), `Timeline`, `Releases`
+  (by tag, the listing, `releases/latest`), `Refs` (a tag's commit, a
+  branch's tip), `Server`, and the writes `ReviewWrites` and
+  `ReleaseWrites` (create, upload, delete an asset, edit title and body)
+  in `LarpTools.Forge.Effect.*`; `Downloads` (public URLs, never the
+  token); plus `Git` (`LarpTools.Git`: a remote's HEAD, and in a local
+  repository whether one commit is an ancestor of another and whether two
+  trees match outside some paths), `Files` (`LarpTools.Files`: hash,
+  size, exists, move, remove a file) and `Log` (`LarpTools.Log`). Each has
+  a real interpreter (`run*Http`, `runGitProcess`, `runFilesIO`,
+  `runLogStderr`) and a fake in `test/LarpTools/Fake.hs`.
+- `LarpTools.Forge.Http` makes every request: a GET (or a write: POST,
+  PATCH, DELETE, a multipart upload) under `/api/v1`, spaced by an
+  injected `Clock`, no redirect followed, every reply classified by
+  `LarpTools.Forge.Http.Status.classify` before decoding. `download` is
+  the other kind: a public URL with the User-Agent and the spacing but no
+  token, following up to five redirects, each to an https URL (loopback
+  http for tests); its log event drops the query (a storage host's
+  redirect may carry a signature there).
   Listings follow `Link: rel="next"` only under the API root and check the
   count against `x-total-count`; the verdict per page is the pure
   `LarpTools.Forge.Http.Paging.pageStep`, and request spacing the pure
@@ -211,6 +225,77 @@ digits, COMMENTS the script's JSON array (`path`, `line`, `side`
 - Left: the login cache (`/user` is asked each run), and suggestion
   blocks' rendering on Forgejo is unverified (they post as text).
 
+## fetch-base
+
+`LarpTools.Release.FetchBase` replaces the base-zip download of the
+orchestrator's `install-play.sh` and `publish-play.sh`. `larp-tools
+fetch-base --into DIR [--only full|update] [--upstream OWNER/NAME] TAG`:
+
+- The release is the host's upstream's release of TAG. `planFetch` picks,
+  per kind, the one asset whose name a spec pattern gives for the tag
+  (none or several is an error) and the first of the spec's checksum
+  files the release carries.
+- Checksums (`LarpTools.Release.Checksum`): the checksum file
+  (`sha256sum` format; one damaged line makes it unreadable) and the
+  notes' `NAME  HEX` lines, in the spec's order. `checksumPlan` refuses a
+  zip no source names before anything big is downloaded. `verifyFile`
+  takes a `NonEmpty` of sources and refuses a file when they disagree
+  among themselves or with its bytes.
+- A zip downloads to `.NAME.part` in DIR, is verified, and only then
+  moves to NAME (`promote`); a failure removes the part. A file already at
+  NAME stops the run before any zip download; nothing is replaced.
+- Output: `KIND PATH SHA256 SOURCES` per zip, such as `update
+  /dir/x.zip 1afe... sums-file SHA256SUMS.txt,body-line`.
+- Exits (`fetchExitCode`): 0 fetched, 1 a forge, download or disk
+  failure, 2 usage, no folder, or a zip already there, 3 the release lacks
+  a zip or a checksum, 4 a checksum refused a zip.
+
+## release
+
+`LarpTools.Release.Publish` replaces the release and read-back steps of
+the orchestrator's `publish-play.sh` (and `forge.py`'s writes). `larp-tools
+release create|update|verify --tag T --title T --body FILE --zip FILE
+--commit SHA [--fork OWNER/NAME]`, on the selected host's fork:
+
+- `create --target BRANCH`: no release and no tag of T yet and BRANCH at
+  SHA (`planCreate`); then POST the release (published, not a
+  pre-release, the tag made at BRANCH), upload the zip under its file
+  name, read back.
+- `update --target BRANCH --repo DIR [--release-id N]`: the release and
+  tag exist, BRANCH is at SHA (`planUpdateRefs`); in DIR, git says the
+  tag's commit is an ancestor of SHA and the trees match outside the
+  spec's `inputs-dir` (`planUpdate`). Then upload the new zip first (a
+  failed upload leaves the release as it was), delete the other assets,
+  PATCH title and body, read back. The tag stays where it was.
+- `verify`: the read-back only; it runs without `ReleaseWrites`, so it
+  cannot write.
+- The read-back (`compareRelease`): tag, title, body (CRLF and trailing
+  white space do not count), author (the host's `git-user`), published
+  and stable, the assets exactly the zip's name and size, the asset's
+  download hashed against the zip, `releases/latest` this tag, and the
+  tag's commit (SHA for create and verify, the old commit for update).
+- No write is retried. After a failure past the first write the error
+  names the release and what is left; nothing is deleted to undo it.
+- Exits (`releaseExitCode`): 0 done, 1 nothing written and a read failed
+  (or `verify` found differences), 2 usage, config or no token for a
+  write, 3 a gate refused before any write, 5 a write happened (or may
+  have) and the release is not as planned: fix it by hand. The messages
+  keep `publish-play.sh`'s wording where its tests read it (`release N
+  (TAG) exists on FORK: clean it up by hand; nothing was deleted`, `is
+  partly updated (new asset ...)`, `is unchanged`).
+
+## The release spec
+
+`spec/releases.toml`, decoded by `LarpTools.Release.Spec` into closed
+types (unknown keys refused): the Linux zips' name patterns per kind
+(`{tag}` once), the checksum files, the checksum source order
+(`sums-file`, `body-line`), upstream's `BUILD.txt` (header lines, then
+fields; `LarpTools.Release.BuildTxt` parses and renders it in CRLF), the
+cache-label rules (`cacheLabel`: path prefixes to `full` or
+`partial-or-full`, else "probably none"; release-notes.py's rules), and
+the snapshot's `inputs-dir`. It installs as a cabal data file
+(`defaultSpecPath`); the flake's source set includes `spec/`.
+
 ## Where a change goes
 
 - A command: a constructor in `LarpTools.Cli.Command`, its record in
@@ -242,7 +327,12 @@ digits, COMMENTS the script's JSON array (`path`, `line`, `side`
   300).
 - `ApiPath` holds path segments only: no host, query or credentials, so it
   is safe in logs and errors. `LogEvent` holds paths, counts and durations
-  only.
+  only, and download URLs without their query.
+- `Verified` (`LarpTools.Release.Checksum`) has no exported constructor:
+  only `verifyFile` (a `NonEmpty` of checksum sources, so never none) and
+  `promote` make one. `DownloadUrl` is built only by `mkDownloadUrl`
+  (https, or loopback http; no user info), and a redirect's target is
+  checked the same way. `NewRelease` has no draft or pre-release field.
 - `PrState` folds `state` and `merged` (open-and-merged fails decoding);
   `Head` separates branch heads, frozen imports (`refs/pull/N/head`) and
   heads whose repository is gone; `Publication` and `Channel` are the two
@@ -277,7 +367,14 @@ digits, COMMENTS the script's JSON array (`path`, `line`, `side`
   fragments (`test/LarpTools/Assert.hs`), never whole rendered output.
 - Fakes (`Fake.hs`) answer like the forge: a missing object is
   `NotFound` at the path the real interpreter asks; `blockedBy` fails
-  every call, as a challenged host does. They share a `World` in a state
+  every call, as a challenged host does. The world also holds tags and
+  branches, what each download URL serves (`failDownloads` fails one), a
+  local disk (`files`, `dirs`) and a local git history (`commits`:
+  parents and a tree name), so release commands run end to end in memory;
+  a create makes the tag at the branch, an upload serves the file's bytes
+  at the asset's URL.
+- `LarpTools.GitTest` runs the real git on a scratch repository (the
+  flake adds git to the suite's tools). They share a `World` in a state
   effect (`runFake` returns the result, the world after, and the calls) and
   log each call as a typed `FakeCall`, so tests count calls by
   constructor.
@@ -327,7 +424,8 @@ revisions that carry that directory. The workspace pins larp's toolchain
 
 ## Not built yet
 
-Writes other than reviews, and the commands after `review post`
-(releases, notes, triage). In `rust/`: copying
+Notes (`release-notes.py`: facts, BUILD.txt, the install text, the
+body; the spec's `BUILD.txt` fields and cache rules wait for it) and
+triage. In `rust/`: copying
 `translate-native` into each revision's worktree, and the typed JSON
 adapter protocol with fixtures shared by both languages.

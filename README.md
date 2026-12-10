@@ -18,6 +18,16 @@ token.
   open and at HEAD, each comment on a line of the diff, no newer activity;
   posted pending, read back, submitted, read back. Needs `[review]
   privacy-terms` in the config.
+- `larp-tools fetch-base --into DIR [--only full|update] TAG`: download
+  upstream's official Linux zips of release TAG from the host, without
+  the token, and keep each only if the release's checksum file and notes
+  vouch for it. Prints `KIND PATH SHA256 SOURCES` per zip.
+- `larp-tools release create|update|verify --tag T --title T --body FILE
+  --zip FILE --commit SHA ...`: our release of a snapshot on the fork:
+  create it (`--target BRANCH`), update it in place (`--target BRANCH
+  --repo DIR`: same tag, the tag's commit an ancestor of the new commit,
+  play unchanged), or read it back only. Every run ends with a read-back
+  of the title, notes, asset, download, Latest and the tag's commit.
 - `larp-tools --help` and `larp-tools COMMAND --help` list every option.
   `--host ID` picks a configured host for one run.
 
@@ -41,6 +51,8 @@ nix profile upgrade larp-tools
 2. Put each host's token in the environment variable its `token-env`
    names, either exported in the shell or in `~/.zshrc.local` (read when
    `token-from` lists `zshrc-local`). The token never goes in the config.
+   `git-user` names the account the token belongs to (it makes our
+   releases); it defaults to the fork's owner.
 3. Run `larp-tools doctor` (or `doctor --all-hosts`): every line should
    say `OK`.
 

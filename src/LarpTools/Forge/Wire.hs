@@ -16,6 +16,9 @@ module LarpTools.Forge.Wire
     , decodeIssueComment
     , decodeTimelineEntry
     , decodeRelease
+    , decodeAsset
+    , decodeTagCommit
+    , decodeBranchCommit
     , decodeLogin
     , decodeServerVersion
 
@@ -23,6 +26,8 @@ module LarpTools.Forge.Wire
     , eventWire
     , encodeNewReview
     , encodeSubmission
+    , encodeNewRelease
+    , encodeReleaseEdit
     ) where
 
 import Control.Monad (when)
@@ -54,10 +59,14 @@ import LarpTools.Forge.Pull
     )
 import LarpTools.Forge.Release
     ( Asset (..)
+    , AssetId (..)
     , AssetName (..)
     , Channel (..)
+    , NewRelease (..)
     , Publication (..)
     , Release (..)
+    , ReleaseEdit (..)
+    , ReleaseId (..)
     )
 import LarpTools.Forge.Review
     ( InlineComment (..)
@@ -311,35 +320,58 @@ reviewState = \case
     other -> fail $ "review state: unknown value " <> show other
 
 
--- | A release (@GET /repos/{owner}/{repo}/releases/tags/{tag}@ and the
--- listing).
+-- | A release (@GET /repos/{owner}/{repo}/releases/tags/{tag}@, the
+-- listing, @releases/latest@, and the answers to writes).
 decodeRelease :: Value -> Parser Release
 decodeRelease = withObject "Release" $ \o -> do
+    releaseId <- ReleaseId <$> (o .: "id" >>= natural "id")
     tag <- Tag <$> o .: "tag_name"
+    target <- o .: "target_commitish"
     title <- o .: "name"
     body <- o .: "body"
+    author <- o .: "author" >>= decodeLogin
     draft <- o .: "draft"
     pre <- o .: "prerelease"
     assets <- nullableList o "assets" decodeAsset
     pure
         Release
-            { tag
+            { releaseId
+            , tag
+            , target
             , title
             , body
+            , author
             , publication = if draft then Draft else Published
             , channel = if pre then PreRelease else Stable
             , assets
             }
 
 
--- | A release's attachment.
+-- | A release's attachment (also the answer to an upload).
 decodeAsset :: Value -> Parser Asset
 decodeAsset = withObject "Attachment" $ \o -> do
+    assetId <- AssetId <$> (o .: "id" >>= natural "id")
     name <- AssetName <$> o .: "name"
-    size <- o .: "size"
-    when (size < 0) $ fail $ "size: negative value " <> show size
+    size <- o .: "size" >>= natural "size"
     download <- o .: "browser_download_url"
-    pure Asset {name, size = fromInteger size :: Natural, download}
+    pure Asset {assetId, name, size, download}
+
+
+-- | The commit a tag names (@GET /repos/{owner}/{repo}/tags/{tag}@): its
+-- @commit.sha@, already peeled from an annotated tag's object. (The
+-- tag's own @id@ is the tag object's, for an annotated tag.)
+decodeTagCommit :: Value -> Parser Sha
+decodeTagCommit = withObject "Tag" $ \o -> do
+    commit <- o .: "commit"
+    withObject "CommitMeta" (\c -> c .: "sha" >>= decodeSha) commit
+
+
+-- | A branch's tip (@GET /repos/{owner}/{repo}/branches/{branch}@): its
+-- @commit.id@.
+decodeBranchCommit :: Value -> Parser Sha
+decodeBranchCommit = withObject "Branch" $ \o -> do
+    commit <- o .: "commit"
+    withObject "PayloadCommit" (\c -> c .: "id" >>= decodeSha) commit
 
 
 -- | A user object's login (@GET /user@, authors, reviewers).
@@ -424,3 +456,23 @@ encodeNewReview review =
 -- pending review with its event and body.
 encodeSubmission :: ReviewEvent -> Text -> Value
 encodeSubmission event body = object ["event" .= eventWire event, "body" .= body]
+
+
+-- | @POST /repos/{owner}/{repo}/releases@: published and stable, the tag
+-- made at the target branch's tip.
+encodeNewRelease :: NewRelease -> Value
+encodeNewRelease new =
+    object
+        [ "tag_name" .= new.tag.unTag
+        , "target_commitish" .= new.target.unBranchName
+        , "name" .= new.title
+        , "body" .= new.body
+        , "draft" .= False
+        , "prerelease" .= False
+        ]
+
+
+-- | @PATCH /repos/{owner}/{repo}/releases/{id}@ with the title and body
+-- only, so nothing else about the release changes.
+encodeReleaseEdit :: ReleaseEdit -> Value
+encodeReleaseEdit edit = object ["name" .= edit.title, "body" .= edit.body]

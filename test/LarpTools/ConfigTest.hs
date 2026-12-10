@@ -37,6 +37,7 @@ import LarpTools.Config
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
 import LarpTools.Forge.Types
     ( HostId (..)
+    , Login (..)
     , RepoRef
     , parseRepoRef
     , renderBaseUrl
@@ -135,6 +136,12 @@ tests =
             _ <- assertLeft $ parseConfig $ withHost "token-from = []"
             errs <- assertLeft $ parseConfig $ withHost "token-from = [\"keyring\"]"
             assertContains "keyring" $ T.unlines errs
+        , testCase "git-user: the fork's owner by default; given, it wins; a bad name is refused" $ do
+            host <- onlyHost minimal
+            host.gitUser @?= Login "o"
+            given <- onlyHost $ withHost "git-user = \"Someone.Else_1\""
+            given.gitUser @?= Login "Someone.Else_1"
+            void (assertLeft (parseConfig $ withHost "git-user = \"a b\""))
         , testCase "a repository must be owner/name" $ do
             _ <- assertLeft $ parseConfig $ T.replace "fork = \"o/f\"" "fork = \"of\"" minimal
             void (assertLeft (parseConfig $ T.replace "fork = \"o/f\"" "fork = \"o/f/x\"" minimal))

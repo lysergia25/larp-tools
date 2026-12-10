@@ -7,6 +7,7 @@ module LarpTools.Fixture
     ( Recorded (..)
     , Handler
     , withFixture
+    , withFixtureOwnPort
     , testClient
     , testClientWith
     , testToken
@@ -18,6 +19,7 @@ module LarpTools.Fixture
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Retry (constantDelay, limitRetries)
 import Data.ByteString (ByteString)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime)
 import Network.HTTP.Types (Header, Method, ResponseHeaders, Status, hContentType)
@@ -70,6 +72,16 @@ withFixture handler action = do
                     }
         atomically $ modifyTVar' seen (recorded :)
         handler recorded >>= respond
+
+
+-- | 'withFixture' for a handler that needs the server's own port (to
+-- write URLs back to itself).
+withFixtureOwnPort :: (Int -> Handler) -> (Int -> IO [Recorded] -> IO a) -> IO a
+withFixtureOwnPort handler action = do
+    portRef <- newIORef 0
+    withFixture (\r -> readIORef portRef >>= \port -> handler port r) $ \port seen -> do
+        writeIORef portRef port
+        action port seen
 
 
 -- | The token the suite uses: distinct enough to find anywhere it leaks.

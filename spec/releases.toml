@@ -1,0 +1,68 @@
+# Release knowledge as data, read by larp-tools (LarpTools.Release.Spec)
+# and meant to be readable by any other tool. Unknown keys are errors.
+# Sources: upstream's docs/releases.md ("Files in each release",
+# "Shader/pipeline cache label"), the names upstream's releases on the
+# forge actually use, and the orchestrator's release-notes.py.
+
+[assets]
+# Upstream's Linux zips. {tag} is the release's tag, once. A release must
+# hold exactly one asset of each kind across that kind's patterns.
+# docs/releases.md names larp-vX.Y.Z-linux-proton-*.zip; releases since
+# v1.2.0 use -linux-*.zip after the tag (the tag itself may end in -linux,
+# as v1.2.4-linux does), and v1.3.0 used -linux-linux-*.zip after a tag
+# without -linux.
+linux-full = [
+  "larp-{tag}-linux-FULL.zip",
+  "larp-{tag}-linux-linux-FULL.zip",
+  "larp-{tag}-linux-proton-FULL.zip",
+]
+linux-update = [
+  "larp-{tag}-linux-UPDATE.zip",
+  "larp-{tag}-linux-linux-UPDATE.zip",
+  "larp-{tag}-linux-proton-UPDATE.zip",
+]
+# Checksum files a release may carry, in sha256sum's format ("HEX  NAME"
+# or "HEX *NAME"): the current name, then the one v1.2.5 to v1.2.6 used.
+sums-files = ["SHA256SUMS.txt", "sha256.txt"]
+
+[checksums]
+# Where an asset's SHA-256 comes from, in the order they are read:
+# "sums-file" (one of sums-files above) and "body-line" (a "NAME  HEX" line
+# in the release's notes, as docs/releases.md "Verifying a download" has
+# them). Every source that names the asset must agree, and at least one
+# must name it: a file with no checksum is never accepted.
+sources = ["sums-file", "body-line"]
+
+[build-txt]
+# Upstream's Larp/BUILD.txt, in CRLF: header-lines free lines (a title, a
+# note on where official builds come from), then these "Name: value"
+# fields, in this order.
+header-lines = 2
+fields = ["Branch", "Commit", "Shader Cache Impact", "larp.exe SHA-256"]
+
+# The shader/pipeline cache label of a change between two commits: the
+# highest label of any rule whose path a changed file is, or is under. No
+# rule matching gives "probably none" (never NONE: a tool cannot prove it).
+# These are release-notes.py's rules (cache_impact); docs/releases.md
+# names more paths for PARTIAL (shader_replace.rs, descriptor/) that it
+# does not check yet.
+[[cache-label]]
+path = "crates/larp-shader"
+label = "full"
+
+[[cache-label]]
+path = "crates/larp-gpu/src/shader_cache.rs"
+label = "full"
+
+[[cache-label]]
+path = "shaders"
+label = "full"
+
+[[cache-label]]
+path = "crates/larp-gpu/src/pipeline"
+label = "partial-or-full"
+
+[fork-release]
+# Where the snapshot's inputs commit keeps the release's inputs. An update
+# of a release requires play's tree unchanged everywhere else.
+inputs-dir = ".github/fork-release"

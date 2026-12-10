@@ -24,7 +24,7 @@ import LarpTools.Assert (assertLeft, assertRight)
 import LarpTools.Fixture (fixtureFile)
 import LarpTools.Forge.Issue (IssueComment (..), Thread (..), ThreadKind (..), ThreadState (..))
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
-import LarpTools.Forge.Release (Asset (..), AssetName (..), Channel (..), Publication (..), Release (..))
+import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), NewRelease (..), Publication (..), Release (..), ReleaseEdit (..), ReleaseId (..))
 import LarpTools.Forge.Review
     ( InlineComment (..)
     , NewReview (..)
@@ -53,14 +53,18 @@ import LarpTools.Forge.Types
     , renderSha
     )
 import LarpTools.Forge.Wire
-    ( decodeIssueComment
+    ( decodeBranchCommit
+    , decodeIssueComment
     , decodePull
     , decodeRelease
     , decodeReview
     , decodeReviewComment
+    , decodeTagCommit
     , decodeThread
     , decodeTimelineEntry
+    , encodeNewRelease
     , encodeNewReview
+    , encodeReleaseEdit
     , encodeSubmission
     , eventWire
     )
@@ -270,6 +274,29 @@ tests =
         , testCase "a missing required field is refused, naming it" $ do
             value <- editFile "release.json" [] $ KeyMap.delete "tag_name"
             failsNaming "tag_name" decodeRelease value
+        , testCase "a release's id, target, author and asset ids" $ do
+            release <- decodeFile "release.json" decodeRelease
+            (release.releaseId, release.target, release.author) @?= (ReleaseId 61, "main", Login "upstream")
+            map (.assetId) release.assets @?= [AssetId 1, AssetId 2]
+            value <- editFile "release.json" [] $ KeyMap.delete "author"
+            failsNaming "author" decodeRelease value
+        , testCase "a tag's commit is its commit.sha, not the tag object's id" $ do
+            sha <- decodeFile "tag.json" decodeTagCommit
+            renderSha sha @?= "1111111111111111111111111111111111111111"
+        , testCase "a branch's tip is its commit.id" $ do
+            sha <- decodeFile "branch.json" decodeBranchCommit
+            renderSha sha @?= "2222222222222222222222222222222222222222"
+        , testCase "a new release is published and stable, its tag at the branch; an edit sends title and body only" $ do
+            encodeNewRelease NewRelease {tag = Tag "t", target = BranchName "play-x", title = "T", body = "B"}
+                @?= object
+                    [ "tag_name" .= ("t" :: Text)
+                    , "target_commitish" .= ("play-x" :: Text)
+                    , "name" .= ("T" :: Text)
+                    , "body" .= ("B" :: Text)
+                    , "draft" .= False
+                    , "prerelease" .= False
+                    ]
+            encodeReleaseEdit ReleaseEdit {title = "T", body = "B"} @?= object ["name" .= ("T" :: Text), "body" .= ("B" :: Text)]
         ]
 
 

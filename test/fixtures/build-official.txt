@@ -1,0 +1,6 @@
+Game v1.3.0-linux - Linux/Proton (UPDATE)
+Official builds come only from https://forge.test/upstream/game/releases.
+Branch: release/linux-v1.3.0
+Commit: 9583b790ebb20a7156f4e5c223cc51347438efcb
+Shader Cache Impact: NONE vs v1.3.0-linux-rc.1
+larp.exe SHA-256: DAE9523D791A8C30C191E04E3DE927996C8227F96490FE0E62D5A2287F041E9D

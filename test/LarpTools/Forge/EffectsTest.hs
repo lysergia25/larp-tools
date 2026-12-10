@@ -10,12 +10,13 @@ module LarpTools.Forge.EffectsTest
 
 import Data.Aeson (Value, eitherDecode)
 import Data.Aeson.Types (Parser, parseEither)
+import Data.Either (rights)
 import Data.Foldable (toList)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, IOE, runEff, runPureEff, (:>))
 import Effectful.State.Static.Local (State)
-import Network.HTTP.Types (status200, status404)
+import Network.HTTP.Types (status200, status204, status404)
 import Network.Wai (Response, responseLBS)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
@@ -37,6 +38,7 @@ import LarpTools.Fake
     , runIssuesFake
     , runLogCollect
     , runPullsFake
+    , runRefsFake
     , runReleasesFake
     , runReviewWritesFake
     , runReviewsFake
@@ -45,7 +47,9 @@ import LarpTools.Fake
 import LarpTools.Fixture (Recorded (..), fixtureFile, jsonReply, testClient, withFixture)
 import LarpTools.Forge.Effect.Issues (Issues, listIssueComments, listUpdatedSince, runIssuesHttp)
 import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, listPulls, runPullsHttp)
-import LarpTools.Forge.Effect.Releases (Releases, getReleaseByTag, runReleasesHttp)
+import LarpTools.Forge.Effect.Refs (Refs, getBranchCommit, getTagCommit, runRefsHttp)
+import LarpTools.Forge.Effect.ReleaseWrites (deleteAsset, editRelease, runReleaseWritesHttp)
+import LarpTools.Forge.Effect.Releases (Releases, getLatestRelease, getReleaseByTag, runReleasesHttp)
 import LarpTools.Forge.Effect.ReviewWrites (ReviewWrites, createPendingReview, runReviewWritesHttp, submitReview)
 import LarpTools.Forge.Effect.Reviews (Reviews, getReview, listReviewComments, listReviews, runReviewsHttp)
 import LarpTools.Forge.Effect.Timeline (Timeline, getTimeline, runTimelineHttp)
@@ -53,16 +57,18 @@ import LarpTools.Forge.Error (ApiFailure)
 import LarpTools.Forge.Http (Client)
 import LarpTools.Forge.Issue (IssueComment, Thread)
 import LarpTools.Forge.Pull (PullFilter (..), PullQuery (..), PullRequest)
-import LarpTools.Forge.Release (Release)
+import LarpTools.Forge.Release (AssetId (..), Release (..), ReleaseEdit (..), ReleaseId (..))
 import LarpTools.Forge.Review (NewReview (..), Review (..), ReviewComment, ReviewEvent (..), ReviewId (..), ReviewState (..))
 import LarpTools.Forge.Timeline (TimelineEntry)
-import LarpTools.Forge.Types (ForgeNumber (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Tag (..), mkSha, renderSha)
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Sha, Tag (..), mkSha, renderSha)
 import LarpTools.Forge.Wire
-    ( decodeIssueComment
+    ( decodeBranchCommit
+    , decodeIssueComment
     , decodePull
     , decodeRelease
     , decodeReview
     , decodeReviewComment
+    , decodeTagCommit
     , decodeThread
     , decodeTimelineEntry
     )
@@ -254,6 +260,65 @@ tests =
             real <- viaServer handler $ \client -> runReleasesHttp client program
             real @?= fake world (runReleasesFake program)
             fst real @?= Right release
+        , testCase "getLatestRelease: found, and none as NotFound at the same path" $ do
+            raw <- fixtureFile "release.json"
+            let stableRaw = LBS.fromStrict $ TE.encodeUtf8 $ T.replace "\"prerelease\": true" "\"prerelease\": false" $ TE.decodeUtf8 $ LBS.toStrict raw
+            stable <- decoded decodeRelease stableRaw
+            let found = emptyWorld {releases = Map.fromList [(repo, [stable])]}
+                handler latest r = pure $ case r.path of
+                    ["api", "v1", "repos", "upstream", "game", "releases", "latest"] | latest -> ok stableRaw
+                    _ -> missing
+                program :: (Releases :> es) => Eff es (Either ApiFailure Release)
+                program = getLatestRelease repo
+            real <- viaServer (handler True) $ \client -> runReleasesHttp client program
+            real @?= fake found (runReleasesFake program)
+            none <- viaServer (handler False) $ \client -> runReleasesHttp client program
+            none @?= fake emptyWorld (runReleasesFake program)
+        , testCase "getTagCommit and getBranchCommit: found, and missing as NotFound at the same paths" $ do
+            tagRaw <- fixtureFile "tag.json"
+            branchRaw <- fixtureFile "branch.json"
+            tagSha <- decoded decodeTagCommit tagRaw
+            branchSha <- decoded decodeBranchCommit branchRaw
+            let world =
+                    emptyWorld
+                        { tags = Map.fromList [((repo, Tag "t1"), tagSha)]
+                        , branches = Map.fromList [((repo, BranchName "play-1"), branchSha)]
+                        }
+                handler r = pure $ case r.path of
+                    ["api", "v1", "repos", "upstream", "game", "tags", "t1"] -> ok tagRaw
+                    ["api", "v1", "repos", "upstream", "game", "branches", "play-1"] -> ok branchRaw
+                    _ -> missing
+                program :: (Refs :> es) => Eff es [Either ApiFailure Sha]
+                program =
+                    sequence
+                        [ getTagCommit repo (Tag "t1")
+                        , getTagCommit repo (Tag "t2")
+                        , getBranchCommit repo (BranchName "play-1")
+                        , getBranchCommit repo (BranchName "play-2")
+                        ]
+            real <- viaServer handler $ \client -> runRefsHttp client program
+            real @?= fake world (runRefsFake program)
+            rights real @?= [tagSha, branchSha]
+        , testCase "deleteAsset and editRelease send DELETE and PATCH to the release's paths, title and body only" $ do
+            raw <- fixtureFile "release.json"
+            seen <- newIORef []
+            let handler r = do
+                    modifyIORef seen (r :)
+                    pure $ case r.method of
+                        "DELETE" -> responseLBS status204 [] ""
+                        _ -> ok raw
+            (deleted, edited) <-
+                viaServer handler $ \client ->
+                    runReleaseWritesHttp client $
+                        (,) <$> deleteAsset repo (ReleaseId 61) (AssetId 2) <*> editRelease repo (ReleaseId 61) ReleaseEdit {title = "T", body = "B"}
+            deleted @?= Right ()
+            (.releaseId) <$> edited @?= Right (ReleaseId 61)
+            requests <- reverse <$> readIORef seen
+            [(r.method, r.path) | r <- requests]
+                @?= [ ("DELETE", ["api", "v1", "repos", "upstream", "game", "releases", "61", "assets", "2"])
+                    , ("PATCH", ["api", "v1", "repos", "upstream", "game", "releases", "61"])
+                    ]
+            [eitherDecode r.body | r <- requests, r.method == "PATCH"] @?= [Right $ Aeson.object ["name" Aeson..= ("T" :: T.Text), "body" Aeson..= ("B" :: T.Text)]]
         ]
   where
     repo = RepoRef (Owner "upstream") (RepoName "game")

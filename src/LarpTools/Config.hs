@@ -29,6 +29,7 @@ module LarpTools.Config
 
 import Control.Exception (IOException, try)
 import Control.Monad (when)
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe, isJust)
@@ -59,7 +60,9 @@ import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
 import LarpTools.Forge.Types
     ( BaseUrl
     , HostId (..)
-    , RepoRef
+    , Login (..)
+    , Owner (..)
+    , RepoRef (..)
     , UserAgent
     , mkBaseUrl
     , mkUserAgent
@@ -146,6 +149,9 @@ data HostConfig = HostConfig
     , userAgent :: UserAgent
     , spacing :: Spacing
     , repos :: Repos
+    , gitUser :: Login
+    -- ^ The account the token belongs to, which pushes to the fork and
+    -- makes our releases there; by default the fork's owner.
     }
     deriving stock (Eq, Show)
 
@@ -305,7 +311,8 @@ hostFields hostId repos = do
     tokenFrom <- fromMaybe (FromEnv :| []) <$> optKeyOf "token-from" tokenOrigins
     userAgent <- fromMaybe defaultUserAgent <$> optKeyOf "user-agent" (validated mkUserAgent)
     spacing <- fromMaybe minimumSpacing <$> optKeyOf "spacing-ms" spacingFromMs
-    pure HostConfig {hostId, baseUrl, tokenEnv, tokenFrom, userAgent, spacing, repos}
+    gitUser <- maybe (Login repos.fork.owner.unOwner) Login <$> optKeyOf "git-user" (validated mkLoginText)
+    pure HostConfig {hostId, baseUrl, tokenEnv, tokenFrom, userAgent, spacing, repos, gitUser}
 
 
 -- | @token-from@: a non-empty list of @"env"@ and @"zshrc-local"@.
@@ -338,6 +345,13 @@ reposTable = do
     upstream <- reqKeyOf "upstream" $ validated parseRepoRef
     fork <- reqKeyOf "fork" $ validated parseRepoRef
     pure Repos {upstream, fork}
+
+
+-- | A login as the forge spells them: letters, digits, @-@, @_@ and @.@.
+mkLoginText :: Text -> Either Text Text
+mkLoginText raw
+    | not (T.null raw) && T.all (\c -> isAsciiUpper c || isAsciiLower c || isDigit c || c `elem` ['-', '_', '.']) raw = Right raw
+    | otherwise = Left $ "git-user: not a user name: " <> raw
 
 
 -- | A text value through a validating constructor.

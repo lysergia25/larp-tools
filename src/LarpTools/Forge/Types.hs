@@ -265,6 +265,8 @@ newtype ServerVersion = ServerVersion {unServerVersion :: Text}
 data HttpMethod
     = HttpGet
     | HttpPost
+    | HttpPatch
+    | HttpDelete
     deriving stock (Eq, Show, Bounded, Enum)
 
 

@@ -11,6 +11,11 @@ import LarpTools.Forge.Http.RetryTest qualified
 import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
+import LarpTools.GitTest qualified
+import LarpTools.Release.ChecksumTest qualified
+import LarpTools.Release.FetchBaseTest qualified
+import LarpTools.Release.PublishTest qualified
+import LarpTools.Release.SpecTest qualified
 import LarpTools.Review.DiffTest qualified
 import LarpTools.Review.PostTest qualified
 import LarpTools.WatchTest qualified
@@ -33,4 +38,9 @@ main =
             , LarpTools.WatchTest.tests
             , LarpTools.Review.DiffTest.tests
             , LarpTools.Review.PostTest.tests
+            , LarpTools.GitTest.tests
+            , LarpTools.Release.SpecTest.tests
+            , LarpTools.Release.ChecksumTest.tests
+            , LarpTools.Release.FetchBaseTest.tests
+            , LarpTools.Release.PublishTest.tests
             ]

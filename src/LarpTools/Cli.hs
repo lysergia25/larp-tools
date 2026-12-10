@@ -10,6 +10,9 @@ module LarpTools.Cli
     , DoctorScope (..)
     , WatchOptions (..)
     , ReviewPostOptions (..)
+    , FetchBaseOptions (..)
+    , ReleaseAction (..)
+    , ReleaseOptions (..)
     , Parsed (..)
     , parseArgs
     , parseTime
@@ -17,6 +20,7 @@ module LarpTools.Cli
 
 import Control.Applicative ((<|>))
 import Data.Data (Data)
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust)
 import Data.Time (UTCTime, zonedTimeToUTC)
 import Data.Time.Format.ISO8601 (iso8601ParseM)
@@ -40,9 +44,22 @@ import System.Console.CmdArgs.Implicit qualified as CmdArgs
 
 import Data.Text (Text)
 
+import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..))
-import LarpTools.Forge.Types (ForgeNumber (..), HostId (..), ShaPrefix, mkShaPrefix)
+import LarpTools.Forge.Types
+    ( BranchName (..)
+    , ForgeNumber (..)
+    , HostId (..)
+    , RepoRef
+    , Sha
+    , ShaPrefix
+    , Tag (..)
+    , mkSha
+    , mkShaPrefix
+    , parseRepoRef
+    )
 import LarpTools.Log (Verbosity (..))
+import LarpTools.Release.Spec (AssetKind (..))
 import Paths_larp_tools (version)
 
 
@@ -66,6 +83,10 @@ data Command
       Watch WatchOptions
     | -- | Post a review, checked before and read back after.
       ReviewPost ReviewPostOptions
+    | -- | Download and verify upstream's official zips of a release.
+      FetchBase FetchBaseOptions
+    | -- | Create, update or read back our release on the fork.
+      Release ReleaseAction ReleaseOptions
     deriving stock (Eq, Show)
 
 
@@ -103,6 +124,43 @@ data ReviewPostOptions = ReviewPostOptions
     , dryRun :: Bool
     , allow :: Maybe Text
     -- ^ A configured privacy term to let through, spelled as configured.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @fetch-base@'s options.
+data FetchBaseOptions = FetchBaseOptions
+    { tag :: Tag
+    , into :: FilePath
+    , kinds :: NonEmpty AssetKind
+    -- ^ Both kinds unless @--only@ names one.
+    , upstreamGuard :: Maybe RepoRef
+    -- ^ @--upstream@: the host's upstream must be this repository.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | Which @release@ command, with what only it takes.
+data ReleaseAction
+    = -- | Create the release; the forge makes the tag at this branch.
+      CreateAction BranchName
+    | -- | Update the release: the branch at the new inputs commit, the
+      -- local repository for the git checks, the release id expected.
+      UpdateAction BranchName FilePath (Maybe ReleaseId)
+    | -- | Read back only.
+      VerifyAction
+    deriving stock (Eq, Show)
+
+
+-- | The options every @release@ command takes.
+data ReleaseOptions = ReleaseOptions
+    { tag :: Tag
+    , title :: Text
+    , bodyFile :: FilePath
+    , zipFile :: FilePath
+    , commit :: Sha
+    , forkGuard :: Maybe RepoRef
+    -- ^ @--fork@: the host's fork must be this repository.
     }
     deriving stock (Eq, Show)
 
@@ -150,6 +208,30 @@ data Args
         , allow_term :: Maybe String
         , positional :: [String]
         }
+    | FetchBaseArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , into_dir :: Maybe FilePath
+        , only_kind :: Maybe String
+        , upstream_guard :: Maybe String
+        , positional :: [String]
+        }
+    | ReleaseArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , action :: String
+        , release_tag :: Maybe String
+        , release_title :: Maybe String
+        , body_file :: Maybe FilePath
+        , zip_file :: Maybe FilePath
+        , commit_sha :: Maybe String
+        , target_branch :: Maybe String
+        , repo_dir :: Maybe FilePath
+        , release_id :: Maybe Int
+        , fork_guard :: Maybe String
+        }
     deriving stock (Data, Show)
 
 
@@ -194,7 +276,52 @@ toInvocation = \case
                         , dryRun = dry_run
                         , allow = T.pack <$> allow_term
                         }
+    FetchBaseArgs {config, host, verbose, into_dir, only_kind, upstream_guard, positional} -> do
+        tagText <- case positional of
+            [t] -> Right t
+            _ -> Left fetchUsage
+        into <- maybe (Left $ "fetch-base: give --into DIR; " <> fetchUsage) Right into_dir
+        kinds <- case only_kind of
+            Nothing -> Right $ FullZip :| [UpdateZip]
+            Just "full" -> Right $ FullZip :| []
+            Just "update" -> Right $ UpdateZip :| []
+            Just other -> Left $ "fetch-base: --only is full or update, not " <> other
+        upstreamGuard <- traverse (repoArg "fetch-base: --upstream") upstream_guard
+        pure $ common config host verbose $ FetchBase FetchBaseOptions {tag = Tag $ T.pack tagText, into, kinds, upstreamGuard}
+    ReleaseArgs {config, host, verbose, action, release_tag, release_title, body_file, zip_file, commit_sha, target_branch, repo_dir, release_id, fork_guard} -> do
+        let need flag = maybe (Left $ "release " <> action <> ": give " <> flag) Right
+        tagText <- need "--tag" release_tag
+        title <- need "--title" release_title
+        bodyFile <- need "--body" body_file
+        zipFile <- need "--zip" zip_file
+        commitText <- need "--commit" commit_sha
+        commit <- either (Left . (("release " <> action <> ": --commit: ") <>) . T.unpack) Right $ mkSha $ T.pack commitText
+        forkGuard <- traverse (repoArg $ "release " <> action <> ": --fork") fork_guard
+        let only flags = case [f | (f, True) <- flags] of
+                [] -> Right ()
+                extra -> Left $ "release " <> action <> ": " <> unwords extra <> " is not for " <> action
+            branchOf = BranchName . T.pack
+        releaseAction <- case action of
+            "create" -> do
+                only [("--repo", isJust repo_dir), ("--release-id", isJust release_id)]
+                CreateAction . branchOf <$> need "--target" target_branch
+            "update" -> do
+                branch <- branchOf <$> need "--target" target_branch
+                repo <- need "--repo" repo_dir
+                rid <- traverse (\n -> if n > 0 then Right $ ReleaseId $ fromIntegral n else Left "release update: --release-id: a positive number") release_id
+                pure $ UpdateAction branch repo rid
+            "verify" -> do
+                only [("--target", isJust target_branch), ("--repo", isJust repo_dir), ("--release-id", isJust release_id)]
+                pure VerifyAction
+            other -> Left $ "release: create, update or verify, not " <> other
+        pure $
+            common config host verbose $
+                Release
+                    releaseAction
+                    ReleaseOptions {tag = Tag $ T.pack tagText, title = T.pack title, bodyFile, zipFile, commit, forkGuard}
   where
+    fetchUsage = "usage: larp-tools fetch-base --into DIR [--only full|update] [--upstream OWNER/NAME] TAG"
+    repoArg what raw = either (Left . ((what <> ": ") <>) . T.unpack) Right $ parseRepoRef $ T.pack raw
     reviewUsage =
         "usage: larp-tools review post [--seen-after TIME] [--dry-run] [--allow TERM]"
             <> " PR APPROVE|REQUEST_CHANGES|COMMENT HEAD-PREFIX BODY-FILE [COMMENTS-FILE]"
@@ -233,7 +360,7 @@ argsMode = parent
             { modeNames = ["larp-tools"]
             , modeHelp = "A Forgejo client for working on larp."
             , modeHelpSuffix = []
-            , modeGroupModes = toGroup [doctorMode, watchMode, reviewMode]
+            , modeGroupModes = toGroup [doctorMode, watchMode, reviewMode, fetchBaseMode, releaseMode]
             , modeGroupFlags =
                 toGroup
                     [ flagHelpSimple $ \v -> v {cmdArgsHelp = Just $ show $ helpText [] HelpFormatDefault parent}
@@ -243,8 +370,20 @@ argsMode = parent
             , modeCheck = \v ->
                 if isJust (cmdArgsHelp v) || isJust (cmdArgsVersion v)
                     then Right v
-                    else Left "give a command (doctor, watch, review post); --help lists them"
+                    else Left "give a command (doctor, watch, review post, fetch-base, release); --help lists them"
             }
+    -- @release@ is a group of three commands with the same flags.
+    releaseMode =
+        (releaseSub "create")
+            { modeNames = ["release"]
+            , modeHelp = "Our release on the fork: create, update, verify"
+            , modeGroupModes = toGroup $ map releaseSub ["create", "update", "verify"]
+            , modeGroupFlags = toGroup []
+            , modeArgs = ([], Nothing)
+            , modeCheck = const $ Left "give a release command (create, update, verify)"
+            }
+    releaseSub name = (commandMode $ releaseAnnotation name) {modeNames = [name]}
+    fetchBaseMode = (commandMode fetchBaseAnnotation) {modeNames = ["fetch-base"]}
     -- @review@ is a group: its one command so far is @post@.
     reviewMode =
         postMode
@@ -339,6 +478,95 @@ reviewPostAnnotation =
         += CmdArgs.help
             "Post a review on upstream: check the pull request, the comments' lines, newer activity and privacy, post it pending, read it back, submit, read back. EVENT is APPROVE, REQUEST_CHANGES or COMMENT; HEAD is the head's first 7+ hex digits; COMMENTS is a JSON array of {path, line, side, body[, start_line]}. Exits: 2 usage, 3 closed, locked or moved, 4 privacy, 5 read-back, 6 not in the diff, 7 newer activity"
         += CmdArgs.program "larp-tools review post"
+
+
+fetchBaseAnnotation :: Annotate Ann
+fetchBaseAnnotation =
+    record
+        FetchBaseArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , into_dir = Nothing
+            , only_kind = Nothing
+            , upstream_guard = Nothing
+            , positional = []
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , into_dir := Nothing
+            += CmdArgs.name "into"
+            += CmdArgs.explicit
+            += CmdArgs.help "An existing folder; each zip lands here under its own name"
+            += CmdArgs.typDir
+        , only_kind := Nothing
+            += CmdArgs.name "only"
+            += CmdArgs.explicit
+            += CmdArgs.help "Fetch only the full or the update zip"
+            += CmdArgs.typ "full|update"
+        , upstream_guard := Nothing
+            += CmdArgs.name "upstream"
+            += CmdArgs.explicit
+            += CmdArgs.help "Refuse unless the host's upstream is this repository"
+            += CmdArgs.typ "OWNER/NAME"
+        , positional := [] += CmdArgs.args += CmdArgs.typ "TAG"
+        ]
+        += CmdArgs.help
+            "Download upstream's official Linux FULL and UPDATE zips of release TAG from the host, without the token, and keep each only if its checksums (the release's SHA256SUMS.txt, the notes' NAME  HEX lines) name it, agree and match. Prints one line per zip: KIND PATH SHA256 SOURCES. Exits: 1 a forge, download or disk failure, 2 usage or the folder, 3 the release lacks a zip or a checksum, 4 a checksum refused a zip"
+        += CmdArgs.program "larp-tools fetch-base"
+
+
+releaseAnnotation :: String -> Annotate Ann
+releaseAnnotation name =
+    record
+        ReleaseArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , action = name
+            , release_tag = Nothing
+            , release_title = Nothing
+            , body_file = Nothing
+            , zip_file = Nothing
+            , commit_sha = Nothing
+            , target_branch = Nothing
+            , repo_dir = Nothing
+            , release_id = Nothing
+            , fork_guard = Nothing
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , action := name += CmdArgs.ignore
+        , release_tag := Nothing += CmdArgs.name "tag" += CmdArgs.explicit += CmdArgs.help "The release's tag" += CmdArgs.typ "TAG"
+        , release_title := Nothing += CmdArgs.name "title" += CmdArgs.explicit += CmdArgs.help "The release's title" += CmdArgs.typ "TEXT"
+        , body_file := Nothing += CmdArgs.name "body" += CmdArgs.explicit += CmdArgs.help "The release's notes (UTF-8)" += CmdArgs.typFile
+        , zip_file := Nothing += CmdArgs.name "zip" += CmdArgs.explicit += CmdArgs.help "The release's one asset, uploaded under its file name" += CmdArgs.typFile
+        , commit_sha := Nothing
+            += CmdArgs.name "commit"
+            += CmdArgs.explicit
+            += CmdArgs.help "create: the inputs commit (branch and new tag); update: the new inputs commit (branch); verify: the tag's commit"
+            += CmdArgs.typ "SHA"
+        , target_branch := Nothing += CmdArgs.name "target" += CmdArgs.explicit += CmdArgs.help "create, update: the snapshot branch" += CmdArgs.typ "BRANCH"
+        , repo_dir := Nothing += CmdArgs.name "repo" += CmdArgs.explicit += CmdArgs.help "update: a local repository holding both commits" += CmdArgs.typDir
+        , release_id := Nothing += CmdArgs.name "release-id" += CmdArgs.explicit += CmdArgs.help "update: the release must still be this one" += CmdArgs.typ "N"
+        , fork_guard := Nothing
+            += CmdArgs.name "fork"
+            += CmdArgs.explicit
+            += CmdArgs.help "Refuse unless the host's fork is this repository"
+            += CmdArgs.typ "OWNER/NAME"
+        ]
+        += CmdArgs.help (releaseHelp name)
+        += CmdArgs.program ("larp-tools release " <> name)
+  where
+    releaseHelp = \case
+        "create" ->
+            "Create our release on the fork: no release or tag of TAG yet, the branch at the commit; create it (published, not a pre-release), upload the zip, read back. Exits: 1 a read failed (nothing written), 2 usage, 3 refused (nothing written), 5 written but not as planned (fix by hand)"
+        "update" ->
+            "Update our release of TAG: the tag's commit an ancestor of the new commit, play's tree unchanged outside the inputs folder, the branch at the new commit; upload the new zip, delete the other assets, replace title and body, read back. Exits as create"
+        _ ->
+            "Read our release of TAG back and compare it with the title, notes, zip and the tag's commit. Exits: 0 as expected, 1 different or unreadable, 2 usage"
 
 
 -- | The shared options' help.
