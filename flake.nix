@@ -1,0 +1,142 @@
+{
+  description = "larp-tools: the Forgejo client and the A/B tools for working on larp";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
+    let
+      system = "x86_64-linux";
+      pkgs = import nixpkgs {
+        inherit system;
+        overlays = [ rust-overlay.overlays.default ];
+      };
+      inherit (pkgs) lib;
+
+      # The Rust workspace, with larp's toolchain (rust/rust-toolchain.toml).
+      rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust/rust-toolchain.toml;
+      rustPlatform = pkgs.makeRustPlatform {
+        cargo = rustToolchain;
+        rustc = rustToolchain;
+      };
+      rustSrc = lib.fileset.toSource {
+        root = ./rust;
+        fileset = lib.fileset.unions [
+          ./rust/Cargo.toml
+          ./rust/Cargo.lock
+          ./rust/rustfmt.toml
+          ./rust/ab-common
+          ./rust/ab-protocol
+          ./rust/translate-ab
+          ./rust/pipeline-ab
+          # pipeline-ab embeds the bench's source.
+          ./rust/adapters/pipeline-bench
+        ];
+      };
+      rustCommon = {
+        version = "0.0.0";
+        src = rustSrc;
+        cargoLock.lockFile = ./rust/Cargo.lock;
+      };
+      rustBinary =
+        name:
+        rustPlatform.buildRustPackage (
+          rustCommon
+          // {
+            pname = name;
+            cargoBuildFlags = [
+              "-p"
+              name
+            ];
+            # The workspace's tests run once, in checks.rust-tests.
+            doCheck = false;
+            meta.mainProgram = name;
+          }
+        );
+      # A check that runs one cargo command over the whole workspace, offline.
+      rustCheck =
+        name: command:
+        rustPlatform.buildRustPackage (
+          rustCommon
+          // {
+            pname = name;
+            nativeBuildInputs = [ pkgs.git ];
+            buildPhase = ''
+              runHook preBuild
+              export HOME=$TMPDIR
+              ${command}
+              runHook postBuild
+            '';
+            doCheck = false;
+            installPhase = "touch $out";
+          }
+        );
+
+      # A check that runs a command in a copy of the repository's tracked files.
+      repoCheck =
+        name: inputs: command:
+        pkgs.runCommand name { nativeBuildInputs = inputs; } ''
+          cp -r ${self} src && chmod -R u+w src && cd src
+          ${command}
+          touch $out
+        '';
+    in
+    {
+      packages.${system} = {
+        translate-ab = rustBinary "translate-ab";
+        pipeline-ab = rustBinary "pipeline-ab";
+      };
+
+      checks.${system} = {
+        inherit (self.packages.${system}) translate-ab pipeline-ab;
+        nixfmt = repoCheck "nixfmt" [ pkgs.nixfmt ] "nixfmt --check flake.nix";
+        markdownlint = repoCheck "markdownlint" [ pkgs.markdownlint-cli2 ] ''
+          markdownlint-cli2
+        '';
+        rust-tests = rustCheck "rust-tests" "cargo test --workspace --offline --frozen";
+        rust-clippy = rustCheck "rust-clippy" "cargo clippy --workspace --all-targets --offline --frozen -- -D warnings";
+        # rustfmt over every .rs file, the adapters included (they are outside the workspace).
+        rust-fmt = pkgs.runCommand "rust-fmt" { nativeBuildInputs = [ rustToolchain ]; } ''
+          cd ${./rust}
+          find . -name '*.rs' -not -path './target/*' -print0 \
+            | xargs -0 rustfmt --check --edition 2024 --config-path rustfmt.toml
+          touch $out
+        '';
+      };
+
+      # `nix fmt`: Rust and Nix, in place.
+      formatter.${system} = pkgs.writeShellApplication {
+        name = "larp-tools-fmt";
+        runtimeInputs = [
+          rustToolchain
+          pkgs.nixfmt
+          pkgs.git
+          pkgs.findutils
+        ];
+        text = ''
+          cd "$(git rev-parse --show-toplevel)"
+          find rust -name '*.rs' -not -path 'rust/target/*' -print0 \
+            | xargs -0 rustfmt --edition 2024 --config-path rust/rustfmt.toml
+          nixfmt flake.nix
+        '';
+      };
+
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [
+          rustToolchain
+          pkgs.nixfmt
+          pkgs.markdownlint-cli2
+        ];
+      };
+    };
+}

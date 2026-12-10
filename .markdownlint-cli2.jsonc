@@ -1,0 +1,10 @@
+// markdownlint-cli2: which files to lint; the rules are in .markdownlint.jsonc.
+{
+  "globs": ["**/*.md"],
+  "ignores": [
+    "rust/target/**",
+    "dist-newstyle/**",
+    // A one-line `@AGENTS.md` import for Claude Code, not a document.
+    "CLAUDE.md"
+  ]
+}

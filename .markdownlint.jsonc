@@ -1,0 +1,36 @@
+// markdownlint config for this repository's Markdown (AGENTS.md, the READMEs),
+// whose readers are agents reading raw text. Copied from the larp orchestrator
+// notes' config, with its reasons. Tuned for reading as raw text and editing by
+// exact-match anchors, not for rendered output:
+// - structure and spacing strict: one heading style, "-" bullets, blank lines
+//   around headings, lists and code, so sections and anchors stay predictable;
+// - no line-length limit: it forced rewrites of appended notes and gave
+//   nothing when reading raw text (the owner, 2026-12-06);
+// - tables need not be column-aligned.
+{
+  "default": true,
+  "MD003": { "style": "atx" },
+  "MD004": { "style": "dash" },
+  "MD007": { "indent": 2 },
+  "MD013": false,
+  // Bare URLs and unlabelled code fences read fine as raw text; agents'
+  // reports use both, and fixing them is churn (the owner, 2026-12-06: tune the
+  // config instead of rewriting notes).
+  "MD034": false,
+  "MD040": false,
+  // A code span may quote output whose leading space matters (git status
+  // " M file"); MD038's fix strips it.
+  "MD038": false,
+  "MD024": { "siblings_only": true },
+  // Numbered entries may run across sections so they can be cited by number.
+  "MD029": false,
+  "MD033": false,
+  // Wrapped lines starting with an issue number ("#452 ...") are not headings
+  // in CommonMark; MD018 calls them broken headings and --fix turns them into
+  // real ones, changing the text.
+  "MD018": false,
+  // Agents write indented code blocks; not worth rewriting in raw-text notes.
+  "MD046": false,
+  // Column alignment in tables is churn when rows are edited as text.
+  "MD060": false
+}
