@@ -9,6 +9,7 @@ module LarpTools.Doctor
     , DoctorReport (..)
     , UserCheck (..)
     , doctor
+    , skipUser
     , Check (..)
     , Outcome (..)
     , checks
@@ -84,11 +85,17 @@ doctor :: (Server :> es, Git :> es) => DoctorInput -> Eff es DoctorReport
 doctor input = do
     git <- remoteHead $ repoGitUrl input.host.baseUrl input.host.repos.fork
     version <- getServerVersion
-    user <- case (input.token, version) of
-        (TokenMissing _, _) -> pure UserSkippedNoToken
-        (_, Left _) -> pure UserSkippedApiDown
-        (TokenFound _, Right _) -> UserChecked <$> getCurrentUser
+    user <- maybe (UserChecked <$> getCurrentUser) pure $ skipUser input.token version
     pure DoctorReport {input, git, version, user}
+
+
+-- | Why @/user@ is not worth asking, if it is not: there is no token, or
+-- @/version@ already failed.
+skipUser :: TokenStatus -> Either ApiFailure ServerVersion -> Maybe UserCheck
+skipUser token version = case (token, version) of
+    (TokenMissing _, _) -> Just UserSkippedNoToken
+    (_, Left _) -> Just UserSkippedApiDown
+    (TokenFound _, Right _) -> Nothing
 
 
 -- | One line of the report.

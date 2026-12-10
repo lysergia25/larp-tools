@@ -22,10 +22,12 @@ import LarpTools.Doctor
     , DoctorReport
     , Outcome (..)
     , TokenStatus (..)
+    , UserCheck (..)
     , checks
     , doctor
     , doctorPassed
     , renderDoctor
+    , skipUser
     )
 import LarpTools.Fake (FakeCall (..), World (..), emptyWorld, runFake, runGitFake, runServerFake)
 import LarpTools.Forge.Error (ApiFailure (..))
@@ -71,6 +73,14 @@ tests =
             outcomeOf "user" report @?= Skip "no token"
             calls @?= [AskedVersion]
             doctorPassed report @?= False
+        , testCase "skipUser: no token, or /version failed; otherwise ask (pure)" $ do
+            let up = Right $ ServerVersion "1"
+                down = Left $ ServerError (apiPath ["version"]) 502
+                missing = TokenMissing $ TokenUnset FromEnv (EnvVar "T") :| []
+            skipUser found up @?= Nothing
+            skipUser missing up @?= Just UserSkippedNoToken
+            skipUser found down @?= Just UserSkippedApiDown
+            skipUser missing down @?= Just UserSkippedNoToken
         , testCase "git failing while the API answers fails only the git check" $ do
             input <- doctorInput found
             let (report, _) = runDoctor (healthy {remoteHeads = Map.empty}) input

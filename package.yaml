@@ -100,6 +100,7 @@ tests:
             - hedgehog >= 1.4 && < 2
             - http-client
             - http-types
+            - modern-uri
             - req
             - retry
             - stm

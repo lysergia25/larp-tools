@@ -62,7 +62,8 @@ at every level:
 - Layer 2, capabilities: the effects in `LarpTools.Forge.Effect.*`, `Git`
   and `Log`, the mockable interface commands are written against.
 - Layer 3, pure logic, which holds every decision: status classification,
-  paging verdicts, decoding, diff parsing and `locate`, watch-state
+  paging verdicts (`pageStep`), request spacing (`nextStart`), whether
+  `doctor` asks `/user` (`skipUser`), decoding, diff parsing and `locate`, watch-state
   transitions and what counts as news, exit codes, the privacy scan,
   read-back comparison, rendering.
 - Inside each command the same shape repeats: gather facts through
@@ -97,7 +98,9 @@ at every level:
   spaced by an injected `Clock`, no redirect followed, every reply
   classified by `LarpTools.Forge.Http.Status.classify` before decoding.
   Listings follow `Link: rel="next"` only under the API root and check the
-  count against `x-total-count`. `LarpTools.Forge.Http.Retry` decides
+  count against `x-total-count`; the verdict per page is the pure
+  `LarpTools.Forge.Http.Paging.pageStep`, and request spacing the pure
+  `nextStart`. `LarpTools.Forge.Http.Retry` decides
   retries: reads only, gateway errors and broken connections, never a
   challenge.
 - `LarpTools.Forge.Wire` decodes JSON into the closed types of

@@ -30,6 +30,7 @@ import Data.Text.Encoding qualified as TE
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Network.HTTP.Types.URI qualified as Uri
+import Text.URI qualified as URI
 
 import LarpTools.Assert (assertLeft, assertNotContains, assertRight)
 import LarpTools.Config (defaultUserAgent)
@@ -45,7 +46,8 @@ import LarpTools.Fixture
     , withFixture
     )
 import LarpTools.Forge.Error (ApiFailure (..), PagingProblem (..), describeApiFailure)
-import LarpTools.Forge.Http (Clock (..), getOne, getPages)
+import LarpTools.Forge.Http (Clock (..), getOne, getPages, nextStart)
+import LarpTools.Forge.Http.Paging (PageStep (..), pageStep)
 import LarpTools.Forge.Types (ApiPath, HostId (..), apiPath, renderUserAgent)
 import LarpTools.Log (Log, LogEvent (..), renderLogEvent)
 
@@ -54,13 +56,39 @@ tests :: TestTree
 tests =
     testGroup
         "Http"
-        [ paging
+        [ pageVerdicts
+        , paging
         , statuses
         , userAgent
         , token
         , spacing
         , retries
         ]
+
+
+-- | The paging verdict alone, without a server.
+pageVerdicts :: TestTree
+pageVerdicts =
+    testGroup
+        "pageStep"
+        [ testCase "no next link: the end, if the count matches the total" $ do
+            pageStep root [page 1] 3 3 [("x-total-count", "3")] @?= Right LastPage
+            pageStep root [page 1] 3 3 [] @?= Right LastPage
+            pageStep root [page 1] 3 3 [("x-total-count", "4")] @?= Left (CountMismatch 4 3)
+        , testCase "a next link under the root to a new page is followed" $
+            pageStep root [page 1] 50 50 (linkTo $ page 2) @?= Right (NextPage $ page 2)
+        , testCase "a next link is refused after an empty page, past the total, off the root, or repeated" $ do
+            pageStep root [page 1] 0 0 (linkTo $ page 2) @?= Left EmptyPageWithNext
+            pageStep root [page 1] 50 50 (("x-total-count", "40") : linkTo (page 2)) @?= Left (CountMismatch 40 50)
+            pageStep root [page 1] 50 50 (linkTo other) @?= Left (ForeignLink $ URI.render other)
+            pageStep root [page 1, page 2] 50 100 (linkTo $ page 1) @?= Left (RepeatedLink $ URI.render $ page 1)
+        ]
+  where
+    root = uri "https://forge.test/api/v1"
+    page n = uri $ "https://forge.test/api/v1/items?page=" <> T.pack (show (n :: Int))
+    other = uri "https://elsewhere.test/api/v1/items?page=2"
+    uri = either (error . show) id . URI.mkURI
+    linkTo target = [("link", "<" <> TE.encodeUtf8 (URI.render target) <> ">; rel=\"next\"")]
 
 
 paging :: TestTree
@@ -205,7 +233,12 @@ spacing :: TestTree
 spacing =
     testGroup
         "spacing"
-        [ testCase "requests start at least the spacing apart, without real waits" $
+        [ testCase "nextStart: now at first or when the spacing has passed, else the spacing after (pure)" $ do
+            let t0 = UTCTime (fromGregorian 2026 1 1) 0
+            nextStart 0.3 t0 Nothing @?= t0
+            nextStart 0.3 (addUTCTime 1 t0) (Just t0) @?= addUTCTime 1 t0
+            nextStart 0.3 (addUTCTime 0.1 t0) (Just t0) @?= addUTCTime 0.3 t0
+        , testCase "requests start at least the spacing apart, without real waits" $
             withFixture (\_ -> pure $ jsonReply status200 [] "{}") $ \port _ -> do
                 (clock, slept) <- fakeClock
                 client <- testClientWith port Nothing 0.3 clock

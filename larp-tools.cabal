@@ -44,6 +44,7 @@ library
       LarpTools.Forge.Effect.Timeline
       LarpTools.Forge.Error
       LarpTools.Forge.Http
+      LarpTools.Forge.Http.Paging
       LarpTools.Forge.Http.Retry
       LarpTools.Forge.Http.Status
       LarpTools.Forge.Issue
@@ -142,6 +143,7 @@ test-suite larp-tools-test
     , http-client
     , http-types
     , larp-tools
+    , modern-uri
     , req
     , retry
     , stm

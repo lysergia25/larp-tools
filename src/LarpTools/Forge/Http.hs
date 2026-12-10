@@ -21,6 +21,7 @@ module LarpTools.Forge.Http
     , getPages
     , getText
     , timeParam
+    , nextStart
     , pageSize
     ) where
 
@@ -34,12 +35,10 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
 import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isPrefixOf)
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Effectful (Eff, IOE, liftIO, (:>))
-import Network.HTTP.Link (Link, LinkParam (Rel), href, linkParams, parseLinkHeaderBS)
 import Network.HTTP.Req
     ( GET (..)
     , HttpConfig (..)
@@ -56,12 +55,10 @@ import Network.HTTP.Req
     , toVanillaResponse
     , useURI
     )
-import Network.HTTP.Types (ResponseHeaders, methodGet, statusCode)
-import Text.Read (readMaybe)
+import Network.HTTP.Types (methodGet, statusCode)
 import Text.URI (URI)
 
 import Data.Aeson qualified as Aeson
-import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as LBS
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
@@ -72,7 +69,8 @@ import Network.HTTP.Req qualified as Req
 import Text.URI qualified as URI
 
 import LarpTools.Config.Token (Token, authorization)
-import LarpTools.Forge.Error (ApiFailure (..), PagingProblem (..))
+import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.Http.Paging (Page (..), PageStep (..), decodePage, pageStep)
 import LarpTools.Forge.Http.Retry (retryException, retryReply)
 import LarpTools.Forge.Http.Status (Reply (..), classify)
 import LarpTools.Forge.Types
@@ -183,53 +181,26 @@ getPages
     -> Query
     -> (Value -> Parser a)
     -> Eff es (Either ApiFailure [a])
-getPages client path query decode =
-    go (1 :: Int) [] firstUri [] 0 0
+getPages client path query decode = go (1 :: Int) [] firstUri [] 0 0
   where
     firstUri =
         requestUri client path $
             query <> [("limit", T.pack $ show pageSize), ("page", "1")]
-    go page visited uri acc received nulls =
+    go page fetched uri acc received nulls =
         fetch client path uri >>= \case
             Left failure -> pure $ Left failure
-            Right reply -> case decodeWith path pageEntries reply.body of
+            Right reply -> case decodePage path decode reply.body of
                 Left failure -> pure $ Left failure
-                Right values -> do
-                    logEvent $ PageFetched path page $ length values
-                    let entries = mapMaybe nonNull values
-                        received' = received + length values
-                        nulls' = nulls + length values - length entries
-                        total = totalCount reply.headers
-                    case traverse (parseEither decode) entries of
-                        Left why -> pure $ Left $ Undecodable path why
-                        Right decoded -> do
-                            let acc' = acc <> decoded
-                                broken = pure . Left . PagingBroken path
-                            case nextLink reply.headers of
-                                Nothing -> do
-                                    when (nulls' > 0) $ logEvent $ NullsSkipped path nulls'
-                                    pure $ case total of
-                                        Just expected
-                                            | expected /= received' ->
-                                                Left $ PagingBroken path $ CountMismatch expected received'
-                                        _ -> Right acc'
-                                Just next
-                                    | null values -> broken EmptyPageWithNext
-                                    | Just expected <- total
-                                    , received' > expected ->
-                                        broken $ CountMismatch expected received'
-                                    | not (withinApi client.apiRoot next) ->
-                                        broken $ ForeignLink $ URI.render next
-                                    | next `elem` uri : visited -> broken $ RepeatedLink $ URI.render next
-                                    | otherwise -> go (page + 1) (uri : visited) next acc' received' nulls'
-    nonNull = \case
-        Null -> Nothing
-        v -> Just v
-    -- The forge answers a listing with nothing in it as @null@ (Go's nil
-    -- slice), at least for timelines.
-    pageEntries = \case
-        Null -> pure []
-        v -> Aeson.withArray "page" (pure . toList) v
+                Right p -> do
+                    logEvent $ PageFetched path page p.slots
+                    let received' = received + p.slots
+                        nulls' = nulls + p.nulls
+                    case pageStep client.apiRoot (uri : fetched) p.slots received' reply.headers of
+                        Left problem -> pure $ Left $ PagingBroken path problem
+                        Right (NextPage next) -> go (page + 1) (uri : fetched) next (acc <> p.entries) received' nulls'
+                        Right LastPage -> do
+                            when (nulls' > 0) $ logEvent $ NullsSkipped path nulls'
+                            pure $ Right $ acc <> p.entries
 
 
 -- | Entries per page: Forgejo's maximum.
@@ -272,13 +243,19 @@ waitTurn client = do
     now <- liftIO clock.now
     slot <- liftIO $ atomically $ do
         previous <- readTVar client.nextSlot
-        let start = maybe now (max now . addUTCTime client.settings.spacing) previous
+        let start = nextStart client.settings.spacing now previous
         writeTVar client.nextSlot $ Just start
         pure start
     let wait = diffUTCTime slot now
     when (wait > 0) $ do
         liftIO $ clock.sleep wait
         logEvent $ Spaced wait
+
+
+-- | When a request may start: now, or the spacing after the previous
+-- start if that is later.
+nextStart :: NominalDiffTime -> UTCTime -> Maybe UTCTime -> UTCTime
+nextStart spacing now = maybe now (max now . addUTCTime spacing)
 
 
 -- | One GET, retried by the retry judges, with no redirect followed and
@@ -342,36 +319,6 @@ requestUri client path query =
 -- text can change the path's shape.
 piece :: Text -> URI.RText 'URI.PathPiece
 piece = either (error . show) id . URI.mkPathPiece
-
-
--- | Whether a link stays under the API root: same scheme and authority, and
--- a path that starts with the root's.
-withinApi :: URI -> URI -> Bool
-withinApi root link =
-    URI.uriScheme root == URI.uriScheme link
-        && URI.uriAuthority root == URI.uriAuthority link
-        && pieces root `isPrefixOf` pieces link
-  where
-    pieces = maybe [] (toList . snd) . URI.uriPath
-
-
--- | The @rel="next"@ target of the @Link@ header, if any.
-nextLink :: ResponseHeaders -> Maybe URI
-nextLink headers = do
-    raw <- lookup "link" headers
-    links <- parseLinkHeaderBS raw :: Maybe [Link Text]
-    target <- href <$> safeHead (filter isNext links)
-    URI.mkURI target
-  where
-    isNext link = (Rel, "next") `elem` linkParams link
-    safeHead = \case
-        x : _ -> Just x
-        [] -> Nothing
-
-
--- | The @x-total-count@ header, if present and a number.
-totalCount :: ResponseHeaders -> Maybe Int
-totalCount headers = lookup "x-total-count" headers >>= readMaybe . BC.unpack
 
 
 -- | Decode a body with a parser; the failure names the path and aeson's
