@@ -23,16 +23,17 @@ were all pipelines with 5 to 8 static samplers.
 With `--cross`, base writes the store and head creates from it. This is the upgrade case: a
 player's blobs come from the old build, then the new build starts.
 
-It is a standalone tool (its own `Cargo.toml` and `Cargo.lock`, outside the workspace: CI does not
-build it). It uses translate-ab's library for what the two share: children that Ctrl-C ends, the
-run's own folder and worktrees, and the cache of built benches. It needs a pipelines folder from your own runs (never commit one) and a larp checkout.
+It is part of larp-tools' Rust workspace (`rust/`) and uses `ab-common` for what it shares with
+translate-ab: children that Ctrl-C ends, the run's own folder and worktrees, and the cache of
+built benches. It needs a pipelines folder from your own runs (never commit one) and a larp
+checkout.
 Both revisions must have the pipeline code the bench uses (`created::read_listed`, added by
 #2007); for an older one, the tool says what it lacks and exits 125, which `git bisect run`
 takes as a skip.
 
 ```sh
 # From a larp checkout, on Linux (the bench is built for Windows and runs under Wine):
-cargo run --release --manifest-path tools/pipeline-ab/Cargo.toml -- \
+nix run .#pipeline-ab -- \
     --base main --head HEAD --pipelines /path/to/cache/pipelines --proton /path/to/GE-Proton
 # The noise first: one revision on both sides (built once). Expect no difference beyond the spread.
 ... --base HEAD --head HEAD
@@ -135,7 +136,7 @@ much into a difference.
 
 ## The bench, and why it is added to a worktree
 
-The bench (`bench/pipeline_ab_bench.rs`) is an ignored test of larp-gpu, not a program of this
+The bench (`../adapters/pipeline-bench/pipeline_ab_bench.rs`) is an ignored test of larp-gpu, not a program of this
 tool. To make the listed pipelines the way a warm start does, it needs items larp does not
 export:
 
@@ -190,9 +191,8 @@ never cached: each run measures afresh. The cache keeps the 10 benches used last
 The tool runs on Linux and builds the bench for Windows. It runs the bench under Wine as
 described above, which is how it was developed and measured (wine 11.23 with GE-Proton 11-16's
 vkd3d-proton and DXVK). On a Windows host it builds with plain `cargo test` and runs the bench
-natively with the system's D3D12. That path has not been run. The tool itself builds for Windows
-(`cargo xwin build --target x86_64-pc-windows-msvc`), and its unit tests pass under Wine except
-`labels_are_short_and_say_what_was_asked`, which runs `git` (Wine has none to give it). On
+natively with the system's D3D12. That path has not been run. The tool itself is built for Linux
+only here; a Windows build of it is untested. On
 Windows the tool sets no driver-cache variables, so `--driver-cache` has no effect there, and a
 pass from blobs may be served by the driver's own cache.
 

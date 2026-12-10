@@ -1,0 +1,6 @@
+# larp's toolchain: the adapters build inside larp worktrees with it, and the flake builds the
+# orchestrators with the same compiler (rust-overlay reads this file).
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

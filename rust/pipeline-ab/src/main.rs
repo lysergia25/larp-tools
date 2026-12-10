@@ -1,5 +1,5 @@
 //! `pipeline-ab`: how a change affects warm starts, base vs head.
-//! See tools/pipeline-ab/README.md.
+//! See README.md.
 
 mod options;
 mod output;

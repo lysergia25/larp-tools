@@ -1,0 +1,21 @@
+# A template, not built in this workspace: translate-native links larp's crates, so it builds only
+# inside a larp worktree, with this folder and ../ab-protocol copied to `<worktree>/.larp-tools/`.
+[package]
+name = "translate-native"
+description = "The translation half of `larp translate --list`, as a program that builds on any host."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+ab-protocol = { path = "../ab-protocol" }
+larp-shader = { path = "../../crates/larp-shader" }
+larp-game = { path = "../../crates/larp-game" }
+blake3 = "1.8.7"
+memchr = "2.8.3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

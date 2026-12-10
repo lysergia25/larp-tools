@@ -8,20 +8,13 @@
 //! of those with the same DXIL code (see `winners`). Keep it in step with
 //! `apps/larp/src/translate.rs`.
 
-#[path = "../lines.rs"]
-mod lines;
-
-#[cfg(test)]
-#[path = "../listing.rs"]
-mod listing;
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use lines::{dxil_line, time_line};
+use ab_protocol::lines::{dxil_line, time_line};
 
 use larp_game::sgd5;
 use larp_shader::{
@@ -476,7 +469,7 @@ mod tests {
                 let size = if rule_on == Some(c) { 11 } else { 10 };
                 lines.push(dxil_line(&label, &vec![0; size]));
             }
-            listing::parse_listing(&lines.join("\n"))
+            ab_protocol::listing::parse_listing(&lines.join("\n"))
         };
         let (base, head) = (pass(None), pass(Some(9)));
         let changed = base

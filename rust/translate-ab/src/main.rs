@@ -1,12 +1,9 @@
 //! `translate-ab`: how a change affects shader translation, base vs head.
-//! See tools/translate-ab/README.md.
+//! See README.md.
 
 mod cache;
 mod command;
 mod key;
-#[cfg(test)]
-mod lines;
-mod listing;
 mod plan;
 mod report;
 mod session;

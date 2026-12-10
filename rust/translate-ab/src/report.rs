@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use ab_protocol::listing::{Key, Output, Times};
+
 use crate::cache::Pass;
-use crate::listing::{Key, Output, Times};
 use crate::plan::Selection;
 
 /// One timed run of the programs picked to be timed again.
@@ -565,7 +566,7 @@ pub fn render(meta: &Meta, base: &Side, head: &Side, sel: &Selection) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::listing::{Counts, Listing};
+    use ab_protocol::listing::{Counts, Listing};
 
     fn out(size: u64, digest: u64) -> Output {
         Output { size, digest }

@@ -1,0 +1,21 @@
+# The A/B tools: the orchestrators and the libraries they share. The adapters (`adapters/`) are
+# built inside a larp worktree against that revision's crates, never here.
+[workspace]
+resolver = "3"
+members = ["ab-common", "ab-protocol", "translate-ab", "pipeline-ab"]
+exclude = ["adapters"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+ab-common = { path = "ab-common" }
+ab-protocol = { path = "ab-protocol" }
+# larp's version, so the adapter hashes what translate-ab reads with the same code.
+blake3 = "1.8.7"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

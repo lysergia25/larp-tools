@@ -1,7 +1,7 @@
 //! Which programs are worth timing: those whose output changed, and a sample of the rest to say
 //! how much timing moves by itself.
 
-use crate::listing::{Key, Listing};
+use ab_protocol::listing::{Key, Listing};
 
 /// How the programs to time are chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,7 @@ pub fn select(base: &Listing, head: &Listing, p: &Params) -> Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::listing::{Output, Times};
+    use ab_protocol::listing::{Output, Times};
     use std::collections::BTreeSet;
 
     /// A side whose programs are `(key, microseconds, output size, digest)`.

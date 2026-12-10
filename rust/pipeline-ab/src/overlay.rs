@@ -9,17 +9,17 @@
 
 use std::path::Path;
 
-use translate_ab::store::fnv1a;
+use ab_common::store::fnv1a;
 
 /// The bench's source, as the worktree gets it.
-pub const BENCH: &str = include_str!("../bench/pipeline_ab_bench.rs");
+pub const BENCH: &str = include_str!("../../adapters/pipeline-bench/pipeline_ab_bench.rs");
 
 /// Where the bench goes in a worktree, and the file that declares it.
 pub const BENCH_FILE: &str = "crates/larp-gpu/src/pipeline/pipeline_ab_bench.rs";
 pub const MAKE_RS: &str = "crates/larp-gpu/src/pipeline/make.rs";
 
 /// What `make.rs` gets: a test module at the bench's file (beside `make.rs`).
-pub const DECLARATION: &str = "\n// pipeline-ab's bench (tools/pipeline-ab), added to its worktree only.\n\
+pub const DECLARATION: &str = "\n// pipeline-ab's bench (larp-tools), added to its worktree only.\n\
      #[cfg(test)]\n#[path = \"pipeline_ab_bench.rs\"]\nmod pipeline_ab_bench;\n";
 
 /// What the bench uses that a revision must have, by file: older revisions read their lists

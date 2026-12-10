@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::listing::{Counts, Key, Listing, Output, Times};
+use ab_protocol::listing::{Counts, Key, Listing, Output, Times};
 
 /// What one full `translate-native --list` pass of a revision gave.
 #[derive(Debug, PartialEq)]
@@ -152,7 +152,7 @@ pub fn key_text(k: &KeyParts) -> String {
 }
 
 #[cfg(test)]
-pub use translate_ab::store::{entry_name, fnv1a};
+pub use ab_common::store::{entry_name, fnv1a};
 
 #[cfg(test)]
 mod tests {

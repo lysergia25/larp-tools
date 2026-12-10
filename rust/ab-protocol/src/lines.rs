@@ -1,5 +1,5 @@
 //! The per-program lines `translate-native` prints and `translate-ab` reads
-//! (`listing::parse_listing`): one file, built into both programs, so they cannot drift apart.
+//! (`crate::listing::parse_listing`).
 
 use std::time::Duration;
 

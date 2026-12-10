@@ -1,5 +1,5 @@
-//! What the tool reads back: the bench's lines (`bench/pipeline_ab_bench.rs` prints them) and the
-//! test executable in cargo's build messages.
+//! What the tool reads back: the bench's lines (`adapters/pipeline-bench/pipeline_ab_bench.rs`
+//! prints them) and the test executable in cargo's build messages.
 
 /// One timed creation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +245,7 @@ ok
     /// The bench's source prints every line this module reads, with the fields it reads.
     #[test]
     fn the_bench_prints_what_is_read() {
-        let bench = include_str!("../bench/pipeline_ab_bench.rs");
+        let bench = include_str!("../../adapters/pipeline-bench/pipeline_ab_bench.rs");
         for printed in [
             "PIPELINE-AB-PICKED listed={listed} matching={matched} picked={} compute={computes}",
             "PIPELINE-AB-MADE us={us} ok={} kind={kind} samplers={samplers} key={}",

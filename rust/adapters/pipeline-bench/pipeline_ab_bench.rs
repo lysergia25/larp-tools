@@ -1,6 +1,6 @@
-//! pipeline-ab's bench (tools/pipeline-ab): makes the host pipelines a warm start makes, through
-//! the game's own path (`HostPipeline::new`: root signature, blob read, `Create*PipelineState`
-//! with the blob as `CachedPSO`), and times each creation. No title runs.
+//! pipeline-ab's bench (larp-tools, rust/pipeline-ab): makes the host pipelines a warm start
+//! makes, through the game's own path (`HostPipeline::new`: root signature, blob read,
+//! `Create*PipelineState` with the blob as `CachedPSO`), and times each creation. No title runs.
 //!
 //! The tool copies this file into a worktree of the revision it measures, beside `make.rs`, and
 //! declares it there as a test module, because it needs `make`'s private items. It is never
@@ -15,7 +15,7 @@
 //! - `LARP_PIPELINE_AB_THREADS`: creation threads.
 //! - `LARP_PIPELINE_AB_SHADER_CACHE`: a translation cache folder (translations are not timed).
 //!
-//! It prints the lines the tool reads (`tools/pipeline-ab/src/output.rs`).
+//! It prints the lines the tool reads (larp-tools, `rust/pipeline-ab/src/output.rs`).
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ fn number(name: &str) -> usize {
 }
 
 #[test]
-#[ignore = "pipeline-ab's bench: run by tools/pipeline-ab, needs a GPU"]
+#[ignore = "pipeline-ab's bench: run by larp-tools' pipeline-ab, needs a GPU"]
 fn bench() {
     let dir = PathBuf::from(var("LARP_PIPELINE_AB_DIR"));
     let n = number("LARP_PIPELINE_AB_N");

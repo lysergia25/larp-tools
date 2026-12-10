@@ -1,43 +1,14 @@
 [package]
 name = "translate-ab"
-description = "Contributor tool: which shader programs a change translates differently, base vs head."
-version = "0.0.0"
-edition = "2024"
-publish = false
-# `cargo run` with no `--bin` runs the A/B, as README.md shows.
-default-run = "translate-ab"
-
-# Standalone, like the other tools: CI does not build or test it, and the root Cargo.lock does not
-# list it. Run it from a larp checkout (see README.md).
-[workspace]
-
-# The pieces the A/B tools share (src/lib.rs); it needs no dependency.
-[lib]
-name = "translate_ab"
-path = "src/lib.rs"
-
-[[bin]]
-name = "translate-ab"
-path = "src/main.rs"
-required-features = ["translator"]
-
-# The translation half of `larp translate --list`, as a program that builds on any host.
-[[bin]]
-name = "translate-native"
-path = "src/bin/translate-native.rs"
-required-features = ["translator"]
+description = "Which shader programs a change translates differently, base vs head."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
 
 [dependencies]
-larp-shader = { path = "../../crates/larp-shader", optional = true }
-larp-game = { path = "../../crates/larp-game", optional = true }
-blake3 = { version = "1.8.7", optional = true }
-memchr = { version = "2.8.3", optional = true }
+ab-common.workspace = true
+ab-protocol.workspace = true
+blake3.workspace = true
 
-# The two programs, on by default; the library alone needs none of it.
-[features]
-default = ["translator"]
-translator = ["dep:larp-shader", "dep:larp-game", "dep:blake3", "dep:memchr"]
-
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unused_must_use = "deny"
+[lints]
+workspace = true

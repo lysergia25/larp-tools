@@ -6,16 +6,16 @@ DXIL (how many bytes more or less), which no longer translate, and which newly d
 delta" a `shader` PR needs, for both wave32 (NVIDIA, the default) and wave64 (AMD). With `--time`
 it also times the changed programs, against a sample of unchanged ones that shows the noise.
 
-It is a standalone tool (its own `Cargo.toml` and `Cargo.lock`, outside the workspace: CI does not
-build it). Its library (`src/lib.rs`) holds what the other A/B tools share with it: running
-children so that Ctrl-C ends them and the tool cleanly, a run's own folder and worktrees, the
-cache of entries by key, and the lock-file check. `tools/pipeline-ab` depends on it with
-`default-features = false`, which builds none of the translator's crates. It needs your own copy of the game's shader file (never commit it) and a larp checkout
-with this directory in both revisions you compare (base it on a recent `main`).
+It is part of larp-tools' Rust workspace (`rust/`). What it shares with pipeline-ab is in
+`ab-common` (children that Ctrl-C ends, a run's own folder and worktrees, the cache of entries by
+key); the lines `translate-native` prints and this tool reads are in `ab-protocol`. It needs your
+own copy of the game's shader file (never commit it) and a larp checkout. It builds each
+revision's `translate-native` from that revision's own `tools/translate-ab`, so both revisions
+you compare must carry that directory.
 
 ```sh
 # From a larp checkout:
-cargo run --release --manifest-path tools/translate-ab/Cargo.toml -- \
+nix run .#translate-ab -- \
     --base main --head HEAD /path/to/shaders.bin
 # Wave64 as well, or only:
 ... --host both     # nvidia first, then amd
@@ -79,7 +79,8 @@ Times in a cached pass are those of the run that made it.
 
 ## The translator it runs
 
-`translate-native` (`src/bin/translate-native.rs`) is the translation half of
+`translate-native` (`../adapters/translate-native`; a revision builds its own copy from
+`tools/translate-ab/src/bin/translate-native.rs`) is the translation half of
 `larp translate --list` as a plain program that builds on Linux and Windows: it reads the same
 containers and runs the same `larp-shader` code with the same host profile
 (`LARP_HOST_MAX_WAVE`). Unlike `larp translate` it prints, per program, a `time` line and a
@@ -104,8 +105,9 @@ after changing `translate-native`, compare one executable with itself (an A/A ru
 must say "0 of ... programs emitted by both changed" and no failures gained or lost.
 
 ```sh
+# From a larp checkout that carries tools/translate-ab:
 cargo build --release --manifest-path tools/translate-ab/Cargo.toml --bin translate-native
-cargo run --release --manifest-path tools/translate-ab/Cargo.toml -- --base HEAD --head HEAD \
+nix run .#translate-ab -- --base HEAD --head HEAD \
     --base-exe tools/translate-ab/target/release/translate-native \
     --head-exe tools/translate-ab/target/release/translate-native /path/to/shaders.bin
 ```
@@ -124,8 +126,8 @@ named and run `git worktree prune`.
 The cache keeps the 20 passes and the 20 executables used last and removes older ones; delete the
 folder to empty it.
 
-It builds for Windows (`cargo xwin build --target x86_64-pc-windows-msvc`), and its tests pass
-under Wine. The Windows `translate-native.exe`, run under Wine from the Linux tool with
+`translate-native` builds for Windows (`cargo xwin build --target x86_64-pc-windows-msvc`), and
+the Windows `translate-native.exe`, run under Wine from the Linux tool with
 `--base-exe`/`--head-exe`, gives the same A/A result as on Linux. The tool itself has not been run
 on Windows: under Wine it cannot drive a Linux `git`, and it has no Ctrl-C handling there (see
 above).

@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
 
-use translate_ab::process::{
+use ab_common::process::{
     BUILD_FAILED, ERROR, Failure, checkpoint, drain, fail, git, interrupt, spawn, wait,
 };
-use translate_ab::store::{Entry, default_cache_dir};
-use translate_ab::work::{self, Revision, work_dir};
+use ab_common::store::{Entry, default_cache_dir};
+use ab_common::work::{self, Revision, work_dir};
 
 use crate::options::{DriverCache, Options};
 use crate::output::{self, PassOutput};
@@ -811,7 +811,27 @@ mod tests {
 
     #[test]
     fn labels_are_short_and_say_what_was_asked() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        // A repository of its own: the tool's checkout may have no `.git` (a Nix build).
+        let dir = temp("labels");
+        let repo = dir.as_path();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "t",
+            ],
+        ] {
+            git(repo, args).ok().unwrap();
+        }
         let head = git(repo, &["rev-parse", "HEAD"]).ok().unwrap();
         assert_eq!(resolve("base", &head, repo).ok().unwrap().label, head[..10]);
         assert_eq!(

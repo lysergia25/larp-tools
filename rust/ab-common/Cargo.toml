@@ -1,0 +1,9 @@
+[package]
+name = "ab-common"
+description = "What the A/B tools share: children a stop ends cleanly, a run's own folder and worktrees, a cache of files by key."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
