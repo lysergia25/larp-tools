@@ -50,6 +50,10 @@ tests =
         , testCase "upstream's own owner/repo#N is upstream's issue, shifted on a host that shifts" $ do
             renderMarkdown (cleanImported testShiftedSite "see larpcity/larp#4070 and #4064")
                 @?= "see [#4071](https://forge.example/larpcity/larp/issues/4071) and [#4064](https://forge.example/larpcity/larp/issues/4064)"
+        , testCase "#N right after a cleaned #N is a link too: the rendered body has a link there, not a digit" $ do
+            let md = renderMarkdown $ cleanImported testSite "#1#2"
+            md @?= "[#1](https://forge.example/larpcity/larp/issues/1)[#2](https://forge.example/larpcity/larp/issues/2)"
+            notifyProblems md @?= []
         , testCase "a #N after a word character or / is no reference (positive control beside it)" $ do
             [n | Found n <- bareRefs "a#5 x/#6 (#7) #8b #9"] @?= [7, 9]
             [r | Found r <- repoRefs "a/b/c#1, x.y/z-w#22a, q/r#3"] @?= [("b/c", 1), ("q/r", 3)]

@@ -223,7 +223,7 @@ data Segment a
 -- | Every @owner/repo#N@ (leftmost first, not overlapping): the
 -- repository and the number.
 repoRefs :: Text -> [Segment (Text, Natural)]
-repoRefs = scan go
+repoRefs = scan AfterMatchText go
   where
     go prev s
         | boundary prev (headMay s)
@@ -239,9 +239,12 @@ repoRefs = scan go
     repoChar c = wordChar c || c == '.' || c == '-'
 
 
--- | Every @#N@ not after a word character or @/@: the number.
+-- | Every @#N@ not after a word character or @/@: the number. Right
+-- after a match, the text is taken to start afresh: cleaning puts a link
+-- there, and the check reads a body cut at its links, so a @#N@ right
+-- after another counts.
 bareRefs :: Text -> [Segment Natural]
-bareRefs = scan go
+bareRefs = scan AfterMatchEdge go
   where
     go prev s
         | '#' : rest <- s
@@ -255,7 +258,7 @@ bareRefs = scan go
 
 -- | Every markdown link: its label and address.
 linkSpans :: Text -> [Segment (Text, Text)]
-linkSpans = scan go
+linkSpans = scan AfterMatchText go
   where
     go _ s
         | '[' : rest <- s
@@ -268,20 +271,30 @@ linkSpans = scan go
 -- | Cut a text at the matches a matcher finds, trying each position from
 -- the left (given the character before it) as a regular expression
 -- search does.
-scan :: (Maybe Char -> String -> Maybe (a, String)) -> Text -> [Segment a]
-scan match = go Nothing [] . T.unpack
+scan :: AfterMatch -> (Maybe Char -> String -> Maybe (a, String)) -> Text -> [Segment a]
+scan afterMatch match = go Nothing [] . T.unpack
   where
     -- held: the plain characters since the last match, newest first.
     go _ held [] = flush held []
     go prev held s@(c : rest) = case match prev s of
-        Just (found, after) -> flush held $ Found found : go (lastConsumed s after) [] after
+        Just (found, after) -> flush held $ Found found : go (prevAfter s after) [] after
         Nothing -> go (Just c) (c : held) rest
     flush held more
         | null held = more
         | otherwise = Plain (T.pack $ reverse held) : more
-    lastConsumed s after = case reverse $ take (length s - length after) s of
-        c : _ -> Just c
-        [] -> Nothing
+    prevAfter s after = case afterMatch of
+        AfterMatchEdge -> Nothing
+        AfterMatchText -> case reverse $ take (length s - length after) s of
+            c : _ -> Just c
+            [] -> Nothing
+
+
+-- | What the character before the text after a match is taken to be.
+data AfterMatch
+    = -- | The match's last character, as a regular expression search sees it.
+      AfterMatchText
+    | -- | None: the text starts afresh there.
+      AfterMatchEdge
 
 
 -- | Python's @\\b@ between two characters (none: the text's edge).
