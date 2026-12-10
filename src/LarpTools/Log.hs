@@ -88,5 +88,6 @@ renderLogEvent =
         HttpPost -> "POST"
         HttpPatch -> "PATCH"
         HttpDelete -> "DELETE"
+        HttpPut -> "PUT"
     tshow :: (Show a) => a -> Text
     tshow = T.pack . show

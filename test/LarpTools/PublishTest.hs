@@ -35,7 +35,7 @@ tests =
         "Publish"
         [ testCase "publish.env round-trips at every stage, and a shell reads its quoting" $ do
             stamp <- assertRight $ mkStamp "20261208T035900Z"
-            let state play shaders update inputs = State {stamp, release = Tag "v1.3.0", played = fullSha "91a", baseCommit = fullSha "ba5e", play, shaders, update, inputs}
+            let state play shaders update inputs = State {stamp, release = Tag "v1.3.0", played = fullSha "91a", baseCommit = fullSha "ba5e", play, shaders, update, tester = Nothing, inputs}
                 checked = state (PlayedExe (sha256Strict "exe")) Official Nothing Nothing
                 updateOf = Just UpdateOf {oldTip = fullSha "01d", tagCommit = fullSha "7a9", releaseId = ReleaseId 7}
                 updating = state NotPlayed Built updateOf Nothing
@@ -47,11 +47,11 @@ tests =
             assertLeft (parseState $ T.replace "SHADERS=official" "SHADERS=mine" $ renderState checked) >>= assertContains "SHADERS is 'mine'"
         , testCase "flags against the state: --update and --unplayed only for such a snapshot; push and release must repeat them" $ do
             stamp <- assertRight $ mkStamp "20261208T035900Z"
-            let state play update = State {stamp, release = Tag "v1", played = fullSha "1", baseCommit = fullSha "2", play, shaders = Official, update, inputs = Nothing}
+            let state play update = State {stamp, release = Tag "v1", played = fullSha "1", baseCommit = fullSha "2", play, shaders = Official, update, tester = Nothing, inputs = Nothing}
                 played = state (PlayedExe (sha256Strict "e")) Nothing
                 unplayed = state NotPlayed Nothing
                 updating = state (PlayedExe (sha256Strict "e")) (Just UpdateOf {oldTip = fullSha "3", tagCommit = fullSha "4", releaseId = ReleaseId 7})
-                flags u p = PublishFlags {unplayed = u, update = p, lead = Nothing, time = Nothing, dryRun = False}
+                flags u p = PublishFlags {unplayed = u, update = p, lead = Nothing, time = Nothing, dryRun = False, tester = Nothing}
                 f = flags False False
             assertLeft (flagRules PackageStep (flags False True) played) >>= assertContains "check step ran without it: this snapshot makes a new release"
             assertLeft (flagRules PushStep f updating) >>= assertContains "say --update to push it as such"

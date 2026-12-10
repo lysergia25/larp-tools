@@ -1,11 +1,13 @@
 {- | The commands about releases: @fetch-base@ (upstream's official zips),
-@release create|update|verify@ (ours on the fork) and @publish@ (the play
-build as one, by steps).
+@release create|update|verify@ (ours on the fork), @publish@ (the play
+build as one, by steps, or a test build) and @package list|rm@ (the test
+builds).
 -}
 module LarpTools.Cli.Releases
     ( fetchBase
     , releaseGroup
     , publish
+    , packageGroup
     ) where
 
 import Data.List.NonEmpty (NonEmpty (..))
@@ -16,6 +18,7 @@ import LarpTools.Cli.Internal.Node (Node, Spec (..), group, leaf, onPart)
 import LarpTools.Cli.Internal.Value
     ( assetKind
     , branch
+    , dryRunFlag
     , filePath
     , need
     , nonEmptyText
@@ -25,13 +28,16 @@ import LarpTools.Cli.Internal.Value
     , repoRef
     , sha
     , stamp
+    , testerName
     , valued
     )
-import LarpTools.Cli.Types (Command (..), FetchBaseOptions (..), PublishOptions (..), ReleaseAction (..), ReleaseOptions (..))
+import LarpTools.Cli.Types (Command (..), FetchBaseOptions (..), PackageAction (..), PublishOptions (..), ReleaseAction (..), ReleaseOptions (..))
+import LarpTools.Forge.Package (PackageVersion (..))
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Types (BranchName, RepoRef, Sha, Tag (..))
 import LarpTools.Publish.PlayList (Stamp)
-import LarpTools.Publish.Step (Step)
+import LarpTools.Publish.Step (Step (..))
+import LarpTools.Publish.Tester (TesterName)
 import LarpTools.Release.AssetKind (AssetKind (..))
 
 
@@ -192,6 +198,7 @@ data PublishDraft = PublishDraft
     , draftList :: Maybe FilePath
     , draftBaseZip :: Maybe FilePath
     , draftDryRun :: Bool
+    , draftTester :: Maybe TesterName
     }
 
 
@@ -202,8 +209,8 @@ publish =
         Spec
             { name = "publish"
             , help =
-                "Publish the play build as a release on the host's fork, by steps: check (the played install, the base release and its UPDATE zip, the list, the fork), inputs (the facts and the inputs commit), package (the UPDATE zip), notes (the release body), push (the snapshot branch), release (create it, upload, read back); all runs them in order. Paths come from the config's [publish] table. Exits: 1 refused or failed (nothing public written), 2 usage or config, 5 written but not as planned (fix by hand)"
-            , start = PublishDraft Nothing False False Nothing Nothing Nothing Nothing Nothing Nothing False
+                "Publish the play build as a release on the host's fork, by steps: check (the played install, the base release and its UPDATE zip, the list, the fork), inputs (the facts and the inputs commit), package (the UPDATE zip), notes (the release body), push (the snapshot branch), release (create it, upload, read back, delete the test builds its play holds); all runs them in order. With --tester NAME, a test build of the install instead: check, inputs, package, then upload (the zip as version NAME-<commit> of the fork owner's generic package larp-test, read back without the token); no tag, branch or release. Paths come from the config's [publish] table. Exits: 1 refused or failed (nothing public written), 2 usage or config, 5 written but not as planned (fix by hand)"
+            , start = PublishDraft Nothing False False Nothing Nothing Nothing Nothing Nothing Nothing False Nothing
             , flags =
                 [ flagBool ["unplayed"] (\v d -> d {draftUnplayed = v}) "A snapshot nobody ran: the texts say it was not tested locally; push and release need it again"
                 , flagBool ["update"] (\v d -> d {draftUpdate = v}) "Replace the zip and body of the release already made for this snapshot (--time names it); push and release need it again"
@@ -213,11 +220,14 @@ publish =
                 , valued ["play"] "DIR" "The played install (default: [publish] played-install)" filePath $ \v d -> d {draftPlay = Just v}
                 , valued ["list"] "FILE" "The play list (default: [publish] play-list)" filePath $ \v d -> d {draftList = Just v}
                 , valued ["base-zip"] "FILE" "package: the base release's UPDATE zip, instead of the one check fetched" filePath $ \v d -> d {draftBaseZip = Just v}
-                , flagBool ["dry-run", "d"] (\v d -> d {draftDryRun = v}) "Run every step, but push and release print what they would do instead"
+                , flagBool ["dry-run", "d"] (\v d -> d {draftDryRun = v}) "Run every step, but push, release and upload print what they would do instead"
+                , valued ["tester"] "NAME" "A test build of the install (--play; any branch, a clean build), uploaded as larp-test NAME-<commit> instead of released" testerName $
+                    \v d -> d {draftTester = Just v}
                 ]
-            , args = ([positional "STEP" "check, inputs, package, notes, push, release or all" publishStep $ \v d -> d {draftStep = Just v}], Nothing)
+            , args = ([positional "STEP" "check, inputs, package, notes, push, release, upload or all" publishStep $ \v d -> d {draftStep = Just v}], Nothing)
             , finish = \_ d -> do
-                step <- need "usage: larp-tools publish [--unplayed] [--update] [--lead FILE] [--time T] [--out DIR] [--play DIR] [--list FILE] [--base-zip FILE] [--dry-run] check|inputs|package|notes|push|release|all" d.draftStep
+                step <- need "usage: larp-tools publish [--unplayed] [--update] [--lead FILE] [--time T] [--out DIR] [--play DIR] [--list FILE] [--base-zip FILE] [--tester NAME] [--dry-run] check|inputs|package|notes|push|release|upload|all" d.draftStep
+                testerRules d step
                 pure $
                     Publish
                         PublishOptions
@@ -231,5 +241,68 @@ publish =
                             , list = d.draftList
                             , baseZip = d.draftBaseZip
                             , dryRun = d.draftDryRun
+                            , tester = d.draftTester
                             }
+            }
+
+
+-- | A test build has its own steps and none of a release's flags; only
+-- a test build uploads.
+testerRules :: PublishDraft -> Step -> Either String ()
+testerRules d step = case d.draftTester of
+    Nothing
+        | step == UploadStep -> Left "upload is a test build's step: give --tester NAME"
+        | otherwise -> Right ()
+    Just _
+        | step `elem` [NotesStep, PushStep, ReleaseStep] -> Left "--tester: a test build has no notes, push or release step (it uploads)"
+        | d.draftUnplayed -> Left "--tester: a test build is of the install; --unplayed is a release's"
+        | d.draftUpdate -> Left "--tester: a test build has no release to --update"
+        | Just _ <- d.draftLead -> Left "--tester: a test build has no notes for --lead"
+        | otherwise -> Right ()
+
+
+-- | @package@: the test builds in the fork owner's registry.
+packageGroup :: Node
+packageGroup =
+    group
+        "package"
+        "Test builds (larp-test) in the fork owner's package registry: list, rm"
+        "give a package command (list, rm)"
+        [packageList, packageRemove]
+
+
+-- | @package list@.
+packageList :: Node
+packageList =
+    leaf
+        Spec
+            { name = "list"
+            , help = "List the versions of the fork owner's generic package larp-test, newest first, and the quota. Exits: 1 a read failed, 2 usage or config"
+            , start = ()
+            , flags = []
+            , args = ([], Nothing)
+            , finish = \_ () -> Right $ Package PackageList
+            }
+
+
+-- | @package rm@ on its way.
+data RemoveDraft = RemoveDraft
+    { removeVersion :: Maybe PackageVersion
+    , removeDryRun :: Bool
+    }
+
+
+-- | @package rm@.
+packageRemove :: Node
+packageRemove =
+    leaf
+        Spec
+            { name = "rm"
+            , help = "Delete one version of the fork owner's larp-test (as package list names it), then read back that it is gone. Exits: 1 a read failed or it is still there, 2 usage, config or no token, 3 no such version or refused (nothing deleted), 5 the delete may have happened (check by hand)"
+            , start = RemoveDraft Nothing False
+            , flags = [dryRunFlag ["d"] $ \v d -> d {removeDryRun = v}]
+            , args = ([positional "VERSION" "a version" (fmap PackageVersion . nonEmptyText) $ \v d -> d {removeVersion = Just v}], Nothing)
+            , finish = \_ d -> do
+                version <- need "usage: larp-tools package rm [--dry-run] VERSION" d.removeVersion
+                pure $ Package $ PackageRemove version d.removeDryRun
             }

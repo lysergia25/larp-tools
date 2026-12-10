@@ -18,6 +18,7 @@ module LarpTools.Cli.Internal.Value
     , repoRef
     , reviewEvent
     , publishStep
+    , testerName
     , stamp
     , programHash
     , settingsSpec
@@ -59,6 +60,7 @@ import LarpTools.Forge.Types
     )
 import LarpTools.Publish.PlayList (Stamp, mkStamp)
 import LarpTools.Publish.Step (Step, parseStep)
+import LarpTools.Publish.Tester (TesterName, parseTesterName)
 import LarpTools.Release.AssetKind (AssetKind, parseAssetKind)
 import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash)
 import LarpTools.Shader.Settings (SettingsSpec, parseSettingsSpec)
@@ -120,6 +122,10 @@ reviewEvent = first T.unpack . parseReviewEvent . T.pack
 
 publishStep :: Parse Step
 publishStep = first T.unpack . parseStep . T.pack
+
+
+testerName :: Parse TesterName
+testerName = first T.unpack . parseTesterName . T.pack
 
 
 stamp :: Parse Stamp

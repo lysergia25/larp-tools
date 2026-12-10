@@ -66,6 +66,7 @@ golden host site commit zipSha =
                     , zipName = "larp-unofficial-v1.3.1-linux-rc.3.20261210T053921Z-UPDATE.zip"
                     , exeSha = exe
                     , officialZip = "larp-v1.3.1-linux-rc.3-linux-UPDATE.zip"
+                    , tester = Nothing
                     }
         body <- assertRight $ notesBody rendering (Just lead) zipHash
         same "notes.md" body =<< text ("publish-56d-" <> host <> "-notes.md")

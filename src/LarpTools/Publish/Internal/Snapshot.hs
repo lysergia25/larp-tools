@@ -1,24 +1,29 @@
 {- | The snapshot's branch and tag on the fork, as the steps that need them
-unmade or unmoved check them.
+unmade or unmoved check them; and a test build's version in the fork
+owner's package registry, which must not be there yet.
 -}
 module LarpTools.Publish.Internal.Snapshot
     ( snapshotAbsent
     , snapshotUnmoved
+    , versionAbsent
     ) where
 
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Control.Monad.Trans.Except (throwE)
 import Data.Maybe (isJust)
 
 import Data.Text qualified as T
 
+import LarpTools.Forge.Effect.Packages (getPackageVersion)
 import LarpTools.Forge.Effect.Refs (getBranchCommit, getTagCommit)
-import LarpTools.Forge.Types (BranchName (..), Sha, Tag (..), renderRepoRef, renderSha)
+import LarpTools.Forge.Package (PackageName (..), PackageVersion (..))
+import LarpTools.Forge.Types (BranchName (..), Owner (..), RepoRef (..), Sha, Tag (..), renderRepoRef, renderSha)
 import LarpTools.Publish.Error (PublishError (..))
 import LarpTools.Publish.Internal (Run, Steps, absent)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Publish.PlayList (Names (..))
 import LarpTools.Publish.State (UpdateOf (..))
+import LarpTools.Publish.Tester (TestVersion, renderTestVersion, testPackage)
 import LarpTools.Publish.Types (PublishSettings (..))
 
 
@@ -45,3 +50,21 @@ snapshotUnmoved s names u commit releasing = do
         throwE $
             Refused $
                 "--update: " <> renderRepoRef s.site.fork <> " has the tag " <> names.tag.unTag <> " at '" <> maybe "nothing" renderSha tag <> "', not " <> renderSha u.tagCommit <> " as at the check step"
+
+
+-- | A test build's version is not in the fork owner's registry yet.
+versionAbsent :: (Steps es) => PublishSettings -> TestVersion -> Run es ()
+versionAbsent s v = do
+    let version = renderTestVersion v
+    found <- absent $ getPackageVersion s.site.fork.owner testPackage version
+    when (isJust found) $
+        throwE $
+            Refused $
+                testPackage.unPackageName
+                    <> " "
+                    <> version.unPackageVersion
+                    <> " is already in "
+                    <> s.site.fork.owner.unOwner
+                    <> "'s package registry: remove it first (larp-tools package rm "
+                    <> version.unPackageVersion
+                    <> ")"

@@ -15,6 +15,7 @@ import LarpTools.Forge.Types (BaseUrl, BranchName, HostId, Login, UserAgent)
 import LarpTools.Publish.Markup (Site)
 import LarpTools.Publish.PlayList (Stamp)
 import LarpTools.Publish.Step (Step)
+import LarpTools.Publish.Tester (TesterName)
 import LarpTools.Release.Spec (ReleaseSpec)
 import LarpTools.Review.Privacy (Term)
 
@@ -29,6 +30,9 @@ data PublishFlags = PublishFlags
     , time :: Maybe Stamp
     -- ^ check: the snapshot's time instead of now.
     , dryRun :: Bool
+    , tester :: Maybe TesterName
+    -- ^ A test build of the installed build, uploaded as a package
+    -- version instead of released ("LarpTools.Publish.Tester").
     }
     deriving stock (Eq, Show)
 

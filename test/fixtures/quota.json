@@ -1,0 +1,44 @@
+{
+  "groups": [
+    {
+      "name": "",
+      "rules": [
+        {
+          "name": "",
+          "limit": 1073741824,
+          "subjects": [
+            "size:assets:packages:all"
+          ]
+        },
+        {
+          "name": "",
+          "limit": -1,
+          "subjects": [
+            "size:all"
+          ]
+        }
+      ]
+    }
+  ],
+  "used": {
+    "size": {
+      "assets": {
+        "artifacts": 0,
+        "attachments": {
+          "issues": 0,
+          "releases": 2048
+        },
+        "packages": {
+          "all": 3145728
+        }
+      },
+      "git": {
+        "LFS": 0
+      },
+      "repos": {
+        "private": 0,
+        "public": 4096
+      }
+    }
+  }
+}

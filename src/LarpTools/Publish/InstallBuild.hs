@@ -5,6 +5,7 @@ module LarpTools.Publish.InstallBuild
     ( InstallBuild (..)
     , BuildState (..)
     , parseInstallBuild
+    , judgeBuild
     , judgeInstall
     ) where
 
@@ -17,10 +18,11 @@ import LarpTools.Forge.Types (BranchName (..), Sha, mkSha, renderSha)
 import LarpTools.Release.Sha256 (Sha256, parseSha256, renderSha256)
 
 
--- | What an install-play.sh @BUILD.txt@ says: the commit built, and the
--- @larp.exe@ it installed.
+-- | What an install-play.sh @BUILD.txt@ says: the branch and commit
+-- built, and the @larp.exe@ it installed.
 data InstallBuild = InstallBuild
-    { builtFrom :: Sha
+    { builtBranch :: BranchName
+    , builtFrom :: Sha
     , buildState :: BuildState
     , recordedExe :: Maybe Sha256
     , firstLine :: Text
@@ -42,12 +44,13 @@ data BuildState
 parseInstallBuild :: Text -> Either Text InstallBuild
 parseInstallBuild text = case T.lines text of
     line1 : rest
-        | "larp" : _ : sha : state : "-" : "built" : _ <- T.words line1
+        | "larp" : branch : sha : state : "-" : "built" : _ <- T.words line1
         , Right builtFrom <- mkSha sha
         , T.length sha == 40 ->
             Right
                 InstallBuild
-                    { builtFrom
+                    { builtBranch = BranchName branch
+                    , builtFrom
                     , buildState = if state == "clean" then Clean else Unclean state
                     , recordedExe = case [h | l <- rest, Just h <- [T.stripPrefix "bin/larp.exe SHA-256 " l]] of
                         h : _ -> either (const Nothing) Just $ parseSha256 (T.toLower h)
@@ -58,10 +61,10 @@ parseInstallBuild text = case T.lines text of
     [] -> Left "BUILD.txt is empty"
 
 
--- | The install is play's build: clean, its exe the one recorded, its
--- commit's tree play's (the last argument).
-judgeInstall :: BranchName -> Sha -> InstallBuild -> Sha256 -> Bool -> Either Text ()
-judgeInstall branch commit build now sameTree
+-- | The install is a build of a commit: clean, its exe (hashed now) the
+-- one recorded.
+judgeBuild :: InstallBuild -> Sha256 -> Either Text ()
+judgeBuild build now
     | Unclean how <- build.buildState = Left $ "the played build is " <> how <> " (built with uncommitted changes); refusing"
     | isNothing build.recordedExe = Left "BUILD.txt has no 'bin/larp.exe SHA-256' line"
     | build.recordedExe /= Just now =
@@ -71,6 +74,14 @@ judgeInstall branch commit build now sameTree
                 <> ", not the "
                 <> maybe "" renderSha256 build.recordedExe
                 <> " BUILD.txt recorded"
+    | otherwise = Right ()
+
+
+-- | The install is play's build: 'judgeBuild', and its commit's tree
+-- play's (the last argument).
+judgeInstall :: BranchName -> Sha -> InstallBuild -> Sha256 -> Bool -> Either Text ()
+judgeInstall branch commit build now sameTree
+    | Left why <- judgeBuild build now = Left why
     | not sameTree =
         Left $
             "the played build's tree ("

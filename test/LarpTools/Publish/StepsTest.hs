@@ -34,22 +34,27 @@ import Data.Text.IO qualified as TIO
 
 import LarpTools.Archive (runArchiveProcess)
 import LarpTools.Assert (assertContains, assertNotContains)
-import LarpTools.Fake (FakeCall (..), FakeForge, World (..), emptyWorld, runDownloadsFake, runFake, runPullsFake, runRefsFake, runReleaseWritesFake, runReleasesFake)
+import LarpTools.Fake (FakeCall (..), FakeForge, StoredVersion (..), World (..), WriteQuirk (..), emptyWorld, runDownloadsFake, runFake, runPackageWritesFake, runPackagesFake, runPullsFake, runRefsFake, runReleaseWritesFake, runReleasesFake)
 import LarpTools.Files (runFilesIO)
 import LarpTools.Forge.Effect.Downloads (Downloads (..), fetchBytes, hashDownload)
+import LarpTools.Forge.Effect.PackageWrites (PackageWrites (..), deletePackageVersion, putPackageFile)
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites (..), createRelease, deleteAsset, editRelease, uploadAsset)
+import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
+import LarpTools.Forge.Package (PackageVersion (..), Quota (..), QuotaLimit (..))
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), Publication (..), Release (..), ReleaseId (..))
-import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), RepoRef, Sha, Tag (..), mkBaseUrl, mkSha, mkUserAgent, parseRepoRef, renderSha)
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Owner (..), RepoRef, Sha, Tag (..), mkBaseUrl, mkSha, mkUserAgent, packagesPath, parseRepoRef, renderSha)
+import LarpTools.Forge.WriteFailure (WriteFailure (..))
 import LarpTools.Git (runGitProcess)
-import LarpTools.Publish (PublishError (..), PublishFlags (..), PublishInput (..), PublishSettings (..), runPublish)
+import LarpTools.Publish (PublishError (..), PublishFlags (..), PublishInput (..), PublishSettings (..), publishExitCode, runPublish)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Publish.NotesTest (sampleTemplate)
 import LarpTools.Publish.Numbers (NumberShift, mkNumberShift, noShift)
 import LarpTools.Publish.PlayList (mkStamp)
 import LarpTools.Publish.Step (Step (..))
-import LarpTools.Release.Sha256 (renderSha256Upper, sha256Strict)
+import LarpTools.Publish.Tester (parseTesterName, testPackage)
+import LarpTools.Release.Sha256 (renderSha256, renderSha256Upper, sha256Strict)
 import LarpTools.Release.Spec (loadSpec)
 import LarpTools.Repo (Push (..), Pushes (..), RepoWrites (..), fetchBranch, pushBranch, runRepoProcess, runRepoWritesProcess, writeInputsCommit)
 
@@ -67,6 +72,11 @@ tests =
         , testCase "a hardened branch: its PR with the fork's commits, compared from the PR's head" hardened
         , testCase "the lead: recorded by inputs, first in the notes; a stale switch stops inputs" leadAndSwitches
         , testCase "numbers as the host numbers them: as they are, or one up from 4065 on a mirror; an unshifted mirror is caught" numbers
+        , testCase "--tester, dry run: a side branch's clean build packaged with the test header; no commit, ref, release or upload" testerDryRun
+        , testCase "--tester: the upload, read back without the token; the URL, the source warning and the quota printed" testerUploaded
+        , testCase "--tester's refusals: a dirty build, a commit not here, a version already uploaded, a branch not on play, a release's steps" testerGates
+        , testCase "--tester's upload gone wrong: refused (nothing written), maybe written, or a download that differs" testerUploadFailures
+        , testCase "a release deletes the test builds its play holds; keeps the rest; a failed delete only warns" releasePrunes
         ]
 
 
@@ -418,6 +428,220 @@ numbers = withFixture $ \fx -> do
 
 
 ------------------------------------------------------------------------
+-- Test builds
+
+testerDryRun :: Assertion
+testerDryRun = withFixture $ \fx -> do
+    side <- sideBranch fx
+    refsBefore <- gitOut fx.repo ["for-each-ref"]
+    (printed, failure, world, calls) <- run fx (initialWorld fx) testerFlags AllSteps
+    failure @?= Nothing
+    let out = T.unlines printed
+        version = "side-" <> T.take 12 (renderSha side)
+        zip' = "larp-v1.2.6-linux-rc.1-test-" <> version <> "-UPDATE.zip"
+    play <- shaOf fx.repo "user01/play"
+    assertContains ("check: OK: test build " <> version <> " of user01/side at " <> renderSha side <> " (a clean build); on play at " <> T.take 12 (renderSha play)) out
+    assertContains "inputs: test build of user01/side" out
+    assertContains "1 commit(s) past it; no inputs commit" out
+    assertContains ("package: " <> T.pack (fx.out </> T.unpack zip')) out
+    assertContains ("upload: dry run; without --dry-run it uploads " <> zip' <> " (") out
+    assertContains ("as larp-test " <> version <> " of user01, downloads https://forge.test/api/packages/user01/generic/larp-test/" <> version <> "/" <> zip' <> " without the token") out
+    assertContains "upload: WARN: user01/larp has no branch user01/side" out
+    assertContains "upload: quota: the host keeps no quota" out
+    -- No notes, push or release ran; nothing was uploaded; no ref or
+    -- inputs commit was made.
+    assertNotContains "notes:" out
+    [c | c@(PutPackage {}) <- calls] @?= []
+    [c | c@(CreatedRelease _) <- calls] @?= []
+    world.packages @?= Map.empty
+    gitOut fx.repo ["for-each-ref"] >>= (@?= refsBefore)
+    state <- TIO.readFile (fx.out </> "publish.env")
+    assertContains ("COMMIT=" <> renderSha side <> "\n") state
+    assertContains "TESTER=side\n" state
+    -- The zip: the release's layout, the side build's exe, the texts
+    -- headed as a test build, naming the side commit and its change.
+    let unpacked = fx.dir </> "unpacked"
+    runProcess_ $ proc "unzip" ["-q", fx.out </> T.unpack zip', "-d", unpacked]
+    listing <- lines . T.unpack <$> gitText fx.dir "unzip" ["-Z1", fx.out </> T.unpack zip']
+    forM_ required $ \p -> unless (p `elem` listing) $ assertFailure $ "the zip lacks " <> p
+    BS.readFile (unpacked </> "Larp/bin/larp.exe") >>= (@?= "played-exe\n")
+    build <- TE.decodeUtf8 <$> BS.readFile (unpacked </> "Larp/BUILD.txt")
+    take 1 (T.splitOn "\r\n" build) @?= ["TEST BUILD (not a release): user01/side at " <> renderSha side]
+    assertContains ("Commit: " <> renderSha side <> "\r\n") build
+    assertContains "Branch: user01/side\r\n" build
+    assertContains "extra change: side change" build
+    assertContains "#600 Fix #77" build
+    install <- TE.decodeUtf8 <$> BS.readFile (unpacked </> "INSTALL-UPDATE.txt")
+    take 2 (T.lines install) @?= ["TEST BUILD (not a release): user01/side at " <> renderSha side, ""]
+
+
+testerUploaded :: Assertion
+testerUploaded = withFixture $ \fx -> do
+    side <- sideBranch fx
+    let version = "side-" <> T.take 12 (renderSha side)
+        zip' = "larp-v1.2.6-linux-rc.1-test-" <> version <> "-UPDATE.zip"
+        url = "https://forge.test/api/packages/user01/generic/larp-test/" <> version <> "/" <> zip'
+        quota = Quota {packagesUsed = 2048, limits = [QuotaLimit 1048576 ["size:assets:packages:all"]]}
+        world0 = (initialWorld fx) {branches = Map.fromList [((forkRepo, BranchName "user01/side"), side)], quota = Right quota}
+    (printed, failure, world, calls) <- run fx world0 testerFlags {dryRun = False} AllSteps
+    failure @?= Nothing
+    let out = T.unlines printed
+    zipBytes <- BS.readFile (fx.out </> T.unpack zip')
+    [c | c@(PutPackage {}) <- calls] @?= [PutPackage testPackage (PackageVersion version) zip']
+    -- Read back by its public URL, after the upload.
+    [() | Downloaded u <- calls, u == url] @?= [()]
+    Map.lookup url world.downloads @?= Just zipBytes
+    [v.version | v <- Map.findWithDefault [] (Owner "user01", testPackage) world.packages] @?= [PackageVersion version]
+    assertContains ("upload: larp-test " <> version <> " (" <> T.pack (show $ BS.length zipBytes) <> " bytes) is in user01's package registry") out
+    assertContains ("upload: read back without the token: SHA-256 " <> renderSha256 (sha256Strict zipBytes) <> " matches the zip") out
+    assertContains ("upload: download: " <> url <> "\n") out
+    assertContains ("upload: source: user01/side is on user01/larp at the build's commit: file://" <> T.pack fx.dir <> "/user01/larp/src/branch/user01/side") out
+    assertContains "upload: quota: packages use 2048 bytes (0 MiB)\nupload: quota: limit 1048576 bytes (1 MiB) (size:assets:packages:all)\n" out
+    assertContains ("upload: larp-test holds 1 version(s): " <> version) out
+    -- The fork's branch elsewhere: a warning, not a refusal.
+    (printed', failure', _, _) <- runSteps fx world0 {branches = Map.fromList [((forkRepo, BranchName "user01/side"), fx.other)]} testerFlags [CheckStep, InputsStep, PackageStep, UploadStep]
+    failure' @?= Nothing
+    assertContains ("upload: WARN: user01/larp has user01/side at " <> renderSha fx.other <> ", not the build's " <> renderSha side) (T.unlines printed')
+
+
+testerGates :: Assertion
+testerGates = withFixture $ \fx -> do
+    side <- sideBranch fx
+    let check world = (\(_, e, _, _) -> e) <$> run fx world testerFlags CheckStep
+        version = PackageVersion $ "side-" <> T.take 12 (renderSha side)
+    installBuildOf fx "user01/side" side "dirty:abc"
+    check (initialWorld fx) >>= expectRefused "dirty:abc"
+    -- A commit the repository does not have.
+    installBuildOf fx "user01/gone" (shaFrom "0123456789abcdef0123456789abcdef01234567") "clean"
+    check (initialWorld fx) >>= expectRefused "is not in"
+    -- The version already uploaded.
+    installBuildOf fx "user01/side" side "clean"
+    let uploaded = (initialWorld fx) {packages = Map.fromList [((Owner "user01", testPackage), [StoredVersion {version, created = UTCTime (fromGregorian 2026 12 9) 0, stored = []}])]}
+    check uploaded >>= expectRefused ("larp-test " <> version.unPackageVersion <> " is already in user01's package registry: remove it first (larp-tools package rm")
+    -- A branch off an older play, which the list does not describe.
+    git fx.repo ["switch", "-q", "-c", "user01/early", "user01/play~4"]
+    writeFile (fx.repo </> "early") "early\n"
+    git fx.repo ["add", "early"]
+    git fx.repo ["commit", "-q", "-m", "early change"]
+    git fx.repo ["switch", "-q", "user01/play"]
+    early <- shaOf fx.repo "user01/early"
+    installBuildOf fx "user01/early" early "clean"
+    check (initialWorld fx) >>= expectRefused "does not describe user01/play at "
+    check (initialWorld fx) >>= expectRefused ", where user01/early leaves it: "
+    -- One not on the base release at all.
+    lone <- shaOf fx.repo "user01/lone"
+    installBuildOf fx "user01/lone" lone "clean"
+    check (initialWorld fx) >>= expectRefused "user01/lone does not contain v1.2.6-linux-rc.1"
+    -- Positive control, then the steps a test build does not have, and
+    -- the upload a release does not have.
+    installBuildOf fx "user01/side" side "clean"
+    check (initialWorld fx) >>= (@?= Nothing)
+    forM_ [NotesStep, PushStep, ReleaseStep] $ \step -> do
+        (_, e, _, _) <- run fx (initialWorld fx) testerFlags step
+        expectRefused "a test build has no notes, push or release step" e
+    (_, eNoName, _, _) <- run fx (initialWorld fx) dryFlags PackageStep
+    expectRefused "say --tester side" eNoName
+    play <- shaOf fx.repo "user01/play"
+    installBuild fx play "clean"
+    (_, eRelease, _, _) <- run fx (initialWorld fx) dryFlags CheckStep
+    eRelease @?= Nothing
+    (_, eUpload, _, _) <- run fx (initialWorld fx) dryFlags UploadStep
+    expectRefused "upload is a test build's step" eUpload
+
+
+testerUploadFailures :: Assertion
+testerUploadFailures = withFixture $ \fx -> do
+    _ <- sideBranch fx
+    (_, e0, w0, _) <- runSteps fx (initialWorld fx) testerFlags [CheckStep, InputsStep, PackageStep]
+    e0 @?= Nothing
+    let real = testerFlags {dryRun = False}
+        failingPut failure = w0 {failOn = \case PutPackage {} -> Just failure; _ -> Nothing}
+        path = packagesPath ["user01"]
+    (_, eRejected, wRejected, _) <- run fx (failingPut $ Rejected path 409 "exists") real UploadStep
+    case eRejected of
+        Just e@(UploadFailed (NotWritten _)) -> publishExitCode e @?= 1
+        other -> assertFailure $ "expected a refused upload, got " <> show other
+    wRejected.packages @?= Map.empty
+    (_, eMaybe, _, _) <- run fx (failingPut $ ServerError path 502) real UploadStep
+    case eMaybe of
+        Just e@(UploadFailed (MaybeWritten _)) -> publishExitCode e @?= 5
+        other -> assertFailure $ "expected an upload that may have happened, got " <> show other
+    (_, eCorrupt, _, _) <- run fx w0 {quirks = [CorruptUploads "x"]} real UploadStep
+    case eCorrupt of
+        Just e@(UploadedWrong why) -> do
+            publishExitCode e @?= 5
+            assertContains "serves SHA-256" why
+            assertContains "larp-tools package rm side-" why
+        other -> assertFailure $ "expected an upload that reads back wrong, got " <> show other
+    -- Positive control.
+    (_, eOk, _, _) <- run fx w0 real UploadStep
+    eOk @?= Nothing
+
+
+releasePrunes :: Assertion
+releasePrunes = withFixture $ \fx -> do
+    side <- sideBranch fx
+    play <- shaOf fx.repo "user01/play"
+    installBuild fx play "clean"
+    let v = PackageVersion
+        inPlay = "old-" <> T.take 12 (renderSha fx.pr600)
+        atPlay = "play-" <> T.take 12 (renderSha play)
+        onSide = "side-" <> T.take 12 (renderSha side)
+        stored' name = StoredVersion {version = v name, created = UTCTime (fromGregorian 2026 12 9) 0, stored = []}
+        world0 = (initialWorld fx) {packages = Map.fromList [((Owner "user01", testPackage), map stored' [onSide, inPlay, "odd", atPlay, "gone-0123456789ab"])]}
+        real = dryFlags {dryRun = False}
+    -- Dry: the plan, nothing deleted.
+    (printedDry, eDry, wDry, _) <- run fx world0 dryFlags AllSteps
+    eDry @?= Nothing
+    let dry = T.unlines printedDry
+    assertContains ("release: dry run; it deletes the test build larp-test " <> inPlay <> " (its commit is in this play)") dry
+    assertContains ("release: dry run; it deletes the test build larp-test " <> atPlay) dry
+    assertContains ("release: test build larp-test " <> onSide <> " stays: its commit is on another branch") dry
+    assertContains "release: test build larp-test odd stays: not a test build's version" dry
+    assertContains "release: test build larp-test gone-0123456789ab stays: its commit is not in the local repository" dry
+    wDry.packages @?= world0.packages
+    -- For real: the two the play holds are deleted, the rest kept.
+    (printed, e, w, calls) <- run fx wDry real AllSteps
+    e @?= Nothing
+    [c | c@(DeletedPackageVersion {}) <- calls] @?= [DeletedPackageVersion testPackage (v inPlay), DeletedPackageVersion testPackage (v atPlay)]
+    [x.version | x <- Map.findWithDefault [] (Owner "user01", testPackage) w.packages] @?= map v [onSide, "odd", "gone-0123456789ab"]
+    assertContains ("release: deleted the test build larp-test " <> inPlay) (T.unlines printed)
+    -- A failed delete warns; the release stands.
+    withFixture $ \fx2 -> do
+        play2 <- shaOf fx2.repo "user01/play"
+        let only = "play-" <> T.take 12 (renderSha play2)
+            world2 =
+                (initialWorld fx2)
+                    { packages = Map.fromList [((Owner "user01", testPackage), [stored' only])]
+                    , failOn = \case DeletedPackageVersion {} -> Just (ServerError (packagesPath ["user01"]) 500); _ -> Nothing
+                    }
+        (printed2, e2, _, calls2) <- run fx2 world2 real AllSteps
+        e2 @?= Nothing
+        length [() | CreatedRelease _ <- calls2] @?= 1
+        assertContains ("release: WARN: cannot delete the test build larp-test " <> only <> ": ") (T.unlines printed2)
+        assertContains ("remove it by hand (larp-tools package rm " <> only <> ")") (T.unlines printed2)
+
+
+-- | A branch on top of play with one change, its clean build installed.
+sideBranch :: Fx -> IO Sha
+sideBranch fx = do
+    let g = git fx.repo
+    g ["switch", "-q", "-c", "user01/side", "user01/play"]
+    writeFile (fx.repo </> "side") "side\n"
+    g ["add", "side"]
+    g ["commit", "-q", "-m", "side change"]
+    g ["switch", "-q", "user01/play"]
+    side <- shaOf fx.repo "user01/side"
+    installBuildOf fx "user01/side" side "clean"
+    pure side
+
+
+-- | A dry run of the test build @side@.
+testerFlags :: PublishFlags
+testerFlags = dryFlags {tester = either (error . T.unpack) Just $ parseTesterName "side"}
+
+
+------------------------------------------------------------------------
 -- The fixture
 
 -- | The scratch folder and what is in it.
@@ -547,12 +771,17 @@ rebuildPlay fx refs = do
 
 -- | The played install's BUILD.txt, as install-play.sh writes it.
 installBuild :: Fx -> Sha -> Text -> IO ()
-installBuild fx commit state = do
+installBuild fx = installBuildOf fx "user01/play"
+
+
+-- | 'installBuild' of a branch.
+installBuildOf :: Fx -> Text -> Sha -> Text -> IO ()
+installBuildOf fx branch commit state = do
     exe <- BS.readFile (fx.play </> "bin/larp.exe")
     writeFile (fx.play </> "BUILD.txt") $
         T.unpack $
             T.unlines
-                [ "larp user01/play " <> renderSha commit <> " " <> state <> " - built 2026-12-08 01:54:28 EST"
+                [ "larp " <> branch <> " " <> renderSha commit <> " " <> state <> " - built 2026-12-08 01:54:28 EST"
                 , "bin/larp.exe SHA-256 " <> T.toLower (renderSha256Upper $ sha256Strict exe)
                 , "Overlaid on: larp v1.1.6"
                 ]
@@ -662,7 +891,7 @@ required =
 
 -- | A dry run at the fixture's time, played.
 dryFlags :: PublishFlags
-dryFlags = PublishFlags {unplayed = False, update = False, lead = Nothing, time = either (error . T.unpack) Just $ mkStamp "20261208T035900Z", dryRun = True}
+dryFlags = PublishFlags {unplayed = False, update = False, lead = Nothing, time = either (error . T.unpack) Just $ mkStamp "20261208T035900Z", dryRun = True, tester = Nothing}
 
 
 ------------------------------------------------------------------------
@@ -710,6 +939,8 @@ runShifted numberShift fx world flags' step = do
             . runRefsFake
             . runPullsFake
             . runReleaseWritesDisk
+            . runPackagesFake
+            . runPackageWritesDisk
             . runArchiveProcess
             . runFilesIO
             . runRepoWritesSynced fx.repo
@@ -766,6 +997,16 @@ runReleaseWritesDisk = interpret_ $ \case
         runReleaseWritesFake $ uploadAsset repo rid name file
     DeleteAsset repo rid aid -> runReleaseWritesFake $ deleteAsset repo rid aid
     EditRelease repo rid edit -> runReleaseWritesFake $ editRelease repo rid edit
+
+
+-- | The fake registry's writes; an upload reads the file from disk.
+runPackageWritesDisk :: (IOE :> es, FakeForge es) => Eff (PackageWrites : es) a -> Eff es a
+runPackageWritesDisk = interpret_ $ \case
+    PutPackageFile owner name version file path -> do
+        bytes <- liftIO $ BS.readFile path
+        modify $ \w -> w {files = Map.insert path bytes w.files}
+        runPackageWritesFake $ putPackageFile owner name version file path
+    DeletePackageVersion owner name version -> runPackageWritesFake $ deletePackageVersion owner name version
 
 
 -- | The fake forge's downloads; a download to a file writes the disk.

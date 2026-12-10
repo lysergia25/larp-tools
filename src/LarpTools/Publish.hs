@@ -24,6 +24,11 @@ in steps, each reading what the earlier ones left in the out folder
 @--dry-run@ runs every check and step, but push and release print what
 they would do. Each step's decisions are pure functions over what it
 gathered; the steps here gather, decide, then carry out.
+
+With @--tester NAME@ the install is a test build ("LarpTools.Publish.Tester"):
+check, inputs and package as above (the install of any branch on top of
+play, clean; no inputs commit), then @upload@: the zip as a version of the
+fork owner's generic package @larp-test@, read back without the token.
 -}
 module LarpTools.Publish
     ( -- * Running
@@ -37,6 +42,7 @@ module LarpTools.Publish
     , InstallBuild (..)
     , BuildState (..)
     , parseInstallBuild
+    , judgeBuild
     , judgeInstall
     , zipBuildCommit
     , hostRecord
@@ -55,7 +61,7 @@ import Data.Text (Text)
 import Effectful (Eff)
 
 import LarpTools.Publish.Error (PublishError (..), ReleaseCommand (..), describePublishError, publishExitCode)
-import LarpTools.Publish.InstallBuild (BuildState (..), InstallBuild (..), judgeInstall, parseInstallBuild)
+import LarpTools.Publish.InstallBuild (BuildState (..), InstallBuild (..), judgeBuild, judgeInstall, parseInstallBuild)
 import LarpTools.Publish.Internal (Run, Steps, flagRules)
 import LarpTools.Publish.Internal.Base (zipBuildCommit)
 import LarpTools.Publish.Step (Step (..))
@@ -65,6 +71,7 @@ import LarpTools.Publish.Steps.Notes (stepNotes)
 import LarpTools.Publish.Steps.Package (stepPackage)
 import LarpTools.Publish.Steps.Push (pushCommandLine, stepPush)
 import LarpTools.Publish.Steps.Release (stepRelease)
+import LarpTools.Publish.Steps.Upload (stepUpload)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
 
 
@@ -74,7 +81,9 @@ runPublish :: (Steps es) => PublishInput -> Eff es ([Text], Maybe PublishError)
 runPublish input = go steps
   where
     steps = case input.step of
-        AllSteps -> [CheckStep, InputsStep, PackageStep, NotesStep, PushStep, ReleaseStep]
+        AllSteps
+            | Just _ <- input.flags.tester -> [CheckStep, InputsStep, PackageStep, UploadStep]
+            | otherwise -> [CheckStep, InputsStep, PackageStep, NotesStep, PushStep, ReleaseStep]
         one -> [one]
     go = \case
         [] -> pure ([], Nothing)
@@ -94,4 +103,5 @@ runStep input = case input.step of
     NotesStep -> stepNotes input
     PushStep -> stepPush input
     ReleaseStep -> stepRelease input
+    UploadStep -> stepUpload input
     AllSteps -> pure []

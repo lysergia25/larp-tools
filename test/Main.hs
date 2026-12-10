@@ -28,6 +28,7 @@ import LarpTools.Publish.MarkupTest qualified
 import LarpTools.Publish.NotesTest qualified
 import LarpTools.Publish.PlayListTest qualified
 import LarpTools.Publish.StepsTest qualified
+import LarpTools.Publish.TesterTest qualified
 import LarpTools.PublishTest qualified
 import LarpTools.Pull.DraftTest qualified
 import LarpTools.Pull.OpenTest qualified
@@ -44,6 +45,7 @@ import LarpTools.Shader.InfoTest qualified
 import LarpTools.Shader.ProtocolTest qualified
 import LarpTools.Shader.RenderTest qualified
 import LarpTools.Shader.SettingsTest qualified
+import LarpTools.TestBuildsTest qualified
 import LarpTools.WatchTest qualified
 import ModuleRulesTest qualified
 
@@ -85,6 +87,8 @@ main =
             , LarpTools.Publish.ChangesTest.tests
             , LarpTools.PublishTest.tests
             , LarpTools.Publish.StepsTest.tests
+            , LarpTools.Publish.TesterTest.tests
+            , LarpTools.TestBuildsTest.tests
             , LarpTools.Mutate.PlanTest.tests
             , LarpTools.Mutate.VerdictTest.tests
             , LarpTools.MutateTest.tests

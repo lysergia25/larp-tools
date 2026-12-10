@@ -4,6 +4,7 @@ verified, and the commit a zip's @BUILD.txt@ names.
 -}
 module LarpTools.Publish.Internal.Base
     ( checkPlayed
+    , checkTestBuild
     , fetchBaseZip
     , zipBuildCommitOf
     , zipBuildCommit
@@ -22,9 +23,9 @@ import Data.Text.Encoding qualified as TE
 
 import LarpTools.Archive (describeArchiveFailure, readEntry)
 import LarpTools.Files (hashFile, makeDirectory, pathExists, readBytes)
-import LarpTools.Forge.Types (Sha, Tag (..), mkSha, renderRepoRef, renderSha)
+import LarpTools.Forge.Types (BranchName (..), Sha, Tag (..), mkSha, renderRepoRef, renderSha)
 import LarpTools.Publish.Error (PublishError (..))
-import LarpTools.Publish.InstallBuild (InstallBuild (..), judgeInstall, parseInstallBuild)
+import LarpTools.Publish.InstallBuild (InstallBuild (..), judgeBuild, judgeInstall, parseInstallBuild)
 import LarpTools.Publish.Internal (Run, Steps, fileOp, git, refuseLeft, utf8)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Publish.Types (PublishSettings (..))
@@ -40,13 +41,7 @@ import LarpTools.Repo (resolveCommit, resolveTree)
 -- and the commit it was built from.
 checkPlayed :: (Steps es) => PublishSettings -> Sha -> Run es (Sha256, Sha)
 checkPlayed s commit = do
-    dir <- maybe (throwE $ Refused "no played install: give --play DIR or [publish] played-install") pure s.playDir
-    let buildFile = dir </> "BUILD.txt"
-    exists <- lift $ pathExists buildFile
-    unless exists $ throwE $ Refused $ "no BUILD.txt in " <> T.pack dir <> ": not an install-play.sh install"
-    text <- utf8 buildFile =<< fileOp (readBytes buildFile)
-    build <- refuseLeft $ parseInstallBuild text
-    now <- fileOp $ hashFile (dir </> "bin" </> "larp.exe")
+    (build, now) <- readInstall s
     builtTree <-
         git "rev-parse" (resolveCommit (renderSha build.builtFrom)) >>= \case
             Nothing -> throwE $ Refused $ "the played commit " <> renderSha build.builtFrom <> " is not in " <> T.pack s.repo
@@ -54,6 +49,34 @@ checkPlayed s commit = do
     playTree <- git "rev-parse" $ resolveTree commit
     refuseLeft $ judgeInstall s.playBranch commit build now (builtTree == playTree)
     pure (now, build.builtFrom)
+
+
+-- | The install (@--play@) is a test build: an install-play.sh build of
+-- any branch, clean, its @larp.exe@ the one it recorded, its commit in the
+-- repository. What its @BUILD.txt@ says, and its @larp.exe@'s SHA-256.
+checkTestBuild :: (Steps es) => PublishSettings -> Run es (InstallBuild, Sha256)
+checkTestBuild s = do
+    (build, now) <- readInstall s
+    refuseLeft $ judgeBuild build now
+    found <- git "rev-parse" $ resolveCommit (renderSha build.builtFrom)
+    unless (found == Just build.builtFrom) $
+        throwE $
+            Refused $
+                "the installed build's commit " <> renderSha build.builtFrom <> " (" <> build.builtBranch.unBranchName <> ") is not in " <> T.pack s.repo <> ": fetch it first"
+    pure (build, now)
+
+
+-- | The install's @BUILD.txt@, and its @larp.exe@ hashed now.
+readInstall :: (Steps es) => PublishSettings -> Run es (InstallBuild, Sha256)
+readInstall s = do
+    dir <- maybe (throwE $ Refused "no played install: give --play DIR or [publish] played-install") pure s.playDir
+    let buildFile = dir </> "BUILD.txt"
+    exists <- lift $ pathExists buildFile
+    unless exists $ throwE $ Refused $ "no BUILD.txt in " <> T.pack dir <> ": not an install-play.sh install"
+    text <- utf8 buildFile =<< fileOp (readBytes buildFile)
+    build <- refuseLeft $ parseInstallBuild text
+    now <- fileOp $ hashFile (dir </> "bin" </> "larp.exe")
+    pure (build, now)
 
 
 -- | Upstream's release's one Linux UPDATE zip, kept only if its checksums

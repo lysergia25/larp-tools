@@ -30,6 +30,7 @@ module LarpTools.Forge.Http
     , patchOne
     , deleteOne
     , uploadOne
+    , putFile
     , timeParam
     , nextStart
     , pageSize
@@ -52,7 +53,6 @@ import Control.Retry (RetryPolicyM (..), getRetryPolicyM)
 import Data.Aeson (Value (..))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
-import Data.Foldable (toList)
 import Data.Functor ((<&>))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
@@ -67,6 +67,8 @@ import Network.HTTP.Req
     , Option
     , PATCH (..)
     , POST (..)
+    , PUT (..)
+    , ReqBodyFile (..)
     , ReqBodyJson (..)
     , Url
     , defaultHttpConfig
@@ -81,7 +83,7 @@ import Network.HTTP.Req
     , toVanillaResponse
     , useURI
     )
-import Network.HTTP.Types (methodDelete, methodGet, methodPatch, methodPost, statusCode)
+import Network.HTTP.Types (methodDelete, methodGet, methodPatch, methodPost, methodPut, statusCode)
 import Text.URI (URI)
 
 import Data.Aeson qualified as Aeson
@@ -246,6 +248,18 @@ uploadOne
 uploadOne client path query name file = writeOne client (Upload name file) path query
 
 
+-- | PUT a file's bytes as the request body (the package registry's
+-- upload, under @/api/packages@), streamed from disk; the reply's body is
+-- not read. Never retried.
+putFile
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> ApiPath
+    -> FilePath
+    -> Eff es (Either ApiFailure ())
+putFile client path file = void <$> fetch client (Put file) path (requestUri client path [])
+
+
 -- | Send a write and decode its reply.
 writeOne
     :: (IOE :> es, Log :> es)
@@ -311,6 +325,8 @@ data Outgoing
     | -- | A file as the multipart field @attachment@, with the name the
       -- forge records.
       Upload Text FilePath
+    | -- | A file's bytes as the body.
+      Put FilePath
 
 
 -- | Wait for the client's turn, send the request, and classify the reply.
@@ -370,6 +386,7 @@ methodOf = \case
     Patch _ -> HttpPatch
     Delete -> HttpDelete
     Upload _ _ -> HttpPost
+    Put _ -> HttpPut
 
 
 -- | One request, retried by the retry judges (which retry reads only),
@@ -392,6 +409,7 @@ send client policy outgoing uri = case useURI uri of
             Upload name file -> do
                 multipart <- reqBodyMultipart [(Multipart.partFileSource "attachment" file) {Multipart.partFilename = Just $ T.unpack name}]
                 req POST url multipart lbsResponse $ opts <> headers
+            Put file -> req PUT url (ReqBodyFile file) lbsResponse $ opts <> headers
         pure
             Reply
                 { status = responseStatusCode response
@@ -404,6 +422,7 @@ send client policy outgoing uri = case useURI uri of
         Patch _ -> methodPatch
         Delete -> methodDelete
         Upload _ _ -> methodPost
+        Put _ -> methodPut
     headers :: Option scheme
     headers =
         header "User-Agent" (TE.encodeUtf8 $ renderUserAgent client.settings.userAgent)
@@ -429,16 +448,15 @@ apiRootOf base =
     (baseUri base) {URI.uriPath = Just (False, NE.fromList $ map piece ["api", "v1"])}
 
 
--- | The API root, the path's segments, and the query.
+-- | The host, the path's segments from its root (@/api/v1@ or
+-- @/api/packages@), and the query.
 requestUri :: Client -> ApiPath -> Query -> URI
 requestUri client path query =
     client.apiRoot
-        { URI.uriPath =
-            Just (False, NE.fromList $ apiPieces <> map piece (apiPathSegments path))
+        { URI.uriPath = Just (False, NE.fromList $ map piece (apiPathSegments path))
         , URI.uriQuery = [URI.QueryParam (queryKey k) (queryValue v) | (k, v) <- query]
         }
   where
-    apiPieces = maybe [] (toList . snd) $ URI.uriPath client.apiRoot
     queryKey = either (error . show) id . URI.mkQueryKey
     queryValue = either (error . show) id . URI.mkQueryValue
 

@@ -18,6 +18,7 @@ module LarpTools.Cli.Types
     , ReviewRequestOptions (..)
     , ReviewDismissOptions (..)
     , PublishOptions (..)
+    , PackageAction (..)
     , LogRemovalOptions (..)
     , ShaderInfoOptions (..)
     , MutateOptions (..)
@@ -30,12 +31,14 @@ import Data.Time (UTCTime)
 import Numeric.Natural (Natural)
 
 import LarpTools.Cpu.CoreChoice (CoreChoice)
+import LarpTools.Forge.Package (PackageVersion)
 import LarpTools.Forge.Release (ReleaseId)
 import LarpTools.Forge.Review (ReviewEvent, ReviewId)
 import LarpTools.Forge.Types (BranchName, ForgeNumber, HostId, Login, RepoRef, Sha, ShaPrefix, Tag)
 import LarpTools.Log (Verbosity)
 import LarpTools.Publish.PlayList (Stamp)
 import LarpTools.Publish.Step (Step)
+import LarpTools.Publish.Tester (TesterName)
 import LarpTools.Release.AssetKind (AssetKind)
 import LarpTools.Shader.Selection (Selection)
 import LarpTools.Shader.Settings (SettingsSpec)
@@ -84,6 +87,8 @@ data Command
       ReviewDismiss ReviewDismissOptions
     | -- | Publish a play build as a release on the fork, by steps.
       Publish PublishOptions
+    | -- | List or remove test builds in the fork owner's registry.
+      Package PackageAction
     | -- | Read the device removals in a play log (no config, no forge).
       LogRemoval LogRemovalOptions
     | -- | What a revision's translator makes of shader programs (no forge).
@@ -237,7 +242,18 @@ data PublishOptions = PublishOptions
     -- ^ The play list, instead of the config's.
     , baseZip :: Maybe FilePath
     , dryRun :: Bool
+    , tester :: Maybe TesterName
+    -- ^ A test build of the install, uploaded instead of released.
     }
+    deriving stock (Eq, Show)
+
+
+-- | Which @package@ command.
+data PackageAction
+    = -- | The test builds and the quota.
+      PackageList
+    | -- | Delete a test build's version; dry, only check it is there.
+      PackageRemove PackageVersion Bool
     deriving stock (Eq, Show)
 
 

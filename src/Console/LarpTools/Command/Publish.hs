@@ -1,6 +1,7 @@
 {- | @larp-tools publish@ on the host's fork: the settings from the
 config's @[publish]@ table, the host and the flags; then the step. A dry
-run cannot push or write a release (both write interpreters refuse).
+run cannot push, write a release or upload a package (every write
+interpreter refuses).
 -}
 module Console.LarpTools.Command.Publish
     ( run
@@ -25,6 +26,7 @@ import LarpTools.Archive (runArchiveProcess)
 import LarpTools.Cli.Types (Common, PublishOptions (..))
 import LarpTools.Config (Config (..), HostConfig (..), PublishConfig (..), Repos (..))
 import LarpTools.Config.Token (gitAuth)
+import LarpTools.Forge.Effect.PackageWrites (PackageWrites, runPackageWritesHttp, runPackageWritesRefused)
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites, runReleaseWritesHttp, runReleaseWritesRefused)
 import LarpTools.Forge.Types (HostId (..), Login (..), renderBaseUrl)
 import LarpTools.Log (Log)
@@ -82,6 +84,7 @@ run common options = do
                         , lead = (cwd </>) <$> options.lead
                         , time = options.snapshotTime
                         , dryRun = options.dryRun
+                        , tester = options.tester
                         }
                 , settings
                 , now
@@ -89,12 +92,15 @@ run common options = do
         pushes = if options.dryRun then PushesRefused else PushesSent
         releaseWrites :: (IOE :> es, Log :> es) => Eff (ReleaseWrites : es) a -> Eff es a
         releaseWrites = if options.dryRun then runReleaseWritesRefused else runReleaseWritesHttp client
+        packageWrites :: (IOE :> es, Log :> es) => Eff (PackageWrites : es) a -> Eff es a
+        packageWrites = if options.dryRun then runPackageWritesRefused else runPackageWritesHttp client
     (printed, failure) <-
         runForge setting.verbosity host client
             . runArchiveProcess
             . runRepoWritesProcess pushes pc.checkout [host.tokenEnv]
             . runRepoProcess pc.checkout [host.tokenEnv]
             . releaseWrites
+            . packageWrites
             $ runPublish input
     T.putStr $ T.unlines printed
     for_ failure $ \e -> failCommand "publish" (describePublishError settings e) (publishExitCode e)

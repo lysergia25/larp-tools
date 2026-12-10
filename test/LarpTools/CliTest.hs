@@ -35,6 +35,7 @@ import LarpTools.Cli.Types
     , Invocation (Invocation)
     , LogRemovalOptions (..)
     , MutateOptions (MutateOptions)
+    , PackageAction (..)
     , Parsed (..)
     , PublishOptions (..)
     , PullOpenOptions (..)
@@ -51,6 +52,7 @@ import LarpTools.Cli.Types
 -- (qualified, so its fields are in scope for record dots without clashing)
 import LarpTools.Cli.Types qualified as Cli
 import LarpTools.Cpu.CoreChoice (CoreChoice (..), parseCpuSet, renderCoreChoice)
+import LarpTools.Forge.Package (PackageVersion (..))
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
 import LarpTools.Forge.Types
@@ -72,6 +74,7 @@ import LarpTools.Forge.Types
 import LarpTools.Log (Verbosity (..))
 import LarpTools.Publish.PlayList (mkStamp, renderStamp, stampAt)
 import LarpTools.Publish.Step (Step (..))
+import LarpTools.Publish.Tester (TesterName, parseTesterName, testerNameText)
 import LarpTools.Release.AssetKind (AssetKind (..))
 import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash, renderProgramHash)
 import LarpTools.Shader.Selection (Selection (..))
@@ -201,6 +204,12 @@ table =
             }
         )
     , (["pub", "-d", "release"], plain $ Publish publishDefaults {step = ReleaseStep, dryRun = True})
+    , (["publish", "--tester", "loop-budget", "--play", "/p", "all"], plain $ Publish publishDefaults {play = Just "/p", tester = Just $ testerName "loop-budget"})
+    , (["publish", "--tester=x1", "-d", "--time", "20261210T053921Z", "upload"], plain $ Publish publishDefaults {step = UploadStep, dryRun = True, snapshotTime = Just stamp, tester = Just $ testerName "x1"})
+    , (["publish", "--tester", "t", "check"], plain $ Publish publishDefaults {step = CheckStep, tester = Just $ testerName "t"})
+    , (["package", "list"], plain $ Package PackageList)
+    , (["package", "rm", "--dry-run", "loop-budget-daa02cce68b4"], plain $ Package $ PackageRemove (PackageVersion "loop-budget-daa02cce68b4") True)
+    , (["pack", "rm", "v1", "-v"], (plain $ Package $ PackageRemove (PackageVersion "v1") False) {verbosity = Verbose})
     , (["log", "removal", "play.log"], plain $ LogRemoval $ LogRemovalOptions "play.log" False 30)
     , (["log", "removal", "--json", "--before", "60", "/x/play.log"], plain $ LogRemoval $ LogRemovalOptions "/x/play.log" True 60)
     , (["log", "rem", "--before=5", "-v", "p.log", "--json=no"], (plain $ LogRemoval $ LogRemovalOptions "p.log" False 5) {verbosity = Verbose})
@@ -230,7 +239,7 @@ table =
 
 -- | @publish all@ with no flags.
 publishDefaults :: PublishOptions
-publishDefaults = PublishOptions AllSteps False False Nothing Nothing Nothing Nothing Nothing Nothing False
+publishDefaults = PublishOptions AllSteps False False Nothing Nothing Nothing Nothing Nothing Nothing False Nothing
 
 
 -- | Every mode, groups included: @--help@ and @-?@ print help and
@@ -287,6 +296,9 @@ modePaths =
     , ["log", "removal"]
     , ["shader"]
     , ["shader", "info"]
+    , ["package"]
+    , ["package", "list"]
+    , ["package", "rm"]
     ]
 
 
@@ -318,6 +330,17 @@ refusals =
     , refused "publish STEP is one of the steps" "STEP" ["publish", "everything"]
     , refused "publish needs a STEP" "usage" ["publish", "--dry-run"]
     , refused "--time is a stamp" "--time" ["publish", "--time", "2026-12-10", "all"]
+    , refused "--tester is a lowercase name" "--tester" ["publish", "--tester", "Loop", "all"]
+    , refused "--tester starts with a letter or digit" "--tester" ["publish", "--tester", "-x", "all"]
+    , refused "--tester has no notes step" "no notes, push or release" ["publish", "--tester", "x", "notes"]
+    , refused "--tester has no push step" "no notes, push or release" ["publish", "--tester", "x", "push"]
+    , refused "--tester has no release step" "no notes, push or release" ["publish", "--tester", "x", "release"]
+    , refused "--tester is not --unplayed" "--unplayed" ["publish", "--tester", "x", "--unplayed", "all"]
+    , refused "--tester has no --update" "--update" ["publish", "--tester", "x", "--update", "check"]
+    , refused "--tester has no --lead" "--lead" ["publish", "--tester", "x", "--lead", "l.md", "inputs"]
+    , refused "upload needs --tester" "give --tester" ["publish", "upload"]
+    , refused "package rm needs a VERSION" "usage: larp-tools package rm" ["package", "rm", "--dry-run"]
+    , refused "package needs a command" "list, rm" ["package"]
     , refused "--only full or update" "--only" (fetch ["--only", "both"])
     , refused "--upstream owner/name" "--upstream" (fetch ["--upstream", "nope"])
     , refused "--into is needed" "--into" ["fetch-base", "v1"]
@@ -462,18 +485,34 @@ commands =
                 <*> Gen.bool
         , fmap ReviewDismiss $
             ReviewDismissOptions <$> numbers <*> (ReviewId <$> Gen.integral (Range.linear 1 100000)) <*> files <*> Gen.bool
-        , fmap Publish $
-            PublishOptions
-                <$> Gen.element [minBound .. maxBound]
-                <*> Gen.bool
-                <*> Gen.bool
-                <*> Gen.maybe files
-                <*> Gen.maybe (stampAt <$> times)
-                <*> Gen.maybe files
-                <*> Gen.maybe files
-                <*> Gen.maybe files
-                <*> Gen.maybe files
-                <*> Gen.bool
+        , Publish
+            <$> Gen.choice
+                [ PublishOptions
+                    <$> Gen.element [s | s <- [minBound .. maxBound], s /= UploadStep]
+                    <*> Gen.bool
+                    <*> Gen.bool
+                    <*> Gen.maybe files
+                    <*> Gen.maybe (stampAt <$> times)
+                    <*> Gen.maybe files
+                    <*> Gen.maybe files
+                    <*> Gen.maybe files
+                    <*> Gen.maybe files
+                    <*> Gen.bool
+                    <*> pure Nothing
+                , PublishOptions
+                    <$> Gen.element [CheckStep, InputsStep, PackageStep, UploadStep, AllSteps]
+                    <*> pure False
+                    <*> pure False
+                    <*> pure Nothing
+                    <*> Gen.maybe (stampAt <$> times)
+                    <*> Gen.maybe files
+                    <*> Gen.maybe files
+                    <*> Gen.maybe files
+                    <*> Gen.maybe files
+                    <*> Gen.bool
+                    <*> (Just <$> testerNames)
+                ]
+        , Package <$> Gen.choice [pure PackageList, PackageRemove . PackageVersion <$> word <*> Gen.bool]
         , fmap LogRemoval $ LogRemovalOptions <$> files <*> Gen.bool <*> Gen.integral (Range.linear 1 100000)
         , fmap ShaderInfo $
             ShaderInfoOptions
@@ -511,6 +550,7 @@ commands =
     shas = full . T.unpack <$> (Gen.element [40, 64] >>= hex)
     shaPrefixes = prefix . T.unpack <$> (Gen.int (Range.linear 7 64) >>= hex)
     programHashes = programHash <$> hex 16
+    testerNames = testerName . T.pack <$> ((:) <$> Gen.element (['a' .. 'z'] <> ['0' .. '9']) <*> Gen.string (Range.linear 0 12) (Gen.element $ ['a' .. 'z'] <> ['0' .. '9']))
     times = do
         day <- fromGregorian <$> Gen.integral (Range.linear 2000 2100) <*> Gen.int (Range.linear 1 12) <*> Gen.int (Range.linear 1 28)
         seconds <- Gen.integral $ Range.linear 0 86399
@@ -607,8 +647,11 @@ render invocation = case invocation.command of
             <> opt "--play" o.play
             <> opt "--list" o.list
             <> opt "--base-zip" o.baseZip
+            <> opt "--tester" (T.unpack . testerNameText <$> o.tester)
             <> ["--dry-run" | o.dryRun]
             <> [stepWord o.step]
+    Package PackageList -> ["package", "list"] <> common
+    Package (PackageRemove v dry) -> ["package", "rm"] <> common <> ["--dry-run" | dry] <> [T.unpack v.unPackageVersion]
     LogRemoval o -> ["log", "removal"] <> common <> ["--json" | o.json] <> ["--before", show o.beforeSeconds, o.playLog]
     ShaderInfo o ->
         ["shader", "info"]
@@ -640,6 +683,7 @@ render invocation = case invocation.command of
         NotesStep -> "notes"
         PushStep -> "push"
         ReleaseStep -> "release"
+        UploadStep -> "upload"
         AllSteps -> "all"
     common =
         opt "--config" invocation.configFile
@@ -669,6 +713,10 @@ full = known "sha" . mkSha . T.pack
 
 prefix :: (HasCallStack) => String -> ShaPrefix
 prefix = known "sha prefix" . mkShaPrefix . T.pack
+
+
+testerName :: (HasCallStack) => Text -> TesterName
+testerName = known "tester" . parseTesterName
 
 
 programHash :: (HasCallStack) => Text -> ProgramHash

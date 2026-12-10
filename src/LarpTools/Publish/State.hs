@@ -10,10 +10,13 @@ module LarpTools.Publish.State
     , Play (..)
     , Shaders (..)
     , UpdateOf (..)
+    , TesterOf (..)
     , Inputs (..)
     , Packaged (..)
     , stateNames
     , stateTesting
+    , stateTestBuild
+    , stateTestVersion
     , renderState
     , parseState
     , shellQuote
@@ -27,10 +30,12 @@ import Text.Read (readMaybe)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
+import LarpTools.Forge.Package (PackageVersion (..))
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Types (BranchName (..), Sha, Tag (..), mkSha, renderSha)
 import LarpTools.Publish.Notes (Testing (..))
 import LarpTools.Publish.PlayList (Names (..), Stamp, mkStamp, renderStamp, snapshotNames)
+import LarpTools.Publish.Tester (TestBuild (..), TestVersion, TesterName, parseTesterName, renderTestVersion, testVersion, testZipName, testerNameText)
 import LarpTools.Release.Sha256 (Sha256, parseSha256, renderSha256)
 
 
@@ -46,7 +51,19 @@ data State = State
     , shaders :: Shaders
     , update :: Maybe UpdateOf
     -- ^ Set when the check ran with @--update@.
+    , tester :: Maybe TesterOf
+    -- ^ Set when the check ran with @--tester@: 'played' is then the
+    -- installed build's commit.
     , inputs :: Maybe Inputs
+    }
+    deriving stock (Eq, Show)
+
+
+-- | A test build: its name, and the branch the installed build was
+-- built from.
+data TesterOf = TesterOf
+    { name :: TesterName
+    , branch :: BranchName
     }
     deriving stock (Eq, Show)
 
@@ -97,9 +114,28 @@ data Packaged = Packaged
     deriving stock (Eq, Show)
 
 
--- | The snapshot's names.
+-- | The snapshot's names; a test build's are its branch, its version
+-- (as the tag) and its zip.
 stateNames :: State -> Names
-stateNames s = snapshotNames s.release s.stamp
+stateNames s = case (s.tester, stateTestVersion s) of
+    (Just t, Just v) ->
+        Names
+            { snapshot = t.branch
+            , tag = Tag $ unPackageVersion (renderTestVersion v)
+            , zipName = testZipName s.release v
+            , title = "Test build " <> unPackageVersion (renderTestVersion v)
+            }
+    _ -> snapshotNames s.release s.stamp
+
+
+-- | A test build's version.
+stateTestVersion :: State -> Maybe TestVersion
+stateTestVersion s = (\t -> testVersion t.name s.played) <$> s.tester
+
+
+-- | What a test build's texts name.
+stateTestBuild :: State -> Maybe TestBuild
+stateTestBuild s = (\t -> TestBuild {branch = t.branch, commit = s.played}) <$> s.tester
 
 
 -- | Whether the texts say the snapshot was not tested locally.
@@ -130,6 +166,8 @@ renderState s =
             , ("OLD_TIP", maybe "" (renderSha . (.oldTip)) s.update)
             , ("TAG_COMMIT", maybe "" (renderSha . (.tagCommit)) s.update)
             , ("UPDATE_ID", maybe "" (showId . (.releaseId)) s.update)
+            , ("TESTER", maybe "" (testerNameText . (.name)) s.tester)
+            , ("TESTER_BRANCH", maybe "" ((.unBranchName) . (.branch)) s.tester)
             , ("COMMIT", maybe "" (renderSha . (.commit)) s.inputs)
             , ("EXE_SHA", maybe "" (renderSha256 . (.exeSha)) packaged)
             , ("OFFICIAL_ZIP", maybe "" (.officialZip) packaged)
@@ -172,6 +210,13 @@ parseState text = do
             "0" -> Right Nothing
             "1" -> fmap Just $ UpdateOf <$> sha' "OLD_TIP" <*> sha' "TAG_COMMIT" <*> (get' "UPDATE_ID" >>= idOf "UPDATE_ID")
             other -> Left $ "UPDATE is " <> other
+    tester <-
+        (,) <$> opt "TESTER" <*> opt "TESTER_BRANCH" >>= \case
+            (Nothing, Nothing) -> Right Nothing
+            (Just n, Just b) -> do
+                name <- either (\why -> Left $ "TESTER: " <> why) Right $ parseTesterName n
+                Right $ Just TesterOf {name, branch = BranchName b}
+            _ -> Left "TESTER and TESTER_BRANCH go together"
     commit <- optSha "COMMIT"
     exe <- opt "EXE_SHA" >>= traverse (sha256Of "EXE_SHA")
     officialZip <- opt "OFFICIAL_ZIP"
@@ -184,7 +229,7 @@ parseState text = do
         (Just c, p) -> Right $ Just Inputs {commit = c, packaged = p}
         (Nothing, Nothing) -> Right Nothing
         (Nothing, Just _) -> Left "a packaged snapshot without COMMIT"
-    pure State {stamp, release, played, baseCommit, play, shaders, update, inputs}
+    pure State {stamp, release, played, baseCommit, play, shaders, update, tester, inputs}
   where
     line l = case T.breakOn "=" l of
         (k, rest) | Just v <- T.stripPrefix "=" rest -> (k,) <$> unquote v

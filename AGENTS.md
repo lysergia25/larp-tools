@@ -42,8 +42,8 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
   one `Common` record, and the `Command`) are `LarpTools.Cli.Types`.
   Each command is a `Spec` in a module of `LarpTools.Cli` by what it is
   about (`.Check`: doctor, watch; `.Threads`: review, pr, comment;
-  `.Releases`: fetch-base, release, publish; `.Local`: log, shader,
-  mutate), and `LarpTools.Cli.program` lists them: its flags and
+  `.Releases`: fetch-base, release, publish, package; `.Local`: log,
+  shader, mutate), and `LarpTools.Cli.program` lists them: its flags and
   arguments parse into their real types as cmdargs (Explicit only, never
   Implicit or Annotate) reads them, an error names the flag or argument,
   and `finish` checks the required values in one place and makes the
@@ -142,7 +142,9 @@ what checks it:
   Today: `LarpTools.Cli.Internal.*` (the cmdargs machinery and the
   values flags take) and `LarpTools.Publish.Internal` (the step monad
   and helpers; `.Base`, the played install and the base zip as check and
-  package read them; `.Snapshot`, the snapshot's branch and tag).
+  package read them, and a test build's install; `.Snapshot`, the
+  snapshot's branch and tag, and a test build's version in the
+  registry).
 - Explicit export lists that expose only the module's purpose (GHC's
   `-Wmissing-export-lists`), explicit import lists (or qualified ones),
   every export documented, a short module header; a module reads
@@ -187,7 +189,10 @@ what checks it:
   (create, upload, delete an asset, edit title and body), `PullWrites`
   (open a pull request, edit its title), `CommentWrites` (a conversation
   comment) and `ReviewerWrites` (ask for reviews, dismiss a review) in
-  `LarpTools.Forge.Effect.*`; each write effect has a `run*Refused`
+  `LarpTools.Forge.Effect.*`, and the package registry's `Packages` (an
+  owner's versions of one generic package, one version, the quota) and
+  `PackageWrites` (PUT a file as a version, delete a version);
+  each write effect has a `run*Refused`
   interpreter that sends nothing, for `--dry-run`; `Downloads` (public URLs, never the
   token); plus `Git` (`LarpTools.Git`: a remote's HEAD, and in a local
   repository whether one commit is an ancestor of another and whether two
@@ -201,7 +206,8 @@ what checks it:
   (`LarpTools.Archive`: zip and unzip); these have no fake, and their
   tests run the real programs on scratch repositories and folders.
 - `LarpTools.Forge.Http` makes every request: a GET (or a write: POST,
-  PATCH, DELETE, a multipart upload) under `/api/v1`, spaced by an
+  PATCH, DELETE, a multipart upload) under `/api/v1`, or a file PUT
+  under the registry's `/api/packages` (`putFile`), spaced by an
   injected `Clock`, no redirect followed, every reply classified by
   `LarpTools.Forge.Http.Status.classify` before decoding. `download` is
   the other kind: a public URL with the User-Agent and the spacing but no
@@ -546,8 +552,46 @@ host's `fork-remote` and `number-shift`.
   our logins; no text holds `/home/` or a `[publish] public-text-terms`
   term outside the host's URLs.
 - Exits (`publishExitCode`): 0 done, 1 refused or failed with nothing
-  public written, 2 usage or config, 5 pushed or released and not as
-  planned (fix by hand).
+  public written, 2 usage or config, 5 pushed, released or uploaded and
+  not as planned (fix by hand).
+- Test builds (`--tester NAME`, `LarpTools.Publish.Tester`): the
+  installed build (`--play`) of any branch is packaged as a release
+  would be and uploaded as version `NAME-<commit's 12 hex digits>` of
+  the fork owner's generic package `larp-test`; no tag, branch or
+  release. The steps are check, inputs, package and `upload` (`all`
+  runs those); notes, push and release refuse a test build, and upload
+  refuses a release's snapshot (`flagRules`; the command line refuses
+  them, and `--unplayed`, `--update` and `--lead`, too). Check reads
+  the install instead of play: a clean build with its exe the one
+  recorded, its commit in the repository (`judgeBuild`; play's tree
+  check does not apply); the list must describe play where the branch
+  leaves it (the merge base); the base release, the shader inputs and
+  the base zip as for a release; and the version not yet in the
+  registry. Inputs makes no commit and no records: the facts are those
+  of that play, with the branch's own commits as one extra change and
+  its own cache label (`testerFacts`). `BUILD.txt` and
+  `INSTALL-UPDATE.txt` start with `TEST BUILD (not a release): BRANCH
+  at COMMIT` (`testHeader`). Upload PUTs the zip, downloads it again
+  without the token and compares the SHA-256 (a difference is exit 5),
+  then prints the download URL, whether the fork has the branch at the
+  commit (Source in `BUILD.txt` links it; a warning, not a gate), the
+  quota (`GET /user/quota`; a 404 means the host keeps none) and the
+  versions.
+- At release time, after the release is made, the release step lists
+  `larp-test` and deletes each version whose commit (its 12 digits,
+  resolved in the local repository) is the released play or its
+  ancestor (`planPrune`); the rest stay and are listed with why. A
+  failed listing or delete is a warning, never a failed release. A dry
+  run prints the plan.
+
+## package
+
+`LarpTools.TestBuilds`. `larp-tools package list` prints the
+`larp-test` versions, newest first, and the quota; `package rm
+[--dry-run] VERSION` deletes one and reads back that it is gone. Exits
+(`removeExitCode`): 1 a read failed or it is still there, 2 usage,
+config or no token, 3 no such version or the delete refused, 5 the
+delete may have happened.
 
 ## log removal
 
@@ -780,8 +824,9 @@ cabal data file
   validating constructors (`mkUserAgent`; `mkBaseUrl`, https or a loopback
   host; `mkSha`, full ids only; `parseRepoRef`; `spacing-ms`, at least
   300).
-- `ApiPath` holds path segments only: no host, query or credentials, so it
-  is safe in logs and errors. `LogEvent` holds paths, counts and durations
+- `ApiPath` holds path segments only, under the API root or the package
+  registry's (`apiPath`, `packagesPath`): no host, query or credentials,
+  so it is safe in logs and errors. `LogEvent` holds paths, counts and durations
   only, and download URLs without their query.
 - `NewPull` has no draft field: a draft is its title
   (`LarpTools.Pull.Draft`).

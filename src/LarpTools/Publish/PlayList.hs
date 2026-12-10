@@ -37,6 +37,7 @@ module LarpTools.Publish.PlayList
     , stampAt
     , Names (..)
     , snapshotNames
+    , linuxName
     ) where
 
 import Data.Char (isDigit, isHexDigit, isLower)
@@ -278,5 +279,13 @@ snapshotNames release stamp =
   where
     time = renderStamp stamp
     linux = "linux" `T.isInfixOf` release.unTag
-    name = if linux then release.unTag else release.unTag <> "-linux"
+    name = linuxName release
     shown = if linux then release.unTag else release.unTag <> " Linux"
+
+
+-- | A release's tag as our names give it: saying Linux, as @v1.3.0-linux@
+-- for upstream's @v1.3.0@.
+linuxName :: Tag -> Text
+linuxName release
+    | "linux" `T.isInfixOf` release.unTag = release.unTag
+    | otherwise = release.unTag <> "-linux"

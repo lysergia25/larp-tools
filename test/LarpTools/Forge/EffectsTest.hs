@@ -18,7 +18,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, IOE, runEff, runPureEff, (:>))
 import Effectful.State.Static.Local (State)
-import Network.HTTP.Types (status200, status204, status404)
+import Network.HTTP.Types (status200, status201, status204, status404, status502)
 import Network.Wai (Response, responseLBS)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
@@ -34,12 +34,14 @@ import Data.Text.Encoding qualified as TE
 import LarpTools.Assert (assertRight)
 import LarpTools.Fake
     ( FakeCall
+    , StoredVersion (..)
     , World (..)
     , emptyWorld
     , runCommentWritesFake
     , runFake
     , runIssuesFake
     , runLogCollect
+    , runPackagesFake
     , runPullWritesFake
     , runPullsFake
     , runRefsFake
@@ -52,6 +54,8 @@ import LarpTools.Fake
 import LarpTools.Fixture (Recorded (..), fixtureFile, jsonReply, testClient, withFixture)
 import LarpTools.Forge.Effect.CommentWrites (CommentWrites, createComment, runCommentWritesHttp)
 import LarpTools.Forge.Effect.Issues (Issues, getIssueComment, getThread, listIssueComments, listUpdatedSince, runIssuesHttp)
+import LarpTools.Forge.Effect.PackageWrites (deletePackageVersion, putPackageFile, runPackageWritesHttp)
+import LarpTools.Forge.Effect.Packages (Packages, getPackageVersion, getQuota, listPackageVersions, runPackagesHttp)
 import LarpTools.Forge.Effect.PullWrites (PullWrites, createPull, editPullTitle, runPullWritesHttp)
 import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, listPulls, runPullsHttp)
 import LarpTools.Forge.Effect.Refs (Refs, getBranchCommit, getTagCommit, runRefsHttp)
@@ -61,9 +65,10 @@ import LarpTools.Forge.Effect.ReviewWrites (ReviewWrites, createPendingReview, r
 import LarpTools.Forge.Effect.ReviewerWrites (ReviewerWrites, dismissReview, requestReviewers, runReviewerWritesHttp)
 import LarpTools.Forge.Effect.Reviews (Reviews, getReview, listReviewComments, listReviews, runReviewsHttp)
 import LarpTools.Forge.Effect.Timeline (Timeline, getTimeline, runTimelineHttp)
-import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
 import LarpTools.Forge.Http (Client)
 import LarpTools.Forge.Issue (CommentId (..), IssueComment, Thread)
+import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..), Quota (..), QuotaLimit (..))
 import LarpTools.Forge.Pull (NewPull (..), PullFilter (..), PullQuery (..), PullRequest)
 import LarpTools.Forge.Release (AssetId (..), Release (..), ReleaseEdit (..), ReleaseId (..))
 import LarpTools.Forge.Review (NewReview (..), Review (..), ReviewComment, ReviewEvent (..), ReviewId (..), ReviewState (..))
@@ -72,7 +77,9 @@ import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), Own
 import LarpTools.Forge.Wire
     ( decodeBranchCommit
     , decodeIssueComment
+    , decodePackage
     , decodePull
+    , decodeQuota
     , decodeRelease
     , decodeReview
     , decodeReviewComment
@@ -81,6 +88,9 @@ import LarpTools.Forge.Wire
     , decodeTimelineEntry
     )
 import LarpTools.Log (Log)
+import LarpTools.Publish.Tester (testPackage)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 
 
 tests :: TestTree
@@ -373,11 +383,84 @@ tests =
                     , ("PATCH", ["api", "v1", "repos", "upstream", "game", "releases", "61"])
                     ]
             [eitherDecode r.body | r <- requests, r.method == "PATCH"] @?= [Right $ Aeson.object ["name" Aeson..= ("T" :: T.Text), "body" Aeson..= ("B" :: T.Text)]]
+        , testCase "listPackageVersions: generic versions by name; the exact name only, as the fake keeps them" $ do
+            raw <- fixtureFile "package.json"
+            entry <- decoded decodePackage raw
+            let decoy = LBS.fromStrict $ TE.encodeUtf8 $ T.replace "\"larp-test\"" "\"larp-test-old\"" $ TE.decodeUtf8 $ LBS.toStrict raw
+                world = emptyWorld {packages = Map.fromList [((Owner "owner", testPackage), [storedOf entry])]}
+                handler r = pure $ case r.path of
+                    ["api", "v1", "packages", "owner"]
+                        | "type=generic" `BS.isInfixOf` r.query && "q=larp-test" `BS.isInfixOf` r.query -> listing [raw, decoy]
+                        | otherwise -> listing []
+                    _ -> missing
+                program :: (Packages :> es) => Eff es [Either ApiFailure [PackageEntry]]
+                program = mapM (listPackageVersions $ Owner "owner") [testPackage, PackageName "other"]
+            real <- viaServer handler $ \client -> runPackagesHttp client program
+            real @?= fake world (runPackagesFake program)
+            real @?= [Right [entry], Right []]
+            entry.version @?= PackageVersion "demo-0123456789ab"
+        , testCase "getPackageVersion: found, and missing as NotFound at the same path" $ do
+            raw <- fixtureFile "package.json"
+            entry <- decoded decodePackage raw
+            let world = emptyWorld {packages = Map.fromList [((Owner "owner", testPackage), [storedOf entry])]}
+                handler r = pure $ case r.path of
+                    ["api", "v1", "packages", "owner", "generic", "larp-test", "demo-0123456789ab"] -> ok raw
+                    _ -> missing
+                program :: (Packages :> es) => Eff es [Either ApiFailure PackageEntry]
+                program = mapM (getPackageVersion (Owner "owner") testPackage . PackageVersion) ["demo-0123456789ab", "demo-ba9876543210"]
+            real <- viaServer handler $ \client -> runPackagesHttp client program
+            real @?= fake world (runPackagesFake program)
+            take 1 real @?= [Right entry]
+        , testCase "getQuota: the packages' use and every rule; a host without quotas is NotFound at the same path" $ do
+            raw <- fixtureFile "quota.json"
+            quota <- decoded decodeQuota raw
+            quota.packagesUsed @?= 3145728
+            map (.subjects) quota.limits @?= [["size:assets:packages:all"], ["size:all"]]
+            let program :: (Packages :> es) => Eff es (Either ApiFailure Quota)
+                program = getQuota
+            real <- viaServer (\r -> pure $ if r.path == ["api", "v1", "user", "quota"] then ok raw else missing) $ \client -> runPackagesHttp client program
+            real @?= fake emptyWorld {quota = Right quota} (runPackagesFake program)
+            off <- viaServer (\_ -> pure $ responseLBS status404 [("content-type", "text/plain; charset=utf-8")] "404 page not found\n") $ \client -> runPackagesHttp client program
+            off @?= fake emptyWorld (runPackagesFake program)
+        , testCase "putPackageFile sends the file's bytes by PUT under /api/packages; deletePackageVersion a DELETE under /api/v1" $ do
+            withSystemTempDirectory "put" $ \dir -> do
+                let file = dir </> "t.zip"
+                BS.writeFile file "zip bytes"
+                seen <- newIORef []
+                let handler r = do
+                        modifyIORef seen (r :)
+                        pure $ case r.method of
+                            "PUT" -> responseLBS status201 [] ""
+                            _ -> responseLBS status204 [] ""
+                    version = PackageVersion "demo-0123456789ab"
+                (put, deleted) <-
+                    viaServer handler $ \client ->
+                        runPackageWritesHttp client $
+                            (,) <$> putPackageFile (Owner "owner") testPackage version "t.zip" file <*> deletePackageVersion (Owner "owner") testPackage version
+                put @?= Right ()
+                deleted @?= Right ()
+                requests <- reverse <$> readIORef seen
+                [(r.method, r.path) | r <- requests]
+                    @?= [ ("PUT", ["api", "packages", "owner", "generic", "larp-test", "demo-0123456789ab", "t.zip"])
+                        , ("DELETE", ["api", "v1", "packages", "owner", "generic", "larp-test", "demo-0123456789ab"])
+                        ]
+                [r.body | r <- requests, r.method == "PUT"] @?= ["zip bytes"]
+                [lookup "User-Agent" r.headers | r <- requests] @?= replicate 2 (Just "larp-tools/0.1.0")
+        , testCase "a failed PUT is not retried, and its error names the registry's path" $ do
+            withSystemTempDirectory "put" $ \dir -> do
+                let file = dir </> "t.zip"
+                BS.writeFile file "zip bytes"
+                seen <- newIORef (0 :: Int)
+                let handler _ = modifyIORef seen (+ 1) >> pure (responseLBS status502 [] "")
+                put <- viaServer handler $ \client -> runPackageWritesHttp client $ putPackageFile (Owner "owner") testPackage (PackageVersion "v") "t.zip" file
+                readIORef seen >>= (@?= 1)
+                either describeApiFailure (const "") put @?= "/api/packages/owner/generic/larp-test/v/t.zip: 502 server error"
         ]
   where
     repo = RepoRef (Owner "upstream") (RepoName "game")
     early = UTCTime (fromGregorian 2026 12 1) 0
     late = UTCTime (fromGregorian 2027 1 1) 0
+    storedOf entry = StoredVersion {version = entry.version, created = entry.created, stored = []}
 
 
 -- | A program's result through the real interpreter on a local server.

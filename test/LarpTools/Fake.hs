@@ -25,12 +25,16 @@ module LarpTools.Fake
     , runReleasesFake
     , runRefsFake
     , runReleaseWritesFake
+    , runPackagesFake
+    , runPackageWritesFake
     , runDownloadsFake
     , runFilesFake
     , runServerFake
     , runGitFake
     , runLogCollect
     , assetUrl
+    , fakeBase
+    , StoredVersion (..)
     ) where
 
 import Control.Applicative ((<|>))
@@ -56,6 +60,8 @@ import LarpTools.Files (FileFailure (..), Files (..))
 import LarpTools.Forge.Effect.CommentWrites (CommentWrites (..))
 import LarpTools.Forge.Effect.Downloads (Downloads (..))
 import LarpTools.Forge.Effect.Issues (Issues (..))
+import LarpTools.Forge.Effect.PackageWrites (PackageWrites (..))
+import LarpTools.Forge.Effect.Packages (Packages (..))
 import LarpTools.Forge.Effect.PullWrites (PullWrites (..))
 import LarpTools.Forge.Effect.Pulls (Pulls (..))
 import LarpTools.Forge.Effect.Refs (Refs (..))
@@ -69,6 +75,7 @@ import LarpTools.Forge.Effect.Timeline (Timeline (..))
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
 import LarpTools.Forge.Issue (CommentId (..), IssueComment (..), Thread (..))
+import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..), Quota, packageFileUrl)
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), NewPull (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
 import LarpTools.Forge.Release
     ( Asset (..)
@@ -96,7 +103,8 @@ import LarpTools.Forge.Review
     )
 import LarpTools.Forge.Timeline (TimelineEntry (..))
 import LarpTools.Forge.Types
-    ( BranchName (..)
+    ( BaseUrl
+    , BranchName (..)
     , ForgeNumber (..)
     , Login (..)
     , Owner (..)
@@ -105,6 +113,8 @@ import LarpTools.Forge.Types
     , Sha
     , Tag (..)
     , apiPath
+    , mkBaseUrl
+    , packagesPath
     , renderRepoRef
     , repoSegments
     )
@@ -142,6 +152,9 @@ data World = World
     , commits :: Map Sha ([Sha], Text)
     -- ^ A local repository's commits: parents, and a name for the tree
     -- outside the inputs folder (equal names, equal trees).
+    , packages :: Map (Owner, PackageName) [StoredVersion]
+    -- ^ Each generic package's versions, newest first.
+    , quota :: Either ApiFailure Quota
     , blockedBy :: Maybe ApiFailure
     , failOn :: FakeCall -> Maybe ApiFailure
     -- ^ One kind of call failing while the rest answer.
@@ -201,6 +214,8 @@ emptyWorld =
         , files = Map.empty
         , dirs = Set.empty
         , commits = Map.empty
+        , packages = Map.empty
+        , quota = Left $ NotFound $ apiPath ["user", "quota"]
         , blockedBy = Nothing
         , failOn = const Nothing
         , quirks = []
@@ -239,6 +254,21 @@ data FakeCall
     | CreatedComment ForgeNumber Text
     | RequestedReviews ForgeNumber [Login]
     | DismissedReview ForgeNumber ReviewId Text
+    | ListedPackageVersions Owner PackageName
+    | GotPackageVersion PackageName PackageVersion
+    | AskedQuota
+    | PutPackage PackageName PackageVersion Text
+    | DeletedPackageVersion PackageName PackageVersion
+    deriving stock (Eq, Show)
+
+
+-- | A package version the fake registry holds: when it was made, and its
+-- files' names and bytes.
+data StoredVersion = StoredVersion
+    { version :: PackageVersion
+    , created :: UTCTime
+    , stored :: [(Text, ByteString)]
+    }
     deriving stock (Eq, Show)
 
 
@@ -726,6 +756,75 @@ runReleaseWritesFake = interpret_ $ \case
         world {releases = Map.adjust (map $ \r -> if r.releaseId == release.releaseId then release else r) repo world.releases}
     assetsPath repo rid = apiPath $ repoSegments repo <> ["releases", idText rid, "assets"]
     idText rid = T.pack $ show rid.unReleaseId
+
+
+-- | Answer from the world's registry, as the forge does: an owner's
+-- versions of one generic package (newest first), one version, the quota.
+runPackagesFake :: (FakeForge es) => Eff (Packages : es) a -> Eff es a
+runPackagesFake = interpret_ $ \case
+    ListPackageVersions owner name -> answer (ListedPackageVersions owner name) $ \world ->
+        Right [entry name v | v <- Map.findWithDefault [] (owner, name) world.packages]
+    GetPackageVersion owner name version -> answer (GotPackageVersion name version) $ \world ->
+        case [v | v <- Map.findWithDefault [] (owner, name) world.packages, v.version == version] of
+            v : _ -> Right $ entry name v
+            [] -> Left $ NotFound $ apiPath ["packages", owner.unOwner, "generic", name.unPackageName, version.unPackageVersion]
+    GetQuota -> answer AskedQuota (.quota)
+  where
+    entry name v = PackageEntry {name, version = v.version, created = v.created}
+
+
+-- | Write the world's registry as the forge does: an upload makes the
+-- version (newest first) or adds a file to it, refuses a file already
+-- there (409), and serves the bytes at the file's download URL
+-- ('CorruptUploads' adds to them); a delete takes the version and its
+-- downloads.
+runPackageWritesFake :: (FakeForge es) => Eff (PackageWrites : es) a -> Eff es a
+runPackageWritesFake = interpret_ $ \case
+    PutPackageFile owner name version file path -> do
+        modify (PutPackage name version file :)
+        world :: World <- get
+        let existing = Map.findWithDefault [] (owner, name) world.packages
+            filePath' = packagesPath [owner.unOwner, "generic", name.unPackageName, version.unPackageVersion, file]
+        case (world.blockedBy <|> world.failOn (PutPackage name version file), Map.lookup path world.files) of
+            (Just failure, _) -> pure $ Left failure
+            (_, Nothing) -> pure $ Left $ Rejected filePath' 400 "no file"
+            (_, Just bytes)
+                | any (\v -> v.version == version && any ((== file) . fst) v.stored) existing ->
+                    pure $ Left $ Rejected filePath' 409 "package file already exists"
+                | otherwise -> do
+                    let served = bytes <> BS.concat [extra | CorruptUploads extra <- world.quirks]
+                        versions
+                            | any ((== version) . (.version)) existing =
+                                [ if w.version == version then StoredVersion {version, created = w.created, stored = w.stored <> [(file, bytes)]} else w
+                                | w <- existing
+                                ]
+                            | otherwise = StoredVersion {version, created = UTCTime (fromGregorian 2026 12 10) 0, stored = [(file, bytes)]} : existing
+                    modify $ \w ->
+                        w
+                            { packages = Map.insert (owner, name) versions w.packages
+                            , downloads = Map.insert (packageFileUrl fakeBase owner name version file) served w.downloads
+                            }
+                    pure $ Right ()
+    DeletePackageVersion owner name version -> do
+        modify (DeletedPackageVersion name version :)
+        world :: World <- get
+        let existing = Map.findWithDefault [] (owner, name) world.packages
+        case world.blockedBy <|> world.failOn (DeletedPackageVersion name version) of
+            Just failure -> pure $ Left failure
+            Nothing -> case [v | v <- existing, v.version == version] of
+                [] -> pure $ Left $ NotFound $ apiPath ["packages", owner.unOwner, "generic", name.unPackageName, version.unPackageVersion]
+                v : _ -> do
+                    modify $ \w ->
+                        w
+                            { packages = Map.insert (owner, name) [x | x <- existing, x.version /= version] w.packages
+                            , downloads = foldr (Map.delete . packageFileUrl fakeBase owner name version . fst) w.downloads v.stored
+                            }
+                    pure $ Right ()
+
+
+-- | The fake forge's address.
+fakeBase :: BaseUrl
+fakeBase = either (error . T.unpack) id $ mkBaseUrl "https://forge.test"
 
 
 -- | Where the fake forge serves a release's asset.

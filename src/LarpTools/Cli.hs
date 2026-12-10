@@ -13,7 +13,7 @@ import LarpTools.Cli.Check (doctor, watch)
 import LarpTools.Cli.Internal.Node (Node (..), group)
 import LarpTools.Cli.Internal.Value (parseTime)
 import LarpTools.Cli.Local (logGroup, mutateCommand, shaderGroup)
-import LarpTools.Cli.Releases (fetchBase, publish, releaseGroup)
+import LarpTools.Cli.Releases (fetchBase, packageGroup, publish, releaseGroup)
 import LarpTools.Cli.Threads (comment, pullGroup, reviewGroup)
 import LarpTools.Cli.Types (Parsed)
 
@@ -30,7 +30,7 @@ program =
     group
         "larp-tools"
         "A Forgejo client for working on larp."
-        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish, log, shader, mutate); --help lists them"
+        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish, package, log, shader, mutate); --help lists them"
         [ doctor
         , watch
         , reviewGroup
@@ -39,6 +39,7 @@ program =
         , fetchBase
         , releaseGroup
         , publish
+        , packageGroup
         , logGroup
         , shaderGroup
         , mutateCommand

@@ -52,6 +52,7 @@ import LarpTools.Publish.Markup
     , renderPlain
     )
 import LarpTools.Publish.PlainText (installPlainText)
+import LarpTools.Publish.Tester (TestBuild, testHeader)
 import LarpTools.Release.Sha256 (Sha256, renderSha256, renderSha256Upper)
 import LarpTools.Release.Spec (CacheLabel (..), renderCacheLabel)
 
@@ -76,6 +77,9 @@ data Rendering = Rendering
     -- ^ The zip's @Larp/bin/larp.exe@.
     , officialZip :: Text
     -- ^ The base release's UPDATE zip, for going back.
+    , tester :: Maybe TestBuild
+    -- ^ A test build ("LarpTools.Publish.Tester"): @BUILD.txt@ and
+    -- @INSTALL-UPDATE.txt@ say so first.
     }
     deriving stock (Eq, Show)
 
@@ -182,13 +186,15 @@ notesBody r lead zipSha = do
         problems -> Left $ WouldNotify problems
 
 
--- | The zip's @Larp/BUILD.txt@, every line ending in CRLF.
+-- | The zip's @Larp/BUILD.txt@, every line ending in CRLF; a test
+-- build's starts with its header.
 buildTxt :: Rendering -> Text
 buildTxt r =
     T.concat $
         map (<> "\r\n") $
             concat
-                [
+                [ [testHeader t | Just t <- [r.tester]]
+                ,
                     [ "LarpCity " <> f.release.unTag <> " + extra changes - Linux/Proton (UPDATE, unofficial)"
                     , "This is an unofficial build. It is not made or supported by the LarpCity team."
                         <> " Official LarpCity builds come only from "
@@ -240,7 +246,8 @@ installMarkdown r
 
 
 -- | The zip's @INSTALL-UPDATE.txt@: the install text as plain text,
--- after the not-tested warning for an unplayed snapshot.
+-- after the not-tested warning for an unplayed snapshot; a test build's
+-- starts with its header.
 installText :: Rendering -> Either NotesError Text
 installText r = do
     md <- installMarkdown r
@@ -248,7 +255,7 @@ installText r = do
         withWarning = case r.testing of
             Played -> md
             Unplayed -> T.replace "**" "" (untested link (T.toUpper goingBack)) <> "\n\n" <> md
-    pure $ installPlainText withWarning
+    pure $ maybe "" (\t -> testHeader t <> "\n\n") r.tester <> installPlainText withWarning
 
 
 -- | The not-tested warning: the base release as a link, and the "Going

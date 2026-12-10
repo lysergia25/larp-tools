@@ -23,22 +23,32 @@ import LarpTools.Forge.Types (BranchName (..), HostId (..), Login (..), Tag (..)
 import LarpTools.Publish.Changes (ChangesInput (..), describeChangesError, gatherFacts)
 import LarpTools.Publish.Error (PublishError (..))
 import LarpTools.Publish.Facts (encodeFacts, retarget)
-import LarpTools.Publish.Internal (Run, Steps, fileOp, gitWrite, loadState, ownWords, refuseAll, refuseLeft, utf8, writeState)
+import LarpTools.Publish.Internal (Run, Steps, fileOp, git, gitWrite, loadState, ownWords, refuseAll, refuseLeft, utf8, writeState)
 import LarpTools.Publish.Markup (Site (..), notifyProblems)
 import LarpTools.Publish.Numbers (shiftBy, shiftFrom)
 import LarpTools.Publish.PlayList (Names (..), parsePlayList, renderStamp, stampTime)
 import LarpTools.Publish.PublicText (termProblems)
-import LarpTools.Publish.State (Inputs (..), Play (..), Shaders (..), State (..), UpdateOf (..), shellQuote, stateNames)
+import LarpTools.Publish.State (Inputs (..), Play (..), Shaders (..), State (..), TesterOf (..), UpdateOf (..), shellQuote, stateNames)
+import LarpTools.Publish.Tester (TestBuild (..), testerFacts)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
-import LarpTools.Release.Spec (ReleaseSpec (..))
-import LarpTools.Repo (InputFile (..), InputsCommit (..), writeInputsCommit)
+import LarpTools.Release.Spec (CacheRule (..), ReleaseSpec (..), cacheLabel)
+import LarpTools.Repo (CommitInfo (..), InputFile (..), InputsCommit (..), MergeFilter (..), Walk (..), changedPaths, commitInfo, mergeBase, revList, writeInputsCommit)
 
 
--- | @inputs@: the facts and the inputs commit (no ref moves).
+-- | @inputs@: the facts and the inputs commit (no ref moves); for a test
+-- build, 'testInputs'.
 stepInputs :: (Steps es) => PublishInput -> Run es [Text]
 stepInputs input = do
-    let s = input.settings
     state <- loadState input
+    case state.tester of
+        Just t -> testInputs input.settings state t
+        Nothing -> releaseInputs input state
+
+
+-- | A release's facts, records and inputs commit.
+releaseInputs :: (Steps es) => PublishInput -> State -> Run es [Text]
+releaseInputs input state = do
+    let s = input.settings
     when ((state.play == NotPlayed) /= input.flags.unplayed) $
         throwE $
             Refused $
@@ -103,6 +113,55 @@ stepInputs input = do
     fileOp $ writeBytes (s.out </> "facts.json") (encodeFacts $ retarget commit facts) False
     writeState s state {inputs = Just Inputs {commit, packaged = Nothing}}
     pure ["inputs: " <> renderSha commit <> " (on " <> renderSha parent <> ")"]
+
+
+-- | A test build's facts: those of the play it leaves (the list
+-- describes that), with its own commits past play as an extra change and
+-- its own shader cache label. No records and no inputs commit: the
+-- build's own commit is packaged as it is, and nothing is pushed.
+testInputs :: (Steps es) => PublishSettings -> State -> TesterOf -> Run es [Text]
+testInputs s state t = do
+    let names = stateNames state
+        playName = s.playBranch.unBranchName
+    listText <- utf8 s.listFile =<< fileOp (readBytes s.listFile)
+    list <- refuseLeft $ parsePlayList listText
+    switchesText <- utf8 s.switchesFile =<< fileOp (readBytes s.switchesFile)
+    onPlay <- git "merge-base" $ mergeBase (renderSha state.played) playName
+    facts <-
+        ExceptT $
+            first (Refused . describeChangesError)
+                <$> gatherFacts
+                    ChangesInput
+                        { site = s.site
+                        , owner = s.owner
+                        , agent = s.agent
+                        , release = state.release
+                        , baseCommit = state.baseCommit
+                        , commit = onPlay
+                        , snapshot = names.snapshot
+                        , list
+                        , switchesName = T.pack s.switchesFile
+                        , switchesText
+                        , cacheRules = s.spec.cacheRules
+                        }
+    own <- git "rev-list" $ revList Walk {tips = [renderSha state.played], hidden = [renderSha onPlay], hiddenRemotes = [], merges = NoMerges}
+    subjects <- forM (reverse own) $ \c -> (.subject) <$> git "log" (commitInfo c)
+    paths <- git "diff" $ changedPaths state.baseCommit state.played (map (.path) s.spec.cacheRules)
+    let build = TestBuild {branch = t.branch, commit = state.played}
+        tested = testerFacts build (cacheLabel s.spec.cacheRules paths) subjects facts
+    fileOp $ writeBytes (s.out </> "facts.json") (encodeFacts tested) False
+    writeState s state {inputs = Just Inputs {commit = state.played, packaged = Nothing}}
+    pure
+        [ "inputs: test build of "
+            <> t.branch.unBranchName
+            <> " at "
+            <> renderSha state.played
+            <> ": the facts of play at "
+            <> T.take 12 (renderSha onPlay)
+            <> ", and "
+            <> T.pack (show $ length subjects)
+            <> " commit(s) past it; no inputs commit"
+        ]
 
 
 -- | @release.env@: the snapshot's names and what it is built from.

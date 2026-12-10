@@ -1,0 +1,172 @@
+# Test builds (publish --tester, the upload step, the release's pruning,
+# package list|rm, the registry's effects) against the suite: each mutant
+# flips one guard the new tests cover.
+# Run from anywhere: larp-tools mutate test/mutants/tester.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+[[mutant]]
+id = "name-33-chars"
+file = "src/LarpTools/Publish/Tester.hs"
+from = "T.length raw > 32"
+to = "T.length raw > 33"
+
+[[mutant]]
+id = "name-dash-at-end"
+file = "src/LarpTools/Publish/Tester.hs"
+from = "T.head raw == '-' || T.last raw == '-'"
+to = "T.head raw == '-'"
+
+[[mutant]]
+id = "version-long-hex"
+file = "src/LarpTools/Publish/Tester.hs"
+from = "T.length hex == 12"
+to = "T.length hex >= 12"
+
+[[mutant]]
+id = "version-uppercase-hex"
+file = "src/LarpTools/Publish/Tester.hs"
+from = "not (c >= 'A' && c <= 'F')"
+to = "True"
+
+[[mutant]]
+id = "prune-deletes-all"
+file = "src/LarpTools/Publish/Tester.hs"
+from = "deletes = [v | (v, InRelease) <- found]"
+to = "deletes = map fst found"
+
+[[mutant]]
+id = "prune-side-in-release"
+file = "src/LarpTools/Publish/Steps/Release.hs"
+from = "Right False -> NotInRelease"
+to = "Right False -> InRelease"
+
+[[mutant]]
+id = "prune-dry-deletes"
+file = "src/LarpTools/Publish/Steps/Release.hs"
+from = "            if dry\n"
+to = "            if False\n"
+
+[[mutant]]
+id = "tester-flag-unchecked"
+file = "src/LarpTools/Publish/Internal.hs"
+from = "(testerNameText <$> flags.tester) /= (testerNameText . (.name) <$> state.tester)"
+to = "False"
+
+[[mutant]]
+id = "release-uploads"
+file = "src/LarpTools/Publish/Internal.hs"
+from = "step == UploadStep && isNothing state.tester"
+to = "False"
+
+[[mutant]]
+id = "tester-releases"
+file = "src/LarpTools/Publish/Internal.hs"
+from = "step `elem` [NotesStep, PushStep, ReleaseStep] && isJust state.tester"
+to = "False"
+
+[[mutant]]
+id = "dirty-test-build"
+file = "src/LarpTools/Publish/InstallBuild.hs"
+from = "| Unclean how <- build.buildState = Left"
+to = "| Unclean how <- Clean = Left"
+
+[[mutant]]
+id = "commit-not-checked"
+file = "src/LarpTools/Publish/Internal/Base.hs"
+from = "unless (found == Just build.builtFrom) $"
+to = "unless True $"
+
+[[mutant]]
+id = "version-twice"
+file = "src/LarpTools/Publish/Internal/Snapshot.hs"
+from = "when (isJust found) $"
+to = "when False $"
+
+[[mutant]]
+id = "list-at-test-commit"
+file = "src/LarpTools/Publish/Steps/Check.hs"
+from = "listCommit = onPlay"
+to = "listCommit = commit"
+
+[[mutant]]
+id = "own-commits-unbounded"
+file = "src/LarpTools/Publish/Steps/Inputs.hs"
+from = "hidden = [renderSha onPlay]"
+to = "hidden = []"
+
+[[mutant]]
+id = "read-back-skipped"
+file = "src/LarpTools/Publish/Steps/Upload.hs"
+from = "| got /= zipSha ->"
+to = "| False ->"
+
+[[mutant]]
+id = "no-quota-dropped"
+file = "src/LarpTools/Publish/Steps/Upload.hs"
+from = "Left (NotFound _) -> pure $ map (\"upload: \" <>) $ quotaLines Nothing"
+to = "Left (NotFound _) -> pure []"
+
+[[mutant]]
+id = "maybe-uploaded-exit-1"
+file = "src/LarpTools/Publish/Error.hs"
+from = "MaybeWritten _ -> 5"
+to = "MaybeWritten _ -> 1"
+
+[[mutant]]
+id = "build-txt-unheaded"
+file = "src/LarpTools/Publish/Notes.hs"
+from = "[testHeader t | Just t <- [r.tester]]"
+to = "[]"
+
+[[mutant]]
+id = "install-unheaded"
+file = "src/LarpTools/Publish/Notes.hs"
+from = "maybe \"\" (\\t -> testHeader t <> \"\\n\\n\") r.tester <> installPlainText"
+to = "installPlainText"
+
+[[mutant]]
+id = "any-name-listed"
+file = "src/LarpTools/Forge/Effect/Packages.hs"
+from = "fmap (filter ((== name) . (.name)))"
+to = "fmap id"
+
+[[mutant]]
+id = "put-as-post"
+file = "src/LarpTools/Forge/Http.hs"
+from = "Put file -> req PUT url"
+to = "Put file -> req POST url"
+
+[[mutant]]
+id = "packages-under-v1"
+file = "src/LarpTools/Forge/Types.hs"
+from = "        V1Root -> [\"api\", \"v1\"]\n        PackagesRoot -> [\"api\", \"packages\"]"
+to = "        V1Root -> [\"api\", \"v1\"]\n        PackagesRoot -> [\"api\", \"v1\", \"packages\"]"
+
+[[mutant]]
+id = "quota-any-rule"
+file = "src/LarpTools/Forge/Package.hs"
+from = "countsPackages s = s `elem`"
+to = "countsPackages _ = True || const True"
+
+[[mutant]]
+id = "cli-upload-untested"
+file = "src/LarpTools/Cli/Releases.hs"
+from = "| step == UploadStep -> Left"
+to = "| False -> Left"
+
+[[mutant]]
+id = "cli-tester-unplayed"
+file = "src/LarpTools/Cli/Releases.hs"
+from = "| d.draftUnplayed -> Left"
+to = "| False -> Left"
+
+[[mutant]]
+id = "rm-dry-deletes"
+file = "src/LarpTools/TestBuilds.hs"
+from = "| dry -> pure $ Right"
+to = "| False -> pure $ Right"

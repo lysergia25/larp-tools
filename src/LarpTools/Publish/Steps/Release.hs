@@ -1,14 +1,16 @@
 {- | @publish release@: the release made (or updated) in process, read
-back.
+back; then the test builds its play holds are deleted from the fork
+owner's package registry.
 -}
 module LarpTools.Publish.Steps.Release
     ( stepRelease
     ) where
 
-import Control.Monad (unless, when)
+import Control.Monad (forM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), throwE)
 import Data.Bifunctor (first)
+import Data.Functor ((<&>))
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import System.FilePath ((</>))
@@ -16,9 +18,13 @@ import System.FilePath ((</>))
 import Data.Text qualified as T
 
 import LarpTools.Files (pathExists, readBytes)
+import LarpTools.Forge.Effect.PackageWrites (deletePackageVersion)
+import LarpTools.Forge.Effect.Packages (listPackageVersions)
 import LarpTools.Forge.Effect.Refs (getBranchCommit, getTagCommit)
+import LarpTools.Forge.Error (describeApiFailure)
+import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..))
 import LarpTools.Forge.Release (Release (..))
-import LarpTools.Forge.Types (BranchName (..), Tag (..), renderRepoRef, renderSha)
+import LarpTools.Forge.Types (BranchName (..), RepoRef (..), Sha, Tag (..), renderRepoRef, renderSha)
 import LarpTools.Publish.Error (PublishError (..), ReleaseCommand (..))
 import LarpTools.Publish.Internal (Run, Steps, absent, fileOp, git, loadState, refuseAll, showId, utf8, writeState)
 import LarpTools.Publish.Internal.Snapshot (snapshotUnmoved)
@@ -26,10 +32,11 @@ import LarpTools.Publish.Markup (Site (..), notifyProblems)
 import LarpTools.Publish.PlayList (Names (..))
 import LarpTools.Publish.PublicText (termProblems)
 import LarpTools.Publish.State (Inputs (..), Packaged (..), State (..), UpdateOf (..), stateNames)
+import LarpTools.Publish.Tester (Ancestry (..), PrunePlan (..), TestVersion (..), parseTestVersion, planPrune, testPackage)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
 import LarpTools.Release.Publish (CreateInput (..), Outcome (..), UpdateInput (..), Wanted (..), releaseCreate, releaseUpdate, renderReleaseOutcome)
 import LarpTools.Release.Spec (ReleaseSpec (..))
-import LarpTools.Repo (isAncestorOf, treesMatchOutside)
+import LarpTools.Repo (isAncestorOf, resolveCommit, treesMatchOutside)
 
 
 -- | @release@: @release create@ (or @update@), in process.
@@ -68,7 +75,7 @@ stepRelease input = do
             branch <- absent $ getBranchCommit s.site.fork names.snapshot
             if input.flags.dryRun
                 then
-                    pure
+                    (<>)
                         [ "release: dry run; "
                             <> names.snapshot.unBranchName
                             <> " on "
@@ -87,6 +94,7 @@ stepRelease input = do
                             <> names.zipName
                             <> " and reads it back against notes.md and the zip"
                         ]
+                        <$> pruneTests s state.played True
                 else do
                     unless (branch == Just inputs.commit) $
                         throwE $
@@ -113,7 +121,7 @@ stepRelease input = do
             branch <- absent $ getBranchCommit s.site.fork names.snapshot
             if input.flags.dryRun
                 then
-                    pure
+                    (<>)
                         [ "release: dry run; --update of release "
                             <> showId u.releaseId
                             <> " (tag "
@@ -130,6 +138,7 @@ stepRelease input = do
                             <> names.zipName
                             <> ", deletes the old assets, replaces title and body, and reads it back"
                         ]
+                        <$> pruneTests s state.played True
                 else do
                     unless (branch == Just inputs.commit) $
                         throwE $
@@ -167,4 +176,53 @@ stepRelease input = do
                 Updated r _ _ -> r.releaseId
                 Verified r -> r.releaseId
         writeState s state {inputs = Just inputs {packaged = Just packaged {released = Just rid}}}
-        pure ["release: " <> renderReleaseOutcome s.baseUrl s.site.fork outcome]
+        pruned <- pruneTests s state.played False
+        pure $ ("release: " <> renderReleaseOutcome s.baseUrl s.site.fork outcome) : pruned
+
+
+-- | After a release (or, dry, before one): the test builds whose commit
+-- the release's play holds are deleted; the rest are listed with why
+-- they stay. Nothing here fails the release: a failed listing or delete
+-- is a warning.
+pruneTests :: (Steps es) => PublishSettings -> Sha -> Bool -> Run es [Text]
+pruneTests s played dry =
+    lift (listPackageVersions owner testPackage) >>= \case
+        Left failure -> pure ["release: WARN: cannot list the test builds (" <> package <> "): " <> describeApiFailure failure <> "; prune them by hand (larp-tools package list)"]
+        Right [] -> pure ["release: test builds: none"]
+        Right entries -> do
+            found <- lift $ forM entries $ \e -> (e.version,) <$> ancestry e.version
+            let plan = planPrune found
+                kept = ["release: test build " <> package <> " " <> v.unPackageVersion <> " stays: " <> why | (v, why) <- plan.keeps]
+            if dry
+                then pure $ ["release: dry run; it deletes the test build " <> package <> " " <> v.unPackageVersion <> " (its commit is in this play)" | v <- plan.deletes] <> kept
+                else do
+                    deleted <- lift $ forM plan.deletes $ \v -> (v,) <$> deletePackageVersion owner testPackage v
+                    pure $
+                        [ case result of
+                            Right () -> "release: deleted the test build " <> package <> " " <> v.unPackageVersion <> " (its commit is in this play)"
+                            Left failure ->
+                                "release: WARN: cannot delete the test build "
+                                    <> package
+                                    <> " "
+                                    <> v.unPackageVersion
+                                    <> ": "
+                                    <> describeApiFailure failure
+                                    <> "; remove it by hand (larp-tools package rm "
+                                    <> v.unPackageVersion
+                                    <> ")"
+                        | (v, result) <- deleted
+                        ]
+                            <> kept
+  where
+    owner = s.site.fork.owner
+    package = testPackage.unPackageName
+    ancestry version = case parseTestVersion version of
+        Nothing -> pure NotTestVersion
+        Just v ->
+            resolveCommit v.commit12 >>= \case
+                Right (Just c) ->
+                    isAncestorOf c played <&> \case
+                        Right True -> InRelease
+                        Right False -> NotInRelease
+                        Left _ -> UnknownCommit
+                _ -> pure UnknownCommit

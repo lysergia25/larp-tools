@@ -22,7 +22,7 @@ import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Publish.Notes (Rendering (..), describeNotesError, notesBody)
 import LarpTools.Publish.PlayList (Names (..))
 import LarpTools.Publish.PublicText (termProblems)
-import LarpTools.Publish.State (Inputs (..), Packaged (..), State (..), stateNames, stateTesting)
+import LarpTools.Publish.State (Inputs (..), Packaged (..), State (..), stateNames, stateTestBuild, stateTesting)
 import LarpTools.Publish.Types (PublishInput (..), PublishSettings (..))
 
 
@@ -51,6 +51,7 @@ stepNotes input = do
                 , zipName = names.zipName
                 , exeSha = packaged.exeSha
                 , officialZip = packaged.officialZip
+                , tester = stateTestBuild state
                 }
     body <- refuseLeft $ first describeNotesError $ notesBody rendering lead zipSha
     refuseAll $

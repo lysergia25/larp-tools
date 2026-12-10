@@ -16,12 +16,15 @@ data Step
     | NotesStep
     | PushStep
     | ReleaseStep
+    | -- | A test build's upload ("LarpTools.Publish.Tester"), in place of
+      -- notes, push and release.
+      UploadStep
     | AllSteps
     deriving stock (Eq, Show, Bounded, Enum)
 
 
 -- | A step by its word: @check@, @inputs@, @package@, @notes@, @push@,
--- @release@ or @all@.
+-- @release@, @upload@ or @all@.
 parseStep :: Text -> Either Text Step
 parseStep = \case
     "check" -> Right CheckStep
@@ -30,5 +33,6 @@ parseStep = \case
     "notes" -> Right NotesStep
     "push" -> Right PushStep
     "release" -> Right ReleaseStep
+    "upload" -> Right UploadStep
     "all" -> Right AllSteps
-    other -> Left $ "check, inputs, package, notes, push, release or all, not " <> other
+    other -> Left $ "check, inputs, package, notes, push, release, upload or all, not " <> other

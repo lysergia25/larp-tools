@@ -1,6 +1,7 @@
 {- | Decoders from the forge's JSON into the closed types of
 "LarpTools.Forge.Pull", "LarpTools.Forge.Review", "LarpTools.Forge.Issue",
-"LarpTools.Forge.Timeline" and "LarpTools.Forge.Release". The forge's schema marks no field required, so
+"LarpTools.Forge.Timeline", "LarpTools.Forge.Release" and
+"LarpTools.Forge.Package". The forge's schema marks no field required, so
 each decoder states what it needs; a missing field, an unknown enum value
 or an impossible combination fails with the field and value named. Fields
 the tool does not use are ignored, so new server fields do not break it.
@@ -21,6 +22,8 @@ module LarpTools.Forge.Wire
     , decodeBranchCommit
     , decodeLogin
     , decodeServerVersion
+    , decodePackage
+    , decodeQuota
 
       -- * Encoders
     , eventWire
@@ -56,6 +59,7 @@ import LarpTools.Forge.Issue
     , ThreadKind (..)
     , ThreadState (..)
     )
+import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..), Quota (..), QuotaLimit (..))
 import LarpTools.Forge.Pull
     ( BranchHead (..)
     , Head (..)
@@ -403,6 +407,36 @@ decodeLogin = withObject "User" $ \o -> do
 -- | @GET /version@.
 decodeServerVersion :: Value -> Parser ServerVersion
 decodeServerVersion = withObject "ServerVersion" $ fmap ServerVersion . (.: "version")
+
+
+-- | A package version (@GET /packages/{owner}@,
+-- @GET /packages/{owner}/{type}/{name}/{version}@): its name, version and
+-- when it was made.
+decodePackage :: Value -> Parser PackageEntry
+decodePackage = withObject "Package" $ \o -> do
+    name <- PackageName <$> o .: "name"
+    version <- PackageVersion <$> o .: "version"
+    created <- o .: "created_at" >>= decodeTime
+    pure PackageEntry {name, version, created}
+
+
+-- | The account's quota (@GET /user/quota@): @used.size.assets.packages.all@,
+-- and every rule of its groups (@groups[].rules[]@: @limit@, @subjects@).
+decodeQuota :: Value -> Parser Quota
+decodeQuota = withObject "QuotaInfo" $ \o -> do
+    used <- o .: "used"
+    packagesUsed <-
+        withObject "QuotaUsed" (.: "size") used
+            >>= withObject "QuotaUsedSize" (.: "assets")
+            >>= withObject "QuotaUsedSizeAssets" (.: "packages")
+            >>= withObject "QuotaUsedSizeAssetsPackages" (\p -> p .: "all" >>= natural "all")
+    groups <- nullableList o "groups" $ withObject "QuotaGroup" $ \g -> nullableList g "rules" decodeRule
+    pure Quota {packagesUsed, limits = concat groups}
+  where
+    decodeRule = withObject "QuotaRuleInfo" $ \r -> do
+        limit <- r .: "limit"
+        subjects <- nullableList r "subjects" Aeson.parseJSON
+        pure QuotaLimit {limit, subjects}
 
 
 -- | A time in the forge's RFC 3339 form.

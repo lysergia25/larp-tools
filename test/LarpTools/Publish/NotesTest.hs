@@ -199,4 +199,5 @@ sampleRendering =
         , zipName = "z.zip"
         , exeSha = sha256Strict "exe"
         , officialZip = "larp-v1.2.6-linux-rc.1-linux-UPDATE.zip"
+        , tester = Nothing
         }

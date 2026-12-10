@@ -28,7 +28,7 @@ import LarpTools.Publish.Notes qualified as Notes
 import LarpTools.Publish.Package (Entry (..), PackageFacts (..), Source (..), checkListing, planPackage, toCrlf)
 import LarpTools.Publish.PlayList (Names (..))
 import LarpTools.Publish.PublicText (termProblems)
-import LarpTools.Publish.State (Inputs (..), Packaged (..), Play (..), Shaders (..), State (..), stateNames, stateTesting)
+import LarpTools.Publish.State (Inputs (..), Packaged (..), Play (..), Shaders (..), State (..), stateNames, stateTestBuild, stateTesting)
 import LarpTools.Publish.Types (PublishInput (..), PublishSettings (..))
 import LarpTools.Release.Spec (ReleaseSpec (..))
 import LarpTools.Repo (CommitInfo (..), commitInfo, showFile, treeFiles)
@@ -82,6 +82,7 @@ stepPackage input = do
                 , zipName = names.zipName
                 , exeSha = exe
                 , officialZip
+                , tester = stateTestBuild state
                 }
         build = Notes.buildTxt rendering
     install <- refuseLeft $ first describeNotesError $ Notes.installText rendering

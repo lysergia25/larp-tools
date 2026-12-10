@@ -45,6 +45,7 @@ module LarpTools.Forge.Types
     , HttpMethod (..)
     , ApiPath
     , apiPath
+    , packagesPath
     , apiPathSegments
     , renderApiPath
     ) where
@@ -267,25 +268,51 @@ data HttpMethod
     | HttpPost
     | HttpPatch
     | HttpDelete
+    | HttpPut
     deriving stock (Eq, Show, Bounded, Enum)
 
 
--- | A path under the API root (@/api/v1@), as segments. It holds no host,
--- query or credentials, so it is safe in logs and errors.
-newtype ApiPath = ApiPath [Text]
+-- | A path on the forge, as segments: under the API root (@/api/v1@), or
+-- under the package registry's (@/api/packages@), where package files are
+-- uploaded and downloaded. It holds no host, query or credentials, so it
+-- is safe in logs and errors.
+data ApiPath = ApiPath ApiRoot [Text]
     deriving stock (Eq, Show)
 
 
--- | A path from its segments, such as @["repos", "larpcity", "larp"]@.
+-- | Which root a path is under.
+data ApiRoot
+    = V1Root
+    | PackagesRoot
+    deriving stock (Eq, Show)
+
+
+-- | A path under @/api/v1@ from its segments, such as
+-- @["repos", "larpcity", "larp"]@.
 apiPath :: [Text] -> ApiPath
-apiPath = ApiPath
+apiPath = ApiPath V1Root
 
 
--- | The segments, for building a request.
+-- | A path under @/api/packages@ from its segments, such as
+-- @["owner", "generic", "name", "version", "file.zip"]@.
+packagesPath :: [Text] -> ApiPath
+packagesPath = ApiPath PackagesRoot
+
+
+-- | Every segment from the host's root, for building a request.
 apiPathSegments :: ApiPath -> [Text]
-apiPathSegments (ApiPath segments) = segments
+apiPathSegments (ApiPath root segments) = rootSegments root <> segments
+  where
+    rootSegments = \case
+        V1Root -> ["api", "v1"]
+        PackagesRoot -> ["api", "packages"]
 
 
--- | @/repos/larpcity/larp@.
+-- | @/repos/larpcity/larp@ for a path under the API root;
+-- @/api/packages/...@ for one under the registry's.
 renderApiPath :: ApiPath -> Text
-renderApiPath (ApiPath segments) = T.concat $ map ("/" <>) segments
+renderApiPath (ApiPath root segments) = T.concat $ map ("/" <>) $ prefix <> segments
+  where
+    prefix = case root of
+        V1Root -> []
+        PackagesRoot -> ["api", "packages"]

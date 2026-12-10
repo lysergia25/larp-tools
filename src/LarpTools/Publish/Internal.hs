@@ -35,7 +35,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), throwE)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Effectful (Eff, (:>))
 import System.FilePath ((</>))
@@ -46,6 +46,8 @@ import Data.Text.Encoding qualified as TE
 import LarpTools.Archive (Archive, ArchiveFailure, describeArchiveFailure)
 import LarpTools.Files (FileFailure, Files, describeFileFailure, pathExists, readBytes, writeBytes)
 import LarpTools.Forge.Effect.Downloads (Downloads)
+import LarpTools.Forge.Effect.PackageWrites (PackageWrites)
+import LarpTools.Forge.Effect.Packages (Packages)
 import LarpTools.Forge.Effect.Pulls (Pulls)
 import LarpTools.Forge.Effect.Refs (Refs)
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites)
@@ -58,8 +60,9 @@ import LarpTools.Publish.Error (PublishError (..))
 import LarpTools.Publish.Facts (Facts, decodeFacts)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Publish.PublicText (ownWordProblems)
-import LarpTools.Publish.State (Play (..), State (..), UpdateOf (..), parseState, renderState)
+import LarpTools.Publish.State (Play (..), State (..), TesterOf (..), UpdateOf (..), parseState, renderState)
 import LarpTools.Publish.Step (Step (..))
+import LarpTools.Publish.Tester (testerNameText)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
 import LarpTools.Repo (Repo, RepoWrites)
 
@@ -74,6 +77,8 @@ type Steps es =
     , Refs :> es
     , Releases :> es
     , ReleaseWrites :> es
+    , Packages :> es
+    , PackageWrites :> es
     , Downloads :> es
     , Git :> es
     )
@@ -95,11 +100,19 @@ loadState input = do
     pure state
 
 
--- | This run's @--update@ and @--unplayed@ against the state: a later
--- step may say them only for a snapshot the check step made so, and push
--- and release (public) must say them for one.
+-- | This run's @--update@, @--unplayed@ and @--tester@ against the
+-- state: a later step may say them only for a snapshot the check step
+-- made so, and push and release (public) must say them for one; a test
+-- build's steps say its name, and only a test build is uploaded.
 flagRules :: Step -> PublishFlags -> State -> Either Text ()
 flagRules step flags state
+    | (testerNameText <$> flags.tester) /= (testerNameText . (.name) <$> state.tester) =
+        Left $ case state.tester of
+            Nothing -> "--tester, but the check step ran without it: this snapshot is for a release"
+            Just t -> "the check step made the test build " <> testerNameText t.name <> ": say --tester " <> testerNameText t.name <> " to every step"
+    | step == UploadStep && isNothing state.tester = Left "upload is a test build's step; this snapshot is for a release"
+    | step `elem` [NotesStep, PushStep, ReleaseStep] && isJust state.tester =
+        Left "a test build has no notes, push or release step: run upload"
     | flags.update && isNothing state.update = Left "--update, but the check step ran without it: this snapshot makes a new release"
     | Just u <- state.update
     , not flags.update

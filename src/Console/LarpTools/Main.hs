@@ -18,6 +18,7 @@ import Console.LarpTools.Command.Doctor qualified as Doctor
 import Console.LarpTools.Command.FetchBase qualified as FetchBase
 import Console.LarpTools.Command.LogRemoval qualified as LogRemoval
 import Console.LarpTools.Command.Mutate qualified as Mutate
+import Console.LarpTools.Command.Package qualified as Package
 import Console.LarpTools.Command.Publish qualified as Publish
 import Console.LarpTools.Command.PullOpen qualified as PullOpen
 import Console.LarpTools.Command.PullReady qualified as PullReady
@@ -55,6 +56,7 @@ dispatch Invocation {common, command} = case command of
     ReviewRequest options -> ReviewRequest.run common options
     ReviewDismiss options -> ReviewDismiss.run common options
     Publish options -> Publish.run common options
+    Package action -> Package.run common action
     LogRemoval options -> LogRemoval.run options
     ShaderInfo options -> ShaderInfo.run common options
     Mutate options -> Mutate.run common options

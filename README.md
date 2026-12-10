@@ -49,8 +49,20 @@ token.
   play build as a release on the fork, in steps (the checks, the inputs
   commit, the UPDATE zip, the notes, the push, the release); `all` runs
   them in order, and `--dry-run` stops short of the push and the
-  release. Needs the config's `[publish]` table and the host's
-  `fork-remote`.
+  release. A release also deletes the test builds its play holds. Needs
+  the config's `[publish]` table and the host's `fork-remote`.
+- `larp-tools publish --tester NAME [--play DIR] [--dry-run]
+  check|inputs|package|upload|all`: a test build instead of a release:
+  the installed build (any branch on top of play, built clean) packaged
+  as a release would be, its `BUILD.txt` and `INSTALL-UPDATE.txt`
+  headed `TEST BUILD (not a release)` with the branch and commit, and
+  uploaded as version `NAME-<commit's 12 digits>` of the fork owner's
+  generic package `larp-test`. No tag, branch or release is made. The
+  upload is downloaded again without the token and compared; the
+  download URL and the quota are printed.
+- `larp-tools package list` and `package rm [--dry-run] VERSION`: the
+  test builds in the fork owner's registry (with the quota), and
+  removing one (read back as gone).
 - `larp-tools log removal [--json] [--before SECS] PLAY_LOG`: read each
   host GPU device removal in a larp play log: the error and its HRESULT,
   how long the submitting thread was between submissions, the
@@ -97,7 +109,7 @@ token.
   ```
 
 - `larp-tools --help`, `larp-tools COMMAND --help` and, for the groups,
-  `larp-tools review|pr|release|log|shader --help` list the commands and every
+  `larp-tools review|pr|release|package|log|shader --help` list the commands and every
   option; `--version` works at every level. `--host ID` picks a
   configured host for one run.
 

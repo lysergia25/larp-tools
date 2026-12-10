@@ -23,6 +23,7 @@ extra-source-files:
     test/fixtures/issue-comments.json
     test/fixtures/issue.json
     test/fixtures/issues-updated.json
+    test/fixtures/package.json
     test/fixtures/playlog-removal.log
     test/fixtures/playlog-removal.txt
     test/fixtures/publish-56d-exzotik-BUILD.txt
@@ -37,6 +38,7 @@ extra-source-files:
     test/fixtures/pull-branch.json
     test/fixtures/pull-import.json
     test/fixtures/pull.diff
+    test/fixtures/quota.json
     test/fixtures/release.json
     test/fixtures/review-comments.json
     test/fixtures/reviews.json
@@ -66,6 +68,7 @@ library
       Console.LarpTools.Command.FetchBase
       Console.LarpTools.Command.LogRemoval
       Console.LarpTools.Command.Mutate
+      Console.LarpTools.Command.Package
       Console.LarpTools.Command.Publish
       Console.LarpTools.Command.PullOpen
       Console.LarpTools.Command.PullReady
@@ -99,6 +102,8 @@ library
       LarpTools.Forge.Effect.CommentWrites
       LarpTools.Forge.Effect.Downloads
       LarpTools.Forge.Effect.Issues
+      LarpTools.Forge.Effect.Packages
+      LarpTools.Forge.Effect.PackageWrites
       LarpTools.Forge.Effect.Pulls
       LarpTools.Forge.Effect.PullWrites
       LarpTools.Forge.Effect.Refs
@@ -116,6 +121,7 @@ library
       LarpTools.Forge.Http.Status
       LarpTools.Forge.Http.Transport
       LarpTools.Forge.Issue
+      LarpTools.Forge.Package
       LarpTools.Forge.Pull
       LarpTools.Forge.Release
       LarpTools.Forge.Review
@@ -164,6 +170,8 @@ library
       LarpTools.Publish.Steps.Package
       LarpTools.Publish.Steps.Push
       LarpTools.Publish.Steps.Release
+      LarpTools.Publish.Steps.Upload
+      LarpTools.Publish.Tester
       LarpTools.Publish.Types
       LarpTools.Pull.Draft
       LarpTools.Pull.Open
@@ -191,6 +199,7 @@ library
       LarpTools.Shader.Selection
       LarpTools.Shader.Settings
       LarpTools.Terminal
+      LarpTools.TestBuilds
       LarpTools.Watch
       LarpTools.Watch.State
   other-modules:
@@ -284,6 +293,7 @@ test-suite larp-tools-test
       LarpTools.Publish.NotesTest
       LarpTools.Publish.PlayListTest
       LarpTools.Publish.StepsTest
+      LarpTools.Publish.TesterTest
       LarpTools.PublishTest
       LarpTools.Pull.DraftTest
       LarpTools.Pull.OpenTest
@@ -302,6 +312,7 @@ test-suite larp-tools-test
       LarpTools.Shader.ProtocolTest
       LarpTools.Shader.RenderTest
       LarpTools.Shader.SettingsTest
+      LarpTools.TestBuildsTest
       LarpTools.WatchTest
       ModuleRulesTest
       Paths_larp_tools

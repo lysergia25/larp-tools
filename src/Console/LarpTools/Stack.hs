@@ -27,6 +27,7 @@ import LarpTools.Config.Token (Token, TokenError, TokenOrigin, describeTokenErro
 import LarpTools.Files (Files, runFilesIO)
 import LarpTools.Forge.Effect.Downloads (Downloads, runDownloadsHttp)
 import LarpTools.Forge.Effect.Issues (Issues, runIssuesHttp)
+import LarpTools.Forge.Effect.Packages (Packages, runPackagesHttp)
 import LarpTools.Forge.Effect.Pulls (Pulls, runPullsHttp)
 import LarpTools.Forge.Effect.Refs (Refs, runRefsHttp)
 import LarpTools.Forge.Effect.Releases (Releases, runReleasesHttp)
@@ -40,7 +41,7 @@ import LarpTools.Log (Log, Verbosity, runLogStderr)
 
 
 -- | Every read effect of the forge, the local files and git, the log.
-type ForgeStack = '[Server, Pulls, Issues, Timeline, Reviews, Refs, Releases, Downloads, Files, Git, Log, IOE]
+type ForgeStack = '[Server, Pulls, Issues, Timeline, Reviews, Refs, Releases, Packages, Downloads, Files, Git, Log, IOE]
 
 
 -- | Run a command's effects on the host through the client. Git runs
@@ -52,6 +53,7 @@ runForge verbosity host client =
         . runGitProcess [host.tokenEnv]
         . runFilesIO
         . runDownloadsHttp client
+        . runPackagesHttp client
         . runReleasesHttp client
         . runRefsHttp client
         . runReviewsHttp client
