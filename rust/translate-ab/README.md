@@ -1,6 +1,6 @@
 # translate-ab
 
-Which shader programs does my change translate differently? `translate-ab` translates the
+Which shader programs does a change translate differently? `translate-ab` translates the
 title's shader file with a base and a head revision and tells you which programs emit different
 DXIL (how many bytes more or less), which no longer translate, and which newly do: the "DXIL byte
 delta" a `shader` PR needs, for both wave32 (NVIDIA, the default) and wave64 (AMD). With `--time`
@@ -79,17 +79,29 @@ Times in a cached pass are those of the run that made it.
 
 ## The translator it runs
 
-`translate-native` (`../adapters/translate-native`; a revision builds its own copy from
-`tools/translate-ab/src/bin/translate-native.rs`) is the translation half of
-`larp translate --list` as a plain program that builds on Linux and Windows: it reads the same
+`translate-native` (`../adapters/translate-native`; today a revision still builds its own copy
+from `tools/translate-ab/src/bin/translate-native.rs`, until the tool copies the adapter in) is
+larp's shader translation as a plain program that builds on Linux and Windows: it reads the same
 containers and runs the same `larp-shader` code with the same host profile
-(`LARP_HOST_MAX_WAVE`). Unlike `larp translate` it prints, per program, a `time` line and a
-`dxil <bytes> B <hash>` line, and takes `--only <file>` (the containers to translate); larp has
-neither. It does not replace shaders, validate, or create host pipelines, so a change to the
-replacement shaders alone (`shaders/`) shows no difference here. Compared with a `larp.exe`
-patched to print the same lines (not upstream's) under Wine on the title's shader file, every
-emitted program had the same size and hash, and the failures were the same. Keep
-it in step with `apps/larp/src/translate.rs` when that changes what is translated.
+(`LARP_HOST_MAX_WAVE`). It prints, per program, a `time` line and a `dxil <bytes> B <hash>`
+line, and takes `--only <file>` (the containers to translate).
+
+By default it translates as the game does: `emit::translate` on each container, as larp-gpu's
+shader cache calls it, with every retry that function makes. On a 64-lane host (`--host amd`)
+that includes the game's second try with the 32-lane forms for a program the 64-lane forms
+refuse, so a wave64 report lists what the game refuses, not what one pass of the stages does.
+On a revision whose `emit::translate` has no such retry, it reports what that revision's game
+does. `--direct` translates as `larp translate --list` does instead: each program stage by
+stage, which names the stage a program stopped at (`emit: ...`, `resources: ...`) and counts IR
+instructions, but without the game's retries. The two count differently: by default "programs
+translated" is the programs that emitted, with `--direct` those whose IR was built. Compare
+passes of one route only.
+
+It does not replace shaders, validate, or create host pipelines, so a change to the replacement
+shaders alone (`shaders/`) shows no difference here. Compared with a `larp.exe` patched to print
+the same lines (not upstream's) under Wine on the title's shader file, every program the direct
+route emitted had the same size and hash, and the failures were the same. Keep the direct route
+in step with `apps/larp/src/translate.rs` when that changes what is translated.
 
 Why not `larp.exe` itself: under Wine its allocations serialize on the process heap (a full pass
 used about 6 of 32 cores and took 821 s; natively 135 s). Timings from `translate-native` are
@@ -117,14 +129,20 @@ the timed runs (default 4: fewer threads steady the times of single programs).
 
 Each run puts its worktrees, builds and files in a new folder of its own,
 `translate-ab-<pid>-<nanoseconds>` in `--work` (default: the temp folder), which it names on
-start and removes whole at the end; nothing else in `--work` is touched. With `--keep` and
-`--work`, it uses `--work` itself and removes nothing, so the next such run builds incrementally.
+start and removes whole at the end, also when it stops early; nothing else in `--work` is
+touched. With `--keep` and `--work`, it uses `--work` itself and removes nothing, so the next
+such run builds incrementally. It takes that folder only if it is empty or an earlier `--keep`
+run of translate-ab took it (it leaves a `.translate-ab-work` file there): a folder holding
+anything else is refused, so the tool never writes over your files. A worktree folder there that
+is no longer a worktree (after `git worktree prune`, say) stops the run rather than being checked
+out, since git would act on the checkout around it.
 Ctrl-C and `kill` end the builds and runs the tool started and remove its worktrees and folder
 (Unix). A second Ctrl-C, a `kill -9`, or any stop on Windows leaves them: delete the folder it
 named and run `git worktree prune`.
 
 The cache keeps the 20 passes and the 20 executables used last and removes older ones; delete the
-folder to empty it.
+folder to empty it. It removes only folders it wrote (named by the digest of the key file in
+them), so a folder of yours in `--cache` stays.
 
 `translate-native` builds for Windows (`cargo xwin build --target x86_64-pc-windows-msvc`), and
 the Windows `translate-native.exe`, run under Wine from the Linux tool with
