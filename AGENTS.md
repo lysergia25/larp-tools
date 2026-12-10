@@ -71,7 +71,7 @@ at every level:
 
 - Layer 1, IO wiring: the effects' real interpreters (`run*Http` over
   `LarpTools.Forge.Http`, `runGitProcess`, `runFilesIO`, `runLogStderr`),
-  clock access, config and spec loading, and `Console.LarpTools.Main`.
+  clock access, config and spec loading, and `Console.LarpTools.*`.
   Thin: no decisions.
 - Layer 2, capabilities: the effects in `LarpTools.Forge.Effect.*`, `Git`,
   `Files` and `Log`, the mockable interface commands are written against.
@@ -105,14 +105,25 @@ at every level:
 
 ## Architecture, top down
 
-- `Console.LarpTools.Main`: parse the command line (`LarpTools.Cli`); `log
-  removal` runs at once (it reads no config), `shader info` and `mutate`
-  read the config only if there is one; otherwise load
-  the config (`LarpTools.Config`), select the host (`selectHost`: `--host`
-  or `default-host`; an unknown id lists the known ones), read that host's
-  token, build the real interpreters, run the command, print, exit (0 ok,
-  1 a check or the command failed, 2 usage or config error; each command's
-  own codes come from a total function over its error type).
+- `Console.LarpTools.Main`: parse the command line (`LarpTools.Cli`) and
+  hand the invocation to its command's runner, a dispatch table and
+  nothing else.
+- `Console.LarpTools.Command.<Command>`: one runner per command. `log
+  removal` reads no config; `shader info` and `mutate` read the config
+  only if there is one (`Console.LarpTools.Setup.optionalConfig`); the
+  forge commands load it and select the host (`Setup.forHost`:
+  `selectHost`, `--host` or `default-host`; an unknown id lists the known
+  ones), read their input files, get a client (`Console.LarpTools.Stack`:
+  `readClient`, or `writeClient`, which needs the token unless the run is
+  dry), run the command under `runForge`, print, and exit
+  (`Console.LarpTools.Exit`: 0 ok, 1 a check or the command failed, 2
+  usage or config error; each command's own codes come from a total
+  function over its error type).
+- `Console.LarpTools.Stack.runForge` is the one place a forge command's
+  effects get their interpreters: every read effect, `Files`, `Git` and
+  `Log`. A command's own constraints still limit it to what it asks for;
+  each write effect stays with its runner, which picks the sending or the
+  refusing interpreter (`--dry-run`).
 - Commands are functions over effects. `LarpTools.Doctor.doctor` needs
   `Server` and `Git` and nothing else, so it cannot touch pulls, reviews or
   releases. Commands return typed reports; rendering is a separate pure
@@ -252,7 +263,7 @@ digits, COMMENTS the script's JSON array (`path`, `line`, `side`
   parsed at a head, and it carries that head; `stillAt` refuses to write
   when the pull request's head is not the positions' head.
 - `--dry-run` runs every check and prints the two requests it would send;
-  Main runs it with `runReviewWritesRefused`, so it cannot write.
+  its runner gives it `runReviewWritesRefused`, so it cannot write.
 - Privacy terms are config (`[review] privacy-terms`), never source: the
   repository is public. `--allow TERM` lets one configured term through,
   spelled as configured (the script's `POST_REVIEW_ALLOW` named a regex).
@@ -445,7 +456,7 @@ host's `fork-remote` and `number-shift`.
   `judgeInstall`, `baseRelease`, `matchList`, `planChanges`,
   `planPackage`, `checkListing`, the renderers), then carries out.
   `--dry-run` runs every step, but push and release print what they
-  would do; Main gives it write interpreters that refuse pushes and
+  would do; its runner gives it write interpreters that refuse pushes and
   release writes.
 - The facts (`Publish.Facts`, also `facts.json`) are typed: the change
   list (an upstream branch at a commit with its count; a pull request
@@ -680,8 +691,8 @@ cabal data file
   turns into the options), listed under its group in `program`; a row in
   `CliTest`'s parse table and the round trip's `render`; a module
   `LarpTools.<Command>` with a function over the effects it needs and a
-  typed result, a case in `Console.LarpTools.Main`, and tests on the
-  fakes. A group (`group`) has `--help` and `--version` like a command.
+  typed result, a runner `Console.LarpTools.Command.<Command>` and its
+  line in `Console.LarpTools.Main`'s dispatch, and tests on the fakes. A group (`group`) has `--help` and `--version` like a command.
 - An endpoint: a constructor in the effect's GADT, its smart constructor,
   the case in the real interpreter (path from `repoSegments`, `getOne` or
   `getPages`), a decoder in `LarpTools.Forge.Wire` with a fixture in

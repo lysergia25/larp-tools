@@ -58,6 +58,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TE
 
+import LarpTools.Body (normalizeBody)
 import LarpTools.Forge.Effect.PullWrites (PullWrites, createPull, editPullTitle)
 import LarpTools.Forge.Effect.Pulls (Pulls, getPull, listPulls)
 import LarpTools.Forge.Effect.Refs (Refs, getBranchCommit)
@@ -85,7 +86,6 @@ import LarpTools.Forge.Types
 import LarpTools.Forge.Wire (encodeNewPull, encodeTitleEdit)
 import LarpTools.Forge.WriteFailure (WriteFailure, classifyWrite, describeWriteFailure, writeExitCode)
 import LarpTools.Pull.Draft (draftTitle, hasDraftPrefix, readyTitle)
-import LarpTools.Review.Post (normalizeBody)
 import LarpTools.Review.Privacy (PrivacyHit, Term, describeHit, scan, scanTitle)
 import LarpTools.Review.Wrap (WrappedLine, describeWrapped, wrappedLines)
 

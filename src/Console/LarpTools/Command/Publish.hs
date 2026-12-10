@@ -1,0 +1,100 @@
+{- | @larp-tools publish@ on the host's fork: the settings from the
+config's @[publish]@ table, the host and the flags; then the step. A dry
+run cannot push or write a release (both write interpreters refuse).
+-}
+module Console.LarpTools.Command.Publish
+    ( run
+    ) where
+
+import Control.Applicative ((<|>))
+import Data.Foldable (for_)
+import Data.Time (getCurrentTime)
+import Data.Version (showVersion)
+import Effectful (Eff, IOE, (:>))
+import Paths_larp_tools (version)
+import System.Directory (getCurrentDirectory)
+import System.FilePath ((</>))
+
+import Data.Text qualified as T
+import Data.Text.IO qualified as T
+
+import Console.LarpTools.Exit (failCommandOnce, usageError)
+import Console.LarpTools.Setup (HostRun (..), forHost, loadReleaseSpec)
+import Console.LarpTools.Stack (clientFor, hostToken, runForge)
+import LarpTools.Archive (runArchiveProcess)
+import LarpTools.Cli.Types (Common, PublishOptions (..))
+import LarpTools.Config (Config (..), HostConfig (..), PublishConfig (..), Repos (..))
+import LarpTools.Config.Token (gitAuth)
+import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites, runReleaseWritesHttp, runReleaseWritesRefused)
+import LarpTools.Forge.Types (HostId (..), Login (..), renderBaseUrl)
+import LarpTools.Log (Log)
+import LarpTools.Publish (PublishFlags (..), PublishInput (..), PublishSettings (..), describePublishError, publishExitCode, runPublish)
+import LarpTools.Publish.Markup (Site (..))
+import LarpTools.Repo (Pushes (..), runRepoProcess, runRepoWritesProcess)
+
+
+-- | Run a @publish@ step (or all) on the selected host.
+run :: Common -> PublishOptions -> IO ()
+run common options = do
+    setting <- forHost common
+    let host = setting.host
+    pc <- maybe (usageError "publish: the config has no [publish] table (see config.example.toml)") pure setting.config.publish
+    remote <- maybe (usageError $ "publish: host " <> host.hostId.unHostId <> " has no fork-remote (the local checkout's git remote of its fork)") pure host.forkRemote
+    spec <- loadReleaseSpec "publish: "
+    cwd <- getCurrentDirectory
+    out <- case options.out <|> pc.out of
+        Just dir -> pure $ cwd </> dir
+        Nothing -> usageError "publish: give --out DIR or [publish] out"
+    found <- hostToken host
+    let token = either (const Nothing) (Just . fst) found
+        web = T.dropWhileEnd (== '/') $ renderBaseUrl host.baseUrl
+        settings =
+            PublishSettings
+                { site = Site {web, upstream = host.repos.upstream, fork = host.repos.fork, shift = host.numberShift}
+                , baseUrl = host.baseUrl
+                , hostId = host.hostId
+                , agent = host.userAgent
+                , gitUser = host.gitUser
+                , forkRemote = remote
+                , pushAuth = gitAuth web host.gitUser.unLogin <$> token
+                , repo = pc.checkout
+                , out
+                , listFile = maybe pc.playList (cwd </>) options.list
+                , templateFile = pc.installTemplate
+                , switchesFile = pc.switches
+                , playDir = (cwd </>) <$> (options.play <|> pc.playedInstall)
+                , playBranch = pc.playBranch
+                , owner = pc.branchOwner
+                , terms = pc.publicTextTerms
+                , baseZip = (cwd </>) <$> options.baseZip
+                , toolVersion = T.pack $ showVersion version
+                , spec
+                }
+    client <- clientFor host token
+    now <- getCurrentTime
+    let input =
+            PublishInput
+                { step = options.step
+                , flags =
+                    PublishFlags
+                        { unplayed = options.unplayed
+                        , update = options.update
+                        , lead = (cwd </>) <$> options.lead
+                        , time = options.snapshotTime
+                        , dryRun = options.dryRun
+                        }
+                , settings
+                , now
+                }
+        pushes = if options.dryRun then PushesRefused else PushesSent
+        releaseWrites :: (IOE :> es, Log :> es) => Eff (ReleaseWrites : es) a -> Eff es a
+        releaseWrites = if options.dryRun then runReleaseWritesRefused else runReleaseWritesHttp client
+    (printed, failure) <-
+        runForge setting.verbosity host client
+            . runArchiveProcess
+            . runRepoWritesProcess pushes pc.checkout [host.tokenEnv]
+            . runRepoProcess pc.checkout [host.tokenEnv]
+            . releaseWrites
+            $ runPublish input
+    T.putStr $ T.unlines printed
+    for_ failure $ \e -> failCommandOnce "publish" (describePublishError settings e) (publishExitCode e)

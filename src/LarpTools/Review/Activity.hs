@@ -8,13 +8,14 @@ module LarpTools.Review.Activity
     , reviewsToRead
     , unreadActivity
     , describeActivity
+    , floorSeconds
     ) where
 
 import Data.Foldable (toList)
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Text (Text)
-import Data.Time (UTCTime)
+import Data.Time (UTCTime (..))
 
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
@@ -83,3 +84,9 @@ describeActivity what items =
     excerpt t =
         let one = T.unwords $ T.words t
          in if T.length one > 200 then T.take 200 one <> "..." else one
+
+
+-- | A file time to whole seconds, as the forge's times are: a body's
+-- modification time compared with others' activity.
+floorSeconds :: UTCTime -> UTCTime
+floorSeconds t = t {utctDayTime = fromInteger $ floor $ utctDayTime t}

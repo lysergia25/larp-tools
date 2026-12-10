@@ -47,6 +47,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TE
 
+import LarpTools.Body (normalizeBody)
 import LarpTools.Forge.Effect.CommentWrites (CommentWrites, createComment)
 import LarpTools.Forge.Effect.Issues (Issues, getIssueComment, getThread, listIssueComments)
 import LarpTools.Forge.Effect.Reviews (Reviews, listReviewComments, listReviews)
@@ -58,7 +59,6 @@ import LarpTools.Forge.Types (ForgeNumber (..), Login (..), RepoRef, renderRepoR
 import LarpTools.Forge.Wire (encodeNewComment)
 import LarpTools.Forge.WriteFailure (WriteFailure, classifyWrite, describeWriteFailure, writeExitCode)
 import LarpTools.Review.Activity (ActivityItem, activityItems, describeActivity, reviewsToRead, unreadActivity)
-import LarpTools.Review.Post (normalizeBody)
 import LarpTools.Review.Privacy (PrivacyHit, Term, describeHit, scan)
 import LarpTools.Review.Wrap (WrappedLine, describeWrapped, wrappedLines)
 

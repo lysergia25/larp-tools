@@ -26,6 +26,7 @@ module LarpTools.Config
     , defaultConfigPath
     , loadConfig
     , parseConfig
+    , requirePrivacyTerms
     , ConfigError (..)
     , describeConfigError
     ) where
@@ -270,6 +271,8 @@ data ConfigError
       ConfigInvalid FilePath [Text]
     | -- | @--host@ named no configured host: the name, then the known ones.
       UnknownHost HostId [HostId]
+    | -- | A command that posts text needs @[review] privacy-terms@.
+      NoPrivacyTerms
     deriving stock (Eq, Show)
 
 
@@ -284,6 +287,12 @@ describeConfigError = \case
             <> wanted.unHostId
             <> " in the config; known hosts: "
             <> T.intercalate ", " (map (.unHostId) known)
+    NoPrivacyTerms -> "the config has no [review] privacy-terms"
+
+
+-- | The privacy terms every text the tool posts is scanned for.
+requirePrivacyTerms :: Config -> Either ConfigError (NonEmpty Term)
+requirePrivacyTerms config = maybe (Left NoPrivacyTerms) (Right . (.privacyTerms)) config.review
 
 
 -- | Read and validate the file.

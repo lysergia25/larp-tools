@@ -31,9 +31,10 @@ import LarpTools.Cpu.CoreChoice (CoreChoice (..))
 import LarpTools.Shader.Info (InfoInput (..), InfoReport, shaderInfo)
 import LarpTools.Shader.InfoTest (FakeAdapter (..), FakeRun (..), exampleHello, fakeProgram, fakeWorld, hashOf, runFakes, sha)
 import LarpTools.Shader.Protocol (Count (..), LoopFact (..), Loops (..), ProgramInfo (..), Replaced (..), RuleHit (..), Stage (..))
-import LarpTools.Shader.Render (fitLine, infoJson, renderInfo, showCount)
+import LarpTools.Shader.Render (infoJson, renderInfo, showCount)
 import LarpTools.Shader.Selection (Selection (..))
 import LarpTools.Shader.Settings (noOverrides, resolveSettings)
+import LarpTools.Terminal (fitLine)
 
 
 -- | The fakes' world, with names, rules, a replacement and the budget.

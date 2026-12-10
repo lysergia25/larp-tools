@@ -61,8 +61,26 @@ data-files:
 
 library
   exposed-modules:
+      Console.LarpTools.Command.Comment
+      Console.LarpTools.Command.Doctor
+      Console.LarpTools.Command.FetchBase
+      Console.LarpTools.Command.LogRemoval
+      Console.LarpTools.Command.Mutate
+      Console.LarpTools.Command.Publish
+      Console.LarpTools.Command.PullOpen
+      Console.LarpTools.Command.PullReady
+      Console.LarpTools.Command.Release
+      Console.LarpTools.Command.ReviewDismiss
+      Console.LarpTools.Command.ReviewPost
+      Console.LarpTools.Command.ReviewRequest
+      Console.LarpTools.Command.ShaderInfo
+      Console.LarpTools.Command.Watch
+      Console.LarpTools.Exit
       Console.LarpTools.Main
+      Console.LarpTools.Setup
+      Console.LarpTools.Stack
       LarpTools.Archive
+      LarpTools.Body
       LarpTools.Cli
       LarpTools.Cli.Internal.Node
       LarpTools.Cli.Internal.Value
@@ -155,6 +173,7 @@ library
       LarpTools.Shader.Render
       LarpTools.Shader.Selection
       LarpTools.Shader.Settings
+      LarpTools.Terminal
       LarpTools.Watch
       LarpTools.Watch.State
   other-modules:

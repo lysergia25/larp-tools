@@ -32,6 +32,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertRight)
+import LarpTools.Body (normalizeBody)
 import LarpTools.Build (fullSha, issueComment, lineComment, minutes, pull, reviewBy, upstream, utc)
 import LarpTools.Fake
     ( FakeCall (..)
@@ -66,24 +67,7 @@ import LarpTools.Forge.Review
 import LarpTools.Forge.Types (ForgeNumber (..), Login (..), Sha, ShaPrefix, apiPath, mkShaPrefix, renderSha)
 import LarpTools.Review.Comments (DraftComment (..), parseComments)
 import LarpTools.Review.Diff (CommentTarget (..), NotInDiff (..), Side (..))
-import LarpTools.Review.Post
-    ( ActivityItem (..)
-    , Mismatch (..)
-    , Plan (..)
-    , PostInput (..)
-    , PostOutcome (..)
-    , PostReviewError (..)
-    , Stage (..)
-    , activityItems
-    , compareReadBack
-    , compareSubmitted
-    , describePostReviewError
-    , newerActivity
-    , normalizeBody
-    , postExitCode
-    , postReview
-    , renderOutcome
-    )
+import LarpTools.Review.Post (ActivityItem (..), Mismatch (..), Plan (..), PostInput (..), PostOutcome (..), PostReviewError (..), Stage (..), activityItems, compareReadBack, compareSubmitted, describePostReviewError, newerActivity, postExitCode, postReview, renderOutcome)
 import LarpTools.Review.Privacy (Term, describeHit, mkTerm, scan, withoutTerm)
 
 

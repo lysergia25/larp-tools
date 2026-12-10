@@ -38,7 +38,7 @@ import LarpTools.Mutate.Verdict
     , renderVerdict
     , verdictsExitCode
     )
-import LarpTools.Shader.Render (fitLine)
+import LarpTools.Terminal (fitLine)
 
 
 -- | The outcome as text, every line at most 80 columns of printable

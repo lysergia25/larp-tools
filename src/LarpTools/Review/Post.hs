@@ -30,8 +30,6 @@ module LarpTools.Review.Post
     , stillAt
     , compareReadBack
     , compareSubmitted
-    , normalizeBody
-    , usableBody
 
       -- * Errors
     , PostReviewError (..)
@@ -61,6 +59,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TE
 
+import LarpTools.Body (normalizeBody)
 import LarpTools.Forge.Effect.Issues (Issues, listIssueComments)
 import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull)
 import LarpTools.Forge.Effect.ReviewWrites (ReviewWrites, createPendingReview, submitReview)
@@ -339,27 +338,6 @@ compareSubmitted plan review =
 
 bodyMismatch :: Plan -> Review -> [Mismatch]
 bodyMismatch plan review = [BodyDiffers review.body | normalizeBody review.body /= normalizeBody plan.review.body]
-
-
--- | A body file's text, if it has something to post.
-usableBody :: Text -> Maybe Text
-usableBody text
-    | T.null (T.strip text) = Nothing
-    | otherwise = Just text
-
-
--- | Text as compared after a round trip: no carriage returns, no trailing
--- spaces on a line, no blank lines at either end.
-normalizeBody :: Text -> Text
-normalizeBody =
-    T.intercalate "\n"
-        . dropEndWhile T.null
-        . dropWhile T.null
-        . map T.stripEnd
-        . T.splitOn "\n"
-        . T.replace "\r" ""
-  where
-    dropEndWhile p = reverse . dropWhile p . reverse
 
 
 -- | Why nothing was posted, or why what was posted needs a person.
