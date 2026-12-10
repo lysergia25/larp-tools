@@ -108,6 +108,33 @@ at every level:
 
 ## Module rules
 
+A module is one idea behind a narrow interface. The rules, each with
+what checks it:
+
+- Dependency direction: `LarpTools.*` (capabilities and logic) never
+  imports `Console.*` (the app layer: wiring, setup, exit). `.hlint.yaml`
+  fences `Console.**` to itself and the executable's Main.
+- Main is a dispatch table: `Console.LarpTools.Main` parses the command
+  line and hands each `Command` to its runner, nothing else.
+  `ModuleRulesTest` fails when it passes 150 lines or imports any of
+  this package's modules but the runners (`Console.LarpTools.Command.*`),
+  `Console.LarpTools.Exit`, `LarpTools.Cli` and `LarpTools.Cli.Types`.
+- One runner per command (`Console.LarpTools.Command.<Command>`): it
+  reads what its command needs (`Console.LarpTools.Setup`), runs it under
+  the one stack builder (`Console.LarpTools.Stack.runForge`; never a copy
+  of the interpreter wiring), prints and exits (`Console.LarpTools.Exit`).
+- Types in small modules, parsed once: a value with rules (a hash, a
+  CPU set, a step, an asset kind, a review event, a config's terms) gets
+  a module of its own with its smart constructor or parser beside it
+  (`LarpTools.Cli.Types`, `Cpu.CoreChoice`, `Publish.Step`,
+  `Shader.ProgramHash`, `Shader.Selection`, `Release.AssetKind`), so an
+  importer pulls in the type, not an implementation; the rest of the code
+  takes the parsed type. A closed set is a type, never a string.
+- A function tied to one type lives beside it (`parseReviewEvent` in
+  `Forge.Review`, `floorSeconds` in `Review.Activity`,
+  `requirePrivacyTerms` in `Config`); a helper two commands share gets a
+  module of its own (`LarpTools.Body`, `LarpTools.Terminal`), never an
+  import of one command by another.
 - An implementation detail several modules of X share goes in
   `X.Internal` (or `X.Internal.*`), which only X and X's own modules
   import. `.hlint.yaml` fences each one (the flake's hlint check enforces
@@ -116,8 +143,15 @@ at every level:
   values flags take) and `LarpTools.Publish.Internal` (the step monad
   and helpers; `.Base`, the played install and the base zip as check and
   package read them; `.Snapshot`, the snapshot's branch and tag).
-- `Console.*` is the app layer: only itself and the executable import it
-  (fenced too); `LarpTools.*` never does.
+- Explicit export lists that expose only the module's purpose (GHC's
+  `-Wmissing-export-lists`), explicit import lists (or qualified ones),
+  every export documented, a short module header; a module reads
+  top-down (the entry first, then what it uses).
+- Large modules split by what their parts are about, not by size alone:
+  `LarpTools.Cli.*` by command group, `LarpTools.Publish.Steps.*` by
+  step.
+- Each function asks for the effects it uses and no more (its
+  constraints); a new abstraction names its consumers when it is added.
 
 ## Architecture, top down
 

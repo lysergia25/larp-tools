@@ -14,7 +14,7 @@ import Data.Foldable (toList)
 import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
-import Data.Time (UTCTime)
+import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, runEff, runPureEff)
 import Effectful.State.Static.Local (State)
 import Network.HTTP.Types (status200, status404, status503)
@@ -65,6 +65,7 @@ import LarpTools.Forge.Review
     , ReviewState (..)
     )
 import LarpTools.Forge.Types (ForgeNumber (..), Login (..), Sha, ShaPrefix, apiPath, mkShaPrefix, renderSha)
+import LarpTools.Review.Activity (floorSeconds)
 import LarpTools.Review.Comments (DraftComment (..), parseComments)
 import LarpTools.Review.Diff (CommentTarget (..), NotInDiff (..), Side (..))
 import LarpTools.Review.Post (ActivityItem (..), Mismatch (..), Plan (..), PostInput (..), PostOutcome (..), PostReviewError (..), Stage (..), activityItems, compareReadBack, compareSubmitted, describePostReviewError, newerActivity, postExitCode, postReview, renderOutcome)
@@ -108,6 +109,9 @@ decisions =
                 request = (reviewBy 2 "carol" ReviewRequested Nothing (utc 10 6)) {stale = False}
                 submitted = reviewBy 3 "dave" Commented (Just headSha) (utc 10 7)
             map (.author) (activityItems [] [pending, request, submitted] []) @?= [Login "dave"]
+        , testCase "a body file's time counts in whole seconds, as the forge's do" $ do
+            floorSeconds (UTCTime (fromGregorian 2026 12 10) 61.9) @?= UTCTime (fromGregorian 2026 12 10) 61
+            floorSeconds (UTCTime (fromGregorian 2026 12 10) 61) @?= UTCTime (fromGregorian 2026 12 10) 61
         , testCase "a round trip's carriage returns, trailing spaces and end blank lines do not count" $ do
             normalizeBody "Looks fine.\r\n\r\nOne nit.  \r\n\r\n" @?= "Looks fine.\n\nOne nit."
             normalizeBody "a\rb" @?= "ab"

@@ -1,6 +1,8 @@
 {- | The module rules (AGENTS.md, "Module rules") as checks over the
 source tree: every @X.Internal@ module is fenced in @.hlint.yaml@ (which
-the flake's hlint check enforces).
+the flake's hlint check enforces), and the executable's Main stays a
+dispatch table: short, importing only the runners, the command line and
+the exit.
 -}
 module ModuleRulesTest
     ( tests
@@ -27,6 +29,17 @@ tests =
             modules <- sourceModules "src"
             config <- T.readFile ".hlint.yaml"
             unfenced modules config @?= []
+        , testCase "Main is a dispatch table" $ do
+            text <- T.readFile mainModule
+            mainProblems text @?= []
+        , testCase "a long Main, or one that imports a command's code, is found; a dispatch table passes" $ do
+            let table = T.unlines ["module Console.LarpTools.Main (run) where", "import Data.Text qualified as T", "import Console.LarpTools.Command.Watch qualified as Watch", "import Console.LarpTools.Exit (usageError)", "import LarpTools.Cli (parseArgs)", "import LarpTools.Cli.Types (Command (..))"]
+            mainProblems table @?= []
+            mainProblems (table <> T.unlines (replicate 150 "-- padding")) @?= ["Main has 156 lines, more than 150: move code to the runners"]
+            mainProblems (table <> "import LarpTools.Watch (watchOnce)\nimport Console.LarpTools.Stack (runForge)\n")
+                @?= [ "Main imports LarpTools.Watch: only runners (Console.LarpTools.Command.*), Console.LarpTools.Exit, LarpTools.Cli and LarpTools.Cli.Types"
+                    , "Main imports Console.LarpTools.Stack: only runners (Console.LarpTools.Command.*), Console.LarpTools.Exit, LarpTools.Cli and LarpTools.Cli.Types"
+                    ]
         , testCase "a missing or loosened fence is found; a fenced one passes" $ do
             let modules = ["A.B", "A.B.Internal", "A.B.Internal.C", "D.Internal.E", "F"]
                 fence = "    - {name: [A.B.Internal, A.B.Internal.**], within: [A.B, A.B.**]}\n"
@@ -56,6 +69,31 @@ unfenced modules config = [owner | owner <- owners, fence owner `notElem` fences
             <> owner
             <> ".**]}"
     unique = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+
+
+-- | The executable's Main.
+mainModule :: FilePath
+mainModule = "src/Console/LarpTools/Main.hs"
+
+
+-- | Why a Main is not a dispatch table: more than 150 lines, or an
+-- import of this package's modules other than the runners, the exit,
+-- and the command line.
+mainProblems :: Text -> [Text]
+mainProblems text =
+    ["Main has " <> T.pack (show size) <> " lines, more than 150: move code to the runners" | size > 150]
+        <> [ "Main imports " <> m <> ": only runners (Console.LarpTools.Command.*), Console.LarpTools.Exit, LarpTools.Cli and LarpTools.Cli.Types"
+           | m <- imported
+           , ours m
+           , not $ allowed m
+           ]
+  where
+    size = length $ T.lines text
+    imported = [T.takeWhile (\c -> c /= ' ' && c /= '(') rest | line <- T.lines text, Just rest <- [T.stripPrefix "import " line]]
+    ours m = any (`T.isPrefixOf` m) ["LarpTools.", "Console."] || m == "LarpTools"
+    allowed m =
+        "Console.LarpTools.Command." `T.isPrefixOf` m
+            || m `elem` ["Console.LarpTools.Exit", "LarpTools.Cli", "LarpTools.Cli.Types"]
 
 
 -- | X, for a module @X.Internal@ or @X.Internal.Y@.

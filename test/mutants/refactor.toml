@@ -1,0 +1,88 @@
+# The module refactor's moved and new code (the Watch retry, the transport
+# and input errors, the split command line and publish steps, the helpers
+# moved beside their types) against the suite.
+# Run from anywhere: larp-tools mutate test/mutants/refactor.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+[[mutant]]
+id = "no-retry-on-transport"
+file = "src/LarpTools/Watch.hs"
+from = "WatchApi (Network _ transport) -> transientTransport transport.problem"
+to = "WatchApi (Network _ transport) -> const False transport.problem"
+
+[[mutant]]
+id = "retries-never-reset"
+file = "src/LarpTools/Watch.hs"
+from = "waiting.pause >> go (Just $ conflictSet report) 0"
+to = "waiting.pause >> go (Just $ conflictSet report) retries"
+
+[[mutant]]
+id = "retry-cap-ten-minutes"
+file = "src/LarpTools/Watch.hs"
+from = "min (max waitSeconds 300)"
+to = "min (max waitSeconds 600)"
+
+[[mutant]]
+id = "dns-not-named"
+file = "src/LarpTools/Forge/Http/Transport.hs"
+from = "e.ioe_location = NameNotResolved reason"
+to = "e.ioe_location = OtherTransport reason"
+
+[[mutant]]
+id = "default-port-swapped"
+file = "src/LarpTools/Forge/Http/Transport.hs"
+from = "if Http.secure request then 443 else 80"
+to = "if Http.secure request then 80 else 443"
+
+[[mutant]]
+id = "missing-is-permission"
+file = "src/LarpTools/IOProblem.hs"
+from = "NoSuchThing -> Missing"
+to = "NoSuchThing -> NoPermission"
+
+[[mutant]]
+id = "empty-body-taken"
+file = "src/LarpTools/Input.hs"
+from = "maybe (Left $ InputEmpty file) Right . usableBody"
+to = "Right"
+
+[[mutant]]
+id = "dry-run-lost"
+file = "src/LarpTools/Cli/Threads.hs"
+from = "dryRun = d.postDryRun"
+to = "dryRun = False"
+
+[[mutant]]
+id = "doctor-both-scopes"
+file = "src/LarpTools/Cli/Check.hs"
+from = "(AllHosts, Just _) -> Left \"give --host or --all-hosts, not both\""
+to = "(AllHosts, Just _) -> Right $ Doctor scope"
+
+[[mutant]]
+id = "every-build-clean"
+file = "src/LarpTools/Publish/InstallBuild.hs"
+from = "buildState = if state == \"clean\" then Clean else Unclean state"
+to = "buildState = Clean"
+
+[[mutant]]
+id = "zip-commit-unread"
+file = "src/LarpTools/Publish/Internal/Base.hs"
+from = "T.stripPrefix \"Commit: \" l"
+to = "T.stripPrefix \"Commit:\" l"
+
+[[mutant]]
+id = "terms-always-missing"
+file = "src/LarpTools/Config.hs"
+from = "maybe (Left NoPrivacyTerms) (Right . (.privacyTerms)) config.review"
+to = "maybe (Left NoPrivacyTerms) (const $ Left NoPrivacyTerms) config.review"
+
+[[mutant]]
+id = "seconds-rounded-up"
+file = "src/LarpTools/Review/Activity.hs"
+from = "fromInteger $ floor $ utctDayTime t"
+to = "fromInteger $ ceiling $ utctDayTime t"

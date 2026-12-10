@@ -34,6 +34,7 @@ import LarpTools.Config
     , minimumSpacing
     , mkHosts
     , parseConfig
+    , requirePrivacyTerms
     , selectHost
     , spacingSeconds
     )
@@ -99,6 +100,14 @@ tests =
             withTerms <- assertRight $ parseConfig $ T.replace "# public-text-terms = [\"Private/\"]" "public-text-terms = [\"Private/\"]\nplay-branch = \"me/play\"" text
             fmap (map renderTerm . (.publicTextTerms)) withTerms.publish @?= Just ["Private/"]
             fmap (.playBranch) withTerms.publish @?= Just (BranchName "me/play")
+        , testCase "the privacy terms a posting command needs: the [review] table's, else an error that names it" $ do
+            text <- T.readFile "config.example.toml"
+            config <- assertRight $ parseConfig text
+            terms <- assertRight $ requirePrivacyTerms config
+            map renderTerm (toList terms) @?= ["Private/", "/home/", "Co-Authored-By", ".secret\\b"]
+            failure <- assertLeft $ requirePrivacyTerms config {review = Nothing}
+            failure @?= NoPrivacyTerms
+            assertContains "[review] privacy-terms" $ describeConfigError failure
         , testCase "both shapes at once are refused" $ do
             single <- T.readFile "test/fixtures/config-single-host.toml"
             errs <- assertLeft $ parseConfig $ single <> T.unlines ["[hosts.x]", "url = \"https://x.test\""]
