@@ -186,6 +186,12 @@ published = withFixture $ \fx -> do
     let real = dryFlags {dryRun = False}
     (_, e2, _, _) <- run fx w1 real ReleaseStep
     expectRefused "run the push step first" e2
+    -- notes.md edited by hand to notify someone: release refuses it.
+    good <- BS.readFile (fx.out </> "notes.md")
+    BS.writeFile (fx.out </> "notes.md") (good <> "thanks @someone\n")
+    (_, e2', _, _) <- run fx w1 dryFlags ReleaseStep
+    expectRefused "notes.md would notify upstream: contains @" e2'
+    BS.writeFile (fx.out </> "notes.md") good
     (printed, e3, w3, calls) <- runSteps fx w1 real [PushStep, ReleaseStep]
     e3 @?= Nothing
     tip <- tipOf fx
@@ -300,11 +306,18 @@ leadAndSwitches = withFixture $ \fx -> do
     e2 @?= Nothing
     BS.readFile (fx.out </> "notes.md") >>= assertNotContains "other" . TE.decodeUtf8
     -- A missing lead, a blank one, one that would notify: refused at inputs.
-    forM_ [("missing", Nothing, "--lead names no file"), ("blank", Just "\n  \n", "is blank"), ("notify", Just "see #12\n", "would notify upstream")] $ \(name, body, why) -> do
-        let path = fx.dir </> name
-        mapM_ (writeFile path) body
-        (_, e3, _, _) <- run fx (initialWorld fx) dryFlags {lead = Just path} InputsStep
-        expectRefused why e3
+    forM_
+        [ ("missing", Nothing, "--lead names no file")
+        , ("blank", Just "\n  \n", "is blank")
+        , ("notify", Just "see #12\n", "would notify upstream")
+        , ("game", Just "The game froze.\n", "the lead says \"game\"")
+        , ("person", Just "We fixed it.\n", "the lead speaks in the first person (We)")
+        ]
+        $ \(name, body, why) -> do
+            let path = fx.dir </> name
+            mapM_ (writeFile path) body
+            (_, e3, _, _) <- run fx (initialWorld fx) dryFlags {lead = Just path} InputsStep
+            expectRefused why e3
     -- A stale switch: its variable is not in play.
     writeFile fx.switches "undo 600 LARP_GONE=0 | the shadows\n"
     (_, e4, _, _) <- run fx (initialWorld fx) dryFlags InputsStep
