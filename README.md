@@ -49,8 +49,15 @@ token.
   them in order, and `--dry-run` stops short of the push and the
   release. Needs the config's `[publish]` table and the host's
   `fork-remote`.
+- `larp-tools log removal [--json] [--before SECS] PLAY_LOG`: read each
+  host GPU device removal in a larp play log: the error and its HRESULT,
+  how long the submitting thread was between submissions, the
+  submissions in flight, the stuck one (the oldest unfinished) with its
+  lists, programs and last noted commands, the last frame line, the
+  stall reports and the card times before the stop. Reads no config and
+  no forge; exits 3 when the log has no removal.
 - `larp-tools --help`, `larp-tools COMMAND --help` and, for the groups,
-  `larp-tools review|pr|release --help` list the commands and every
+  `larp-tools review|pr|release|log --help` list the commands and every
   option; `--version` works at every level. `--host ID` picks a
   configured host for one run.
 

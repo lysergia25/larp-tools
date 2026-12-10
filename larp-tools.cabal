@@ -23,6 +23,8 @@ extra-source-files:
     test/fixtures/issue-comments.json
     test/fixtures/issue.json
     test/fixtures/issues-updated.json
+    test/fixtures/playlog-removal.log
+    test/fixtures/playlog-removal.txt
     test/fixtures/publish-56d-exzotik-BUILD.txt
     test/fixtures/publish-56d-exzotik-INSTALL-UPDATE.txt
     test/fixtures/publish-56d-exzotik-notes.md
@@ -83,6 +85,13 @@ library
       LarpTools.Forge.WriteFailure
       LarpTools.Git
       LarpTools.Log
+      LarpTools.PlayLog
+      LarpTools.PlayLog.Json
+      LarpTools.PlayLog.Line
+      LarpTools.PlayLog.Parse
+      LarpTools.PlayLog.Removal
+      LarpTools.PlayLog.Render
+      LarpTools.PlayLog.Scan
       LarpTools.Publish
       LarpTools.Publish.Changes
       LarpTools.Publish.Facts
@@ -133,6 +142,7 @@ library
     , cmdargs >=0.10 && <1
     , containers <1
     , cryptohash-sha256 ==0.11.*
+    , deepseq >=1.4 && <2
     , directory <2
     , effectful-core >=2.6 && <3
     , filepath <2
@@ -187,6 +197,9 @@ test-suite larp-tools-test
       LarpTools.Forge.HttpTest
       LarpTools.Forge.WireTest
       LarpTools.GitTest
+      LarpTools.PlayLog.LineTest
+      LarpTools.PlayLog.RemovalTest
+      LarpTools.PlayLogTest
       LarpTools.Publish.ChangesTest
       LarpTools.Publish.GoldenTest
       LarpTools.Publish.MarkupTest
@@ -230,6 +243,7 @@ test-suite larp-tools-test
     , modern-uri
     , req
     , retry
+    , scientific
     , stm
     , tasty >=1.5 && <2
     , tasty-hedgehog >=1.4 && <2
@@ -239,6 +253,7 @@ test-suite larp-tools-test
     , time
     , transformers
     , typed-process
+    , vector
     , wai >=3.2 && <4
     , warp >=3.4 && <4
   default-language: GHC2024

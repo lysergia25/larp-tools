@@ -88,7 +88,8 @@ at every level:
 
 ## Architecture, top down
 
-- `Console.LarpTools.Main`: parse the command line (`LarpTools.Cli`), load
+- `Console.LarpTools.Main`: parse the command line (`LarpTools.Cli`); `log
+  removal` runs at once (it reads no config); otherwise load
   the config (`LarpTools.Config`), select the host (`selectHost`: `--host`
   or `default-host`; an unknown id lists the known ones), read that host's
   token, build the real interpreters, run the command, print, exit (0 ok,
@@ -112,8 +113,8 @@ at every level:
   token); plus `Git` (`LarpTools.Git`: a remote's HEAD, and in a local
   repository whether one commit is an ancestor of another and whether two
   trees match outside some paths), `Files` (`LarpTools.Files`: hash,
-  size, exists, move, remove, read, write, copy and list files, make and
-  remove folders) and `Log` (`LarpTools.Log`). Each has a real
+  size, exists, move, remove, read, fold a file's lines one at a time,
+  write, copy and list files, make and remove folders) and `Log` (`LarpTools.Log`). Each has a real
   interpreter (`run*Http`, `runGitProcess`, `runFilesIO`, `runLogStderr`)
   and a fake in `test/LarpTools/Fake.hs`. Publishing adds `Repo` and
   `RepoWrites` (`LarpTools.Repo`: one local checkout's history read, and
@@ -455,6 +456,54 @@ host's `fork-remote` and `number-shift`.
   public written, 2 usage or config, 5 pushed or released and not as
   planned (fix by hand).
 
+## log removal
+
+`LarpTools.PlayLog` (with `.Line`, `.Parse`, `.Scan`, `.Removal`,
+`.Render`, `.Json`). `larp-tools log removal [--json] [--before SECS]
+PLAY_LOG` reads each host GPU device removal in a larp play log. The one
+effect is `foldLines`; everything else is pure.
+
+- Lines (`.Line`): ANSI colour codes and a final carriage return go,
+  then a tracing line (`TIME LEVEL TARGET: MESSAGE`) or the loader's
+  `larp: host GPU failure: ...` echo becomes a typed `Event`, by larp's
+  own wording (`crates/larp-gpu/src`: `host.rs` the frame line, card
+  memory, flights, the removal's context and the failure; `cardzones.rs`
+  the card times; `stall.rs` the stall reports). Bytes are decoded only
+  for those messages. Only an ERROR line with `; device removed: ` is the
+  failure. Notes are the failure's `list I of N, of its K: COMMAND` parts;
+  other parts split at `; ` outside brackets.
+- The scan (`.Scan`) is a strict fold: it keeps the last frame line and
+  its memory line, the card-times lines within `--before` of the newest,
+  the stall reports since the last frame line, and each burst of removal
+  lines (opened by the first, closed by the next frame line or the end).
+  Events are taken in fully evaluated (`deepseq`): a lazily parsed value
+  keeps its whole line, which held 139 MB of a 117 MB log; forced, 4 MB.
+- The analysis (`.Removal.analyse`, per burst): `dedupe` keeps one of the
+  failure and its echo (the same text), of a flights line and of a
+  flight's list (by submission and list); the stuck submission is the
+  oldest unfinished, `finished + 1` from the context's counters, when a
+  flight has that number, else the oldest flight said (with a warning
+  when counters exist), never by line order (`chooseStuck`). The notes
+  number every list of the landing flights in run order; they are placed
+  only when the counts add up, and only the stuck one's are shown. The
+  stop is the context's time less its `for N ms`, else the last frame
+  line; the card times are the lines in the `--before` seconds up to it.
+  A burst without a failure or a context (a diagnostics build's
+  `unfinished` flights) is no removal.
+- Output: text (`.Render`) at most 80 columns of printable ASCII (the
+  owner's terminal font has little else): the failure, the submitting
+  thread, the flights, the stuck one's lists with their counts, passes
+  and noted commands, its programs once each grouped by the lists that
+  bind them, the last frame line, the stalls, and of the card times the
+  queues' totals, the twelve heaviest zones and the four that grew most
+  in the last seven lines. `--json` prints the whole typed result
+  (`removalsJson`).
+- Exits (`removalExitCode`): 0 found, 1 the log could not be read, 2
+  usage (`--config` and `--host` are refused), 3 no device removal found.
+- Tests: `test/fixtures/playlog-removal.log` is synthetic (larp's line
+  formats, invented values; testers' logs are private and never copied)
+  and `playlog-removal.txt` its golden report.
+
 ## The release spec
 
 `spec/releases.toml`, decoded by `LarpTools.Release.Spec` into closed
@@ -570,7 +619,8 @@ cabal data file
   fixture server records request bodies, so tests check POST payloads.
 - Fixtures are real replies (GET on the configured hosts) with their keys
   and shapes kept and every value made neutral: the repository is public,
-  so no real login, title, body or host appears in them. The one
+  so no real login, title, body or host appears in them; the play-log
+  fixtures are written from larp's line formats with invented values. The one
   exception is `publish-56d-*`: the 56d release's texts and inputs as
   published on both hosts (already public), kept whole for the goldens. `EffectsTest` runs each program
   through the real interpreter on a local server and through the fake, and

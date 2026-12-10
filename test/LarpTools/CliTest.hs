@@ -31,6 +31,7 @@ import LarpTools.Cli
     , DoctorScope (..)
     , FetchBaseOptions (..)
     , Invocation (..)
+    , LogRemovalOptions (..)
     , Parsed (..)
     , PublishOptions (..)
     , PullOpenOptions (..)
@@ -175,6 +176,9 @@ table =
             }
         )
     , (["pub", "-d", "release"], plain $ Publish publishDefaults {step = ReleaseStep, dryRun = True})
+    , (["log", "removal", "play.log"], plain $ LogRemoval $ LogRemovalOptions "play.log" False 30)
+    , (["log", "removal", "--json", "--before", "60", "/x/play.log"], plain $ LogRemoval $ LogRemovalOptions "/x/play.log" True 60)
+    , (["log", "rem", "--before=5", "-v", "p.log", "--json=no"], (plain $ LogRemoval $ LogRemovalOptions "p.log" False 5) {verbosity = Verbose})
     ]
   where
     plain = Invocation Nothing Nothing Quiet
@@ -200,7 +204,7 @@ helpTests =
     , flag <- ["--help", "-?", "--version"]
     ]
         <> [ testCase "a group's help lists its commands; a command's help its flags" $ do
-                forM_ [(["review"], ["post", "request", "dismiss"]), (["pr"], ["open", "ready"]), (["release"], ["create", "update", "verify"]), ([], ["doctor", "fetch-base"])] $
+                forM_ [(["review"], ["post", "request", "dismiss"]), (["pr"], ["open", "ready"]), (["release"], ["create", "update", "verify"]), (["log"], ["removal"]), ([], ["doctor", "fetch-base", "log"])] $
                     \(path, words') -> do
                         text <- shown $ path <> ["--help"]
                         mapM_ (`assertContains` text) words'
@@ -239,6 +243,8 @@ modePaths =
     , ["release", "create"]
     , ["release", "update"]
     , ["release", "verify"]
+    , ["log"]
+    , ["log", "removal"]
     ]
 
 
@@ -312,6 +318,13 @@ refusals =
     , refused "review alone" "review" ["review"]
     , refused "pr alone" "pr" ["pr"]
     , refused "release with a flag and no command" "release" ["release", "--tag", "t"]
+    , refused "log alone" "log" ["log"]
+    , refused "log removal PLAY_LOG is needed" "usage" ["log", "removal", "--json"]
+    , refused "log removal takes one PLAY_LOG" "q.log" ["log", "removal", "p.log", "q.log"]
+    , refused "--before above 0" "--before" ["log", "removal", "--before", "0", "p.log"]
+    , refused "--before a number" "--before" ["log", "removal", "--before", "soon", "p.log"]
+    , refused "log removal reads no config" "--config" ["log", "removal", "--config", "x.toml", "p.log"]
+    , refused "log removal uses no host" "--host" ["log", "removal", "--host", "k", "p.log"]
     ]
   where
     post more = ["review", "post", "7", "COMMENT", "abcdef1", "body.md"] <> more
@@ -334,9 +347,12 @@ refused name fragment argv = testCase name $ do
 invocations :: Gen Invocation
 invocations = do
     command <- commands
-    configFile <- Gen.maybe files
+    configFile <- case command of
+        LogRemoval _ -> pure Nothing
+        _ -> Gen.maybe files
     selectedHost <- case command of
         Doctor AllHosts -> pure Nothing
+        LogRemoval _ -> pure Nothing
         _ -> Gen.maybe $ HostId <$> word
     verbosity <- Gen.element [Quiet, Verbose]
     pure Invocation {configFile, selectedHost, verbosity, command}
@@ -399,6 +415,7 @@ commands =
                 <*> Gen.maybe files
                 <*> Gen.maybe files
                 <*> Gen.bool
+        , fmap LogRemoval $ LogRemovalOptions <$> files <*> Gen.bool <*> Gen.integral (Range.linear 1 100000)
         ]
   where
     numbers = ForgeNumber <$> Gen.integral (Range.linear 1 100000)
@@ -506,6 +523,7 @@ render invocation = case invocation.command of
             <> opt "--base-zip" o.baseZip
             <> ["--dry-run" | o.dryRun]
             <> [stepWord o.step]
+    LogRemoval o -> ["log", "removal"] <> common <> ["--json" | o.json] <> ["--before", show o.beforeSeconds, o.playLog]
   where
     stepWord = \case
         CheckStep -> "check"

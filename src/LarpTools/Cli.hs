@@ -19,6 +19,7 @@ module LarpTools.Cli
     , ReviewRequestOptions (..)
     , ReviewDismissOptions (..)
     , PublishOptions (..)
+    , LogRemovalOptions (..)
     , Parsed (..)
     , parseArgs
     , parseTime
@@ -120,6 +121,8 @@ data Command
       ReviewDismiss ReviewDismissOptions
     | -- | Publish a play build as a release on the fork, by steps.
       Publish PublishOptions
+    | -- | Read the device removals in a play log (no config, no forge).
+      LogRemoval LogRemovalOptions
     deriving stock (Eq, Show)
 
 
@@ -271,6 +274,17 @@ data PublishOptions = PublishOptions
     deriving stock (Eq, Show)
 
 
+-- | @log removal@'s options.
+data LogRemovalOptions = LogRemovalOptions
+    { playLog :: FilePath
+    , json :: Bool
+    -- ^ The typed result as JSON instead of text.
+    , beforeSeconds :: Natural
+    -- ^ How far before the stop the card times reach.
+    }
+    deriving stock (Eq, Show)
+
+
 -- | The outcome of parsing: run, or print help or the version and stop.
 data Parsed
     = Run Invocation
@@ -296,7 +310,7 @@ program =
     group
         "larp-tools"
         "A Forgejo client for working on larp."
-        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish); --help lists them"
+        "give a command (doctor, watch, review, pr, comment, fetch-base, release, publish, log); --help lists them"
         [ doctor
         , watch
         , group
@@ -313,6 +327,7 @@ program =
             "give a release command (create, update, verify)"
             [release "create" createHelp createFlags createAction, release "update" updateHelp updateFlags updateAction, release "verify" verifyHelp ([], ()) verifyAction]
         , publish
+        , group "log" "Read larp's play.log: removal" "give a log command (removal)" [logRemoval]
         ]
 
 
@@ -759,6 +774,36 @@ publish =
                             , baseZip = d.draftBaseZip
                             , dryRun = d.draftDryRun
                             }
+            }
+
+
+-- | @log removal@ on its way.
+data RemovalDraft = RemovalDraft
+    { removalLog :: Maybe FilePath
+    , removalJson :: Bool
+    , removalBefore :: Natural
+    }
+
+
+logRemoval :: Node
+logRemoval =
+    leaf
+        Spec
+            { name = "removal"
+            , help = "Read each host GPU device removal in a play log (ANSI colours stripped, streamed): the error and its HRESULT, how long the submitting thread was between submissions, the submissions in flight oldest first, the stuck one (the oldest unfinished) with its lists, their pipelines and last noted commands, the programs it binds counted once, the last frame line, the stall reports, and the card times before the stop. Lines said twice count once. Reads no config. Exits: 0 found, 1 the log could not be read, 2 usage, 3 no device removal found"
+            , start = RemovalDraft Nothing False 30
+            , flags =
+                [ flagBool ["json"] (\v d -> d {removalJson = v}) "Print the typed result as JSON"
+                , valued ["before"] "SECS" "How far before the stop the card times reach (default 30)" seconds $
+                    \v d -> d {removalBefore = v}
+                ]
+            , args = ([positional "PLAY_LOG" "a file" filePath $ \v d -> d {removalLog = Just v}], Nothing)
+            , finish = \shared d -> do
+                let usage = "usage: larp-tools log removal [--json] [--before SECS] PLAY_LOG"
+                playLog <- need usage d.removalLog
+                case (shared.sharedConfig, shared.sharedHost) of
+                    (Nothing, Nothing) -> Right $ LogRemoval LogRemovalOptions {playLog, json = d.removalJson, beforeSeconds = d.removalBefore}
+                    _ -> Left "log removal reads no config and no host: drop --config and --host"
             }
 
 

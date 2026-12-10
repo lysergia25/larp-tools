@@ -12,6 +12,7 @@ module LarpTools.Files
     , moveFile
     , removeFile
     , readBytes
+    , foldLines
     , writeBytes
     , copyFileTo
     , listFiles
@@ -32,9 +33,10 @@ import Effectful.Dispatch.Dynamic (interpret_, send)
 import Numeric.Natural (Natural)
 import System.Directory (doesPathExist, getFileSize, renameFile)
 import System.FilePath (takeDirectory, (</>))
-import System.IO (IOMode (ReadMode), withBinaryFile)
+import System.IO (IOMode (ReadMode), hIsEOF, withBinaryFile)
 
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.Text qualified as T
 import System.Directory qualified as Directory
 import System.Posix.Files qualified as Posix
@@ -50,6 +52,7 @@ data Files :: Effect where
     MoveFile :: FilePath -> FilePath -> Files m (Either FileFailure ())
     RemoveFile :: FilePath -> Files m ()
     ReadBytes :: FilePath -> Files m (Either FileFailure ByteString)
+    FoldLines :: FilePath -> (s -> ByteString -> s) -> s -> Files m (Either FileFailure s)
     WriteBytes :: FilePath -> ByteString -> Bool -> Files m (Either FileFailure ())
     CopyFileTo :: FilePath -> FilePath -> Files m (Either FileFailure ())
     ListFiles :: FilePath -> Files m (Either FileFailure [FilePath])
@@ -90,6 +93,13 @@ removeFile = send . RemoveFile
 -- | A file's bytes.
 readBytes :: (Files :> es) => FilePath -> Eff es (Either FileFailure ByteString)
 readBytes = send . ReadBytes
+
+
+-- | Fold a file's lines (bytes, without the newline), first to last,
+-- holding one line at a time: for files too big to read whole. Each step
+-- is evaluated before the next line is read.
+foldLines :: (Files :> es) => FilePath -> (s -> ByteString -> s) -> s -> Eff es (Either FileFailure s)
+foldLines path step start = send $ FoldLines path step start
 
 
 -- | Write a file (its folders made as needed), executable or not; what
@@ -145,6 +155,11 @@ runFilesIO = interpret_ $ \case
         _ <- try @IOException $ Directory.removeFile path
         pure ()
     ReadBytes path -> liftIO $ caught path $ BS.readFile path
+    FoldLines path step start -> liftIO $ caught path $ withBinaryFile path ReadMode $ \handle ->
+        let go !acc = do
+                done <- hIsEOF handle
+                if done then pure acc else BC.hGetLine handle >>= go . step acc
+         in go start
     WriteBytes path bytes executable -> liftIO $ caught path $ do
         Directory.createDirectoryIfMissing True $ takeDirectory path
         BS.writeFile path bytes

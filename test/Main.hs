@@ -13,6 +13,9 @@ import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
 import LarpTools.GitTest qualified
+import LarpTools.PlayLog.LineTest qualified
+import LarpTools.PlayLog.RemovalTest qualified
+import LarpTools.PlayLogTest qualified
 import LarpTools.Publish.ChangesTest qualified
 import LarpTools.Publish.GoldenTest qualified
 import LarpTools.Publish.MarkupTest qualified
@@ -67,4 +70,7 @@ main =
             , LarpTools.Publish.ChangesTest.tests
             , LarpTools.PublishTest.tests
             , LarpTools.Publish.StepsTest.tests
+            , LarpTools.PlayLog.LineTest.tests
+            , LarpTools.PlayLog.RemovalTest.tests
+            , LarpTools.PlayLogTest.tests
             ]

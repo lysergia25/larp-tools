@@ -24,8 +24,10 @@ import System.Exit (ExitCode (..), exitWith)
 import System.FilePath ((</>))
 import System.IO (stderr)
 
+import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.ByteString.Lazy.Char8 qualified as LBC
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as T
@@ -37,6 +39,7 @@ import LarpTools.Cli
     , DoctorScope (..)
     , FetchBaseOptions (..)
     , Invocation (..)
+    , LogRemovalOptions (..)
     , Parsed (..)
     , PublishOptions (..)
     , PullOpenOptions (..)
@@ -84,6 +87,8 @@ import LarpTools.Forge.Http.Retry (defaultRetryPolicy)
 import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..), renderBaseUrl, renderRepoRef)
 import LarpTools.Git (Git, runGitProcess)
 import LarpTools.Log (Log, runLogStderr)
+import LarpTools.PlayLog (RemovalInput (..), describeLogRemovalError, findRemovals, removalExitCode, removalsJson)
+import LarpTools.PlayLog.Render (renderRemovals)
 import LarpTools.Publish (PublishFlags (..), PublishInput (..), PublishSettings (..), describePublishError, publishExitCode, runPublish)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Pull.Open
@@ -140,7 +145,26 @@ run =
 
 
 runInvocation :: Invocation -> IO ()
-runInvocation invocation = do
+runInvocation invocation = case invocation.command of
+    LogRemoval options -> logRemoval options
+    _ -> runWithConfig invocation
+
+
+-- | Run @log removal@: it reads the log and nothing else.
+logRemoval :: LogRemovalOptions -> IO ()
+logRemoval options = do
+    result <- runEff . runFilesIO $ findRemovals RemovalInput {playLog = options.playLog, before = fromIntegral options.beforeSeconds}
+    case result of
+        Left failure -> do
+            T.hPutStrLn stderr $ "larp-tools: log removal: " <> describeLogRemovalError failure
+            exitWith $ ExitFailure $ removalExitCode failure
+        Right removals
+            | options.json -> LBC.putStrLn $ encodePretty $ removalsJson options.playLog removals
+            | otherwise -> T.putStr $ renderRemovals $ toList removals
+
+
+runWithConfig :: Invocation -> IO ()
+runWithConfig invocation = do
     path <- maybe defaultConfigPath pure invocation.configFile
     config <- loadConfig path >>= either (failWith . describeConfigError) pure
     selected <- either (failWith . describeConfigError) pure $ selectHost invocation.selectedHost config.hosts
@@ -166,6 +190,7 @@ runInvocation invocation = do
         ReviewRequest options -> reviewRequestHost invocation options selected
         ReviewDismiss options -> reviewDismissHost invocation options config selected
         Publish options -> publishHost invocation options config selected
+        LogRemoval options -> logRemoval options
 
 
 -- | Run @fetch-base@ on a host: the spec, then the command; one line per

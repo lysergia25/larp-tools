@@ -1,0 +1,65 @@
+== device removal at line 38, 2026-01-02 03:04:01.600100Z
+error:    host GPU device removed after 3 submissions sent ahead of 6 lists
+reason:   0x887A0005
+detail:   no device-removed data from this D3D12
+detail:   no debug layer messages (LARP_D3D12_DEBUG=1, where the D3D12 has the
+          layer; vkd3d-proton has none, and reports a fault in its own log with
+          VKD3D_CONFIG=fault and VKD3D_DEBUG=err)
+said:     2 times (the error line and the loader's echo), counted once
+notes:    5 last noted commands, for the lists of every flight; the stuck
+          submission's are shown with its lists
+thread:   the submitting thread was between submissions for 3500.0 ms, since
+          about 03:03:58.100; 3 submissions started and not finished; started
+          503, finished 500
+
+in flight, oldest first: 3 submissions
+  submission  queue       fence      lists  programs
+  501         graphics         9001      3         3  <- stuck
+  502         graphics         9002      2         2
+  503         graphics         9003      1         5
+
+stuck:    submission 501 (graphics queue, fence 9001), 3 lists; the oldest
+          unfinished, by the counters
+  list 0 (1 of 3): 2 pipelines (1 compute), passes: position copies
+    last noted, 2 of its 12:
+      dispatch [compute aaaa000000000001]
+      dispatch [compute aaaa000000000001]
+  list 2 (3 of 3): 2 pipelines (1 compute, 1 draw)
+    last noted, 1 of its 40:
+      mesh [mesh bbbb000000000002, pixel cccc000000000003]
+  lists binding nothing, noting nothing: 1
+
+programs: 3 different, each counted once (1 compute, 1 mesh, 1 pixel)
+  in lists 0 2:
+    compute aaaa000000000001
+  in list 2:
+    mesh bbbb000000000002  pixel cccc000000000003
+passes:   position copies (list 0)
+
+last frame line: 03:03:55.100 (line 16), 6.5 s before the removal
+  40.0 fps, 25.0 ms/frame, 4003 draws/frame, the card about 90% busy
+  card memory: own 5003 MB in use of a 8000 MB budget; shared 300 of 16000 MB
+
+stall reports since the last frame line: 2
+  03:03:58.200 no frame begun for 1 s (frame 900)
+    the submitting thread is between submissions (of 0 lists) for 1050.0 ms
+    thread 20 "larp-relay": CardWait at 0x0 for 1100 ms
+    thread 21 "": LineWait at 0x8 for 1100 ms
+  03:04:00.200 still no frame
+    every thread's stack follows (said once)
+
+card times (ms a frame): 4 lines, 03:03:28.100 to the stop at 03:03:58.100
+     03:03:40 03:03:45 03:03:50 03:03:55   change
+  graphics queue (all)
+       20.500   20.600   20.800   21.200   +0.700
+  between lists
+        2.000    2.000    2.000    2.000    0.000
+  layer: DLSS upscaling
+        1.000    1.000    1.000    1.000    0.000
+  compute aaaa000000000001
+        0.100    0.200    0.400    0.800   +0.700
+  between lists: a list the queue had and not begun, after list start, before...
+        0.500    0.500    0.500    0.500    0.000
+  draws: mesh bbbb000000000002 + pixel cccc000000000003
+            -        -    0.300    0.300   +0.300
+

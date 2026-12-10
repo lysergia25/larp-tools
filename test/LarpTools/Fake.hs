@@ -47,6 +47,7 @@ import Effectful.Dispatch.Dynamic (interpret_, reinterpret_)
 import Effectful.State.Static.Local (State, get, modify, runState)
 
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -784,6 +785,7 @@ runFilesFake = interpret_ $ \case
                 pure $ Right ()
     RemoveFile path -> modify $ \w -> w {files = Map.delete path w.files}
     ReadBytes path -> withFile path Right
+    FoldLines path step start -> withFile path $ Right . foldl' step start . BC.lines
     WriteBytes path bytes _ -> do
         modify $ \w -> w {files = Map.insert path bytes w.files}
         pure $ Right ()
