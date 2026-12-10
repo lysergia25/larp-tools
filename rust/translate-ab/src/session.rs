@@ -581,7 +581,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_translate_native_that_fails_fails_the_run() {
-        let _flag = STOP_FLAG.lock().unwrap_or_else(|e| e.into_inner());
         let sh = |script: &str| Invocation {
             program: "sh".into(),
             args: vec!["-c".into(), script.into()],
@@ -618,10 +617,6 @@ mod tests {
         let e = got.expect_err("a broken link is an error");
         assert!(e.to_string().contains(&link.display().to_string()), "{e}");
     }
-
-    /// Held by tests that set the stop flag or run a child (which looks at it), so one test's stop
-    /// is not another's.
-    static STOP_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn each_side_builds_into_a_target_folder_of_its_own() {

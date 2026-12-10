@@ -835,10 +835,6 @@ mod tests {
         assert_eq!(left, ["mine.txt"]);
     }
 
-    /// Held by tests that set the stop flag or run a child (which looks at it), so one test's stop
-    /// is not another's.
-    static STOP_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn builds_use_the_revisions_lock_file_and_build_windows_tests() {
         let args = build_args();
@@ -892,7 +888,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_command_gives_its_status_and_output() {
-        let _flag = STOP_FLAG.lock().unwrap_or_else(|e| e.into_inner());
         let sh = Invocation {
             program: "sh".into(),
             args: vec!["-c".into(), "echo out; echo err >&2; exit 3".into()],

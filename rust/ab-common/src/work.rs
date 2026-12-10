@@ -10,7 +10,9 @@ use crate::process::{ERROR, Failure, fail, git};
 
 /// A revision: how the report names it, and its commit.
 pub struct Revision {
+    /// What the user gave, with the short hash when that was not one.
     pub label: String,
+    /// The full commit hash.
     pub hash: String,
 }
 

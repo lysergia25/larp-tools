@@ -11,24 +11,31 @@ pub type Key = String;
 /// A program's times in one run, in microseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Times {
+    /// Translating it.
     pub translate_us: u64,
+    /// Making its host pipeline (0 from `translate-native`, which makes none).
     pub pipeline_us: u64,
 }
 
 /// One emitted shader: its size and a digest of its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Output {
+    /// Bytes of DXIL.
     pub size: u64,
+    /// The first 64 bits of the bytes' BLAKE3.
     pub digest: u64,
 }
 
 /// The `programs` summary line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
+    /// Programs the translator got through (what that means is the adapter's: see its docs).
     pub translated: u64,
+    /// Programs seen.
     pub programs: u64,
 }
 
+/// What one run of a translator printed, by program.
 #[derive(Debug, Default, PartialEq)]
 pub struct Listing {
     /// From the time lines (absent in a larp that does not print them).
@@ -108,6 +115,7 @@ fn parse_dxil(rest: &str) -> Option<Output> {
     })
 }
 
+/// The listing in a translator's standard output; lines it does not know are skipped.
 pub fn parse_listing(text: &str) -> Listing {
     let mut l = Listing::default();
     for line in text.lines() {

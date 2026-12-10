@@ -33,13 +33,15 @@ pub struct Entry {
     root: PathBuf,
     prefix: String,
     /// The entry's folder, named by a digest of its key.
-    pub dir: PathBuf,
+    dir: PathBuf,
     key: String,
     /// How many entries of its kind the cache keeps when one is written: the ones used last.
     keep: usize,
 }
 
 impl Entry {
+    /// The entry for `key` among the cache's `prefix` entries in `root` (nothing is read or
+    /// written yet); writing it keeps the `keep` entries of that prefix used last.
     pub fn new(root: &Path, prefix: &str, key: String, keep: usize) -> Entry {
         Entry {
             root: root.to_owned(),

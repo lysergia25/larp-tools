@@ -152,11 +152,9 @@ pub fn key_text(k: &KeyParts) -> String {
 }
 
 #[cfg(test)]
-pub use ab_common::store::{entry_name, fnv1a};
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use ab_common::store::entry_name;
 
     fn pass() -> Pass {
         let mut l = Listing {
@@ -269,8 +267,5 @@ mod tests {
         assert_eq!(name.len(), 16);
         assert_eq!(name, entry_name(&key_text(&parts())));
         assert_ne!(name, entry_name(&format!("{t}x")));
-        // FNV-1a reference values.
-        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 }

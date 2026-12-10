@@ -9,10 +9,13 @@ use std::time::Duration;
 
 /// A reason to stop, and the exit status for it.
 pub struct Failure {
+    /// What the tool prints before it exits.
     pub message: String,
+    /// The exit status: `ERROR`, `BUILD_FAILED`, or 130 for an interruption.
     pub code: i32,
 }
 
+/// The failure `message` with exit status `code`, as an `Err`.
 pub fn fail<T>(message: impl Display, code: i32) -> Result<T, Failure> {
     Err(Failure {
         message: message.to_string(),
@@ -22,9 +25,10 @@ pub fn fail<T>(message: impl Display, code: i32) -> Result<T, Failure> {
 
 /// Exit status for a revision that does not build, which `git bisect run` reads as "skip".
 pub const BUILD_FAILED: i32 = 125;
+/// Exit status for every other failure.
 pub const ERROR: i32 = 2;
 /// What a shell reports for a run stopped by Ctrl-C.
-pub const INTERRUPTED: i32 = 130;
+const INTERRUPTED: i32 = 130;
 
 /// Stopping on SIGINT, SIGTERM and SIGHUP without leaving worktrees and children behind: the
 /// handler only says so, and the tool looks at it between steps and while it waits for a child.
@@ -38,12 +42,14 @@ pub mod interrupt {
     /// The process group of the child running now, 0 for none.
     static CHILD_GROUP: AtomicI32 = AtomicI32::new(0);
 
-    pub fn requested() -> bool {
+    /// Whether a stop came.
+    pub(super) fn requested() -> bool {
         REQUESTED.load(Ordering::SeqCst)
     }
 
-    /// Sets or clears the stop, as a signal would (for tests).
-    pub fn set(on: bool) {
+    /// Sets or clears the stop, as a signal would.
+    #[cfg(test)]
+    pub(super) fn set(on: bool) {
         REQUESTED.store(on, Ordering::SeqCst);
     }
 
@@ -70,6 +76,8 @@ pub mod interrupt {
         }
     }
 
+    /// Installs the handler, once, before the tool starts children: until then a stop ends the
+    /// tool as a signal's default does. A no-op off Unix (see the READMEs).
     #[cfg(unix)]
     pub fn install() {
         for signum in [1, 2, 15] {
@@ -78,21 +86,23 @@ pub mod interrupt {
         }
     }
 
+    /// Installs the handler; off Unix there is none yet, and a stop ends the tool at once.
     #[cfg(not(unix))]
     pub fn install() {}
 
     /// `child` is the one a second signal kills, until `forget`.
-    pub fn watch(child: &Child) {
+    pub(super) fn watch(child: &Child) {
         CHILD_GROUP.store(child.id() as i32, Ordering::SeqCst);
     }
 
-    pub fn forget() {
+    /// No child is running: a second signal only exits.
+    pub(super) fn forget() {
         CHILD_GROUP.store(0, Ordering::SeqCst);
     }
 
     /// Children run in a process group of their own (so Ctrl-C reaches this tool alone, which
     /// then ends them): kill the whole group, build tools and all.
-    pub fn terminate(child: &mut Child) {
+    pub(super) fn terminate(child: &mut Child) {
         #[cfg(unix)]
         {
             // SAFETY: plain system call on the group this tool made.
@@ -111,6 +121,8 @@ pub fn checkpoint() -> Result<(), Failure> {
     Ok(())
 }
 
+/// Starts `cmd` in a process group of its own (Unix), as the child a second stop kills; wait for
+/// it with `wait`.
 pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(cmd, 0);
@@ -139,6 +151,7 @@ pub fn wait(child: &mut Child) -> Result<ExitStatus, Failure> {
     }
 }
 
+/// Runs `git -C dir args..`: its standard output, trimmed, or a failure with its standard error.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, Failure> {
     let out = Command::new("git")
         .arg("-C")

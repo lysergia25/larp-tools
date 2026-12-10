@@ -355,7 +355,7 @@ mod tests {
             engine: "e".into(),
             ..Default::default()
         });
-        crate::cache::entry_name(&key_text)
+        ab_common::store::entry_name(&key_text)
     }
 
     #[test]
