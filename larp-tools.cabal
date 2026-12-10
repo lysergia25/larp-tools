@@ -64,10 +64,12 @@ library
       Console.LarpTools.Main
       LarpTools.Archive
       LarpTools.Cli
+      LarpTools.Cli.Types
       LarpTools.Comment
       LarpTools.Config
       LarpTools.Config.Token
       LarpTools.Cpu
+      LarpTools.Cpu.CoreChoice
       LarpTools.Doctor
       LarpTools.Files
       LarpTools.Forge.Effect.CommentWrites
@@ -122,8 +124,10 @@ library
       LarpTools.Publish.PlayList
       LarpTools.Publish.PublicText
       LarpTools.Publish.State
+      LarpTools.Publish.Step
       LarpTools.Pull.Draft
       LarpTools.Pull.Open
+      LarpTools.Release.AssetKind
       LarpTools.Release.BuildTxt
       LarpTools.Release.Checksum
       LarpTools.Release.FetchBase
@@ -141,8 +145,10 @@ library
       LarpTools.Review.Wrap
       LarpTools.Shader.Adapter
       LarpTools.Shader.Info
+      LarpTools.Shader.ProgramHash
       LarpTools.Shader.Protocol
       LarpTools.Shader.Render
+      LarpTools.Shader.Selection
       LarpTools.Shader.Settings
       LarpTools.Watch
       LarpTools.Watch.State

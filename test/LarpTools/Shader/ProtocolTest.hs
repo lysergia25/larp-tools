@@ -26,18 +26,8 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
 import LarpTools.Assert (assertContains, assertLeft, assertRight)
-import LarpTools.Shader.Protocol
-    ( AdapterRun (..)
-    , Message (..)
-    , ProgramInfo (..)
-    , ProtocolError (..)
-    , decodeMessage
-    , decodeRun
-    , encodeMessage
-    , messageKind
-    , mkProgramHash
-    , renderProgramHash
-    )
+import LarpTools.Shader.ProgramHash (mkProgramHash, renderProgramHash)
+import LarpTools.Shader.Protocol (AdapterRun (..), Message (..), ProgramInfo (..), ProtocolError (..), decodeMessage, decodeRun, encodeMessage, messageKind)
 
 
 fixture :: IO [ByteString]

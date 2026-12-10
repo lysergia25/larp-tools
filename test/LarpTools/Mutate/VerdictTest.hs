@@ -24,7 +24,8 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
 import LarpTools.Assert (assertContains, assertNotContains, assertRight)
-import LarpTools.Cpu (Placement (..), Why (..), parseCpuSet)
+import LarpTools.Cpu (Placement (..), Why (..))
+import LarpTools.Cpu.CoreChoice (parseCpuSet)
 import LarpTools.Mutate.Plan
     ( Argv (..)
     , Expect (..)

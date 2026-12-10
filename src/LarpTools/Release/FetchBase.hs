@@ -53,6 +53,7 @@ import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
 import LarpTools.Forge.Http (DownloadFailure, DownloadUrl, describeDownloadFailure, mkDownloadUrl)
 import LarpTools.Forge.Release (Asset (..), AssetName (..), Release (..))
 import LarpTools.Forge.Types (RepoRef, Tag (..), renderRepoRef)
+import LarpTools.Release.AssetKind (AssetKind (..), renderAssetKind)
 import LarpTools.Release.Checksum
     ( ChecksumError (..)
     , ChecksumSource
@@ -69,7 +70,7 @@ import LarpTools.Release.Checksum
     , verifyFile
     )
 import LarpTools.Release.Sha256 (Sha256, renderSha256)
-import LarpTools.Release.Spec (AssetKind (..), ReleaseSpec (..), patternName, renderAssetKind, zipPatterns)
+import LarpTools.Release.Spec (ReleaseSpec (..), patternName, zipPatterns)
 
 
 -- | What to fetch, and where to.

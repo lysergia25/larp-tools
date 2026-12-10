@@ -61,7 +61,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
-import LarpTools.Cpu (CoreChoice (..), parseCoreChoice)
+import LarpTools.Cpu.CoreChoice (CoreChoice (..), parseCoreChoice)
 import LarpTools.Forge.Types
     ( BaseUrl
     , BranchName (..)

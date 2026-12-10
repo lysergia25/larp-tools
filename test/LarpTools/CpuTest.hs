@@ -19,23 +19,8 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
 import LarpTools.Assert (assertContains, assertLeft, assertRight)
-import LarpTools.Cpu
-    ( CoreChoice (..)
-    , CpuSet
-    , Cpus (..)
-    , GameState (..)
-    , Placement (..)
-    , Why (..)
-    , decidePlacement
-    , describePlacement
-    , gameState
-    , parseCoreChoice
-    , parseCpuSet
-    , placeCommand
-    , renderCoreChoice
-    , renderCpuSet
-    , runMachineIO
-    )
+import LarpTools.Cpu (Cpus (..), GameState (..), Placement (..), Why (..), decidePlacement, describePlacement, gameState, placeCommand, runMachineIO)
+import LarpTools.Cpu.CoreChoice (CoreChoice (..), CpuSet, parseCoreChoice, parseCpuSet, renderCoreChoice, renderCpuSet)
 import LarpTools.Scripts (writeExecutable)
 
 

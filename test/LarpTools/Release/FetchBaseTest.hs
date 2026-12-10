@@ -54,6 +54,7 @@ import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), Publication (..), Release (..), ReleaseId (..))
 import LarpTools.Forge.Types (Login (..), Tag (..), renderRepoRef)
 import LarpTools.Log (LogEvent (..))
+import LarpTools.Release.AssetKind (AssetKind (..))
 import LarpTools.Release.Checksum (ChecksumError (..), ChecksumSource (..), verifiedPath, verifiedSha256, verifiedSources)
 import LarpTools.Release.FetchBase
     ( FetchBaseError (..)
@@ -69,7 +70,7 @@ import LarpTools.Release.FetchBase
     , sumsFileLimit
     )
 import LarpTools.Release.Sha256 (renderSha256, renderSha256Upper, sha256Strict)
-import LarpTools.Release.Spec (AssetKind (..), ReleaseSpec, loadSpec)
+import LarpTools.Release.Spec (ReleaseSpec, loadSpec)
 
 
 tests :: TestTree

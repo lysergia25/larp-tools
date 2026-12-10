@@ -45,9 +45,11 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as T
 
 import LarpTools.Archive (runArchiveProcess)
-import LarpTools.Cli
+import LarpTools.Cli (parseArgs)
+import LarpTools.Cli.Types
     ( Command (..)
     , CommentOptions (..)
+    , Common (..)
     , DoctorScope (..)
     , FetchBaseOptions (..)
     , Invocation (..)
@@ -64,7 +66,6 @@ import LarpTools.Cli
     , ReviewRequestOptions (..)
     , ShaderInfoOptions (..)
     , WatchOptions (..)
-    , parseArgs
     )
 import LarpTools.Comment (CommentInput (..), commentExitCode, describeCommentError, postComment, renderCommentOutcome)
 import LarpTools.Config
@@ -84,7 +85,8 @@ import LarpTools.Config
     , spacingSeconds
     )
 import LarpTools.Config.Token (Token, describeTokenError, gitAuth, readToken)
-import LarpTools.Cpu (CoreChoice (..), runMachineIO)
+import LarpTools.Cpu (runMachineIO)
+import LarpTools.Cpu.CoreChoice (CoreChoice (..))
 import LarpTools.Doctor (DoctorInput (..), DoctorReport, TokenStatus (..), doctor, doctorPassed, renderDoctor)
 import LarpTools.Files (Files, runFilesIO)
 import LarpTools.Forge.Effect.CommentWrites (runCommentWritesHttp, runCommentWritesRefused)
@@ -219,7 +221,7 @@ shaderInfoMain invocation options = do
 -- | The config, for the commands that need none: @--config@'s (which
 -- must load), else the default file if there is one.
 optionalConfig :: Invocation -> IO (Maybe Config)
-optionalConfig invocation = case invocation.configFile of
+optionalConfig invocation = case invocation.common.configFile of
     Just path -> Just <$> (loadConfig path >>= either (failWith . describeConfigError) pure)
     Nothing ->
         defaultConfigPath >>= loadConfig >>= \case
@@ -297,9 +299,9 @@ logRemoval options = do
 
 runWithConfig :: Invocation -> IO ()
 runWithConfig invocation = do
-    path <- maybe defaultConfigPath pure invocation.configFile
+    path <- maybe defaultConfigPath pure invocation.common.configFile
     config <- loadConfig path >>= either (failWith . describeConfigError) pure
-    selected <- either (failWith . describeConfigError) pure $ selectHost invocation.selectedHost config.hosts
+    selected <- either (failWith . describeConfigError) pure $ selectHost invocation.common.selectedHost config.hosts
     case invocation.command of
         Doctor scope -> do
             let hosts = case scope of
@@ -353,7 +355,7 @@ fetchBaseHost invocation options host = do
                 }
     result <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runFilesIO
             . runDownloadsHttp client
             . runReleasesHttp client
@@ -402,7 +404,7 @@ releaseHost invocation action options host = do
         reads' :: Eff '[Git, Files, Downloads, Refs, Releases, Log, IOE] a -> IO a
         reads' =
             runEff
-                . runLogStderr invocation.verbosity
+                . runLogStderr invocation.common.verbosity
                 . runReleasesHttp client
                 . runRefsHttp client
                 . runDownloadsHttp client
@@ -481,7 +483,7 @@ publishHost invocation options config host = do
         releaseWrites = if options.dryRun then runReleaseWritesRefused else runReleaseWritesHttp client
     (printed, failure) <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runReleasesHttp client
             . runRefsHttp client
             . runPullsHttp client
@@ -539,7 +541,7 @@ reviewHost invocation options config host = do
             | otherwise = runReviewWritesHttp client
     result <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runServerHttp client
             . runPullsHttp client
             . runIssuesHttp client
@@ -577,7 +579,7 @@ pullOpenHost invocation options config host = do
             | otherwise = runPullWritesHttp client
     result <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runServerHttp client
             . runPullsHttp client
             . runRefsHttp client
@@ -595,7 +597,7 @@ pullReadyHost invocation options host = do
             | otherwise = runPullWritesHttp client
     result <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runServerHttp client
             . runPullsHttp client
             . writes
@@ -634,7 +636,7 @@ commentHost invocation options config host = do
             | otherwise = runCommentWritesHttp client
     result <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runServerHttp client
             . runIssuesHttp client
             . runReviewsHttp client
@@ -664,7 +666,7 @@ reviewRequestHost invocation options host = do
             | otherwise = runReviewerWritesHttp client
     result <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runPullsHttp client
             . runReviewsHttp client
             . writes
@@ -696,7 +698,7 @@ reviewDismissHost invocation options config host = do
             | otherwise = runReviewerWritesHttp client
     result <-
         runEff
-            . runLogStderr invocation.verbosity
+            . runLogStderr invocation.common.verbosity
             . runServerHttp client
             . runPullsHttp client
             . runReviewsHttp client
@@ -769,7 +771,7 @@ watchHost invocation options host = do
                 Left why -> pure $ Left $ WatchStateUnreadable why
                 Right state ->
                     runEff
-                        ( runLogStderr invocation.verbosity
+                        ( runLogStderr invocation.common.verbosity
                             . runServerHttp client
                             . runPullsHttp client
                             . runIssuesHttp client
@@ -804,7 +806,7 @@ doctorHost invocation path host = do
                 , token = either TokenMissing (TokenFound . snd) found
                 }
     runEff
-        . runLogStderr invocation.verbosity
+        . runLogStderr invocation.common.verbosity
         . runGitProcess [host.tokenEnv]
         . runServerHttp client
         $ doctor input

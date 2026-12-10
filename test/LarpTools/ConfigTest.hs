@@ -38,7 +38,7 @@ import LarpTools.Config
     , spacingSeconds
     )
 import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
-import LarpTools.Cpu (CoreChoice (..), renderCoreChoice)
+import LarpTools.Cpu.CoreChoice (CoreChoice (..), renderCoreChoice)
 import LarpTools.Forge.Types
     ( BranchName (..)
     , HostId (..)

@@ -25,12 +25,14 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
 import LarpTools.Assert (assertContains, assertLeft)
-import LarpTools.Cli
+import LarpTools.Cli (parseArgs, parseTime)
+import LarpTools.Cli.Types
     ( Command (..)
     , CommentOptions (..)
+    , Common (Common)
     , DoctorScope (..)
     , FetchBaseOptions (..)
-    , Invocation (..)
+    , Invocation (Invocation)
     , LogRemovalOptions (..)
     , MutateOptions (MutateOptions)
     , Parsed (..)
@@ -44,13 +46,11 @@ import LarpTools.Cli
     , ReviewRequestOptions (..)
     , ShaderInfoOptions (ShaderInfoOptions)
     , WatchOptions (..)
-    , parseArgs
-    , parseTime
     )
 
 -- (qualified, so its fields are in scope for record dots without clashing)
-import LarpTools.Cli qualified as Cli
-import LarpTools.Cpu (CoreChoice (..), parseCpuSet, renderCoreChoice)
+import LarpTools.Cli.Types qualified as Cli
+import LarpTools.Cpu.CoreChoice (CoreChoice (..), parseCpuSet, renderCoreChoice)
 import LarpTools.Forge.Release (ReleaseId (..))
 import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
 import LarpTools.Forge.Types
@@ -70,11 +70,11 @@ import LarpTools.Forge.Types
     , renderShaPrefix
     )
 import LarpTools.Log (Verbosity (..))
-import LarpTools.Publish (Step (..))
 import LarpTools.Publish.PlayList (mkStamp, renderStamp, stampAt)
-import LarpTools.Release.Spec (AssetKind (..))
-import LarpTools.Shader.Info (Selection (..))
-import LarpTools.Shader.Protocol (ProgramHash, mkProgramHash, renderProgramHash)
+import LarpTools.Publish.Step (Step (..))
+import LarpTools.Release.AssetKind (AssetKind (..))
+import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash, renderProgramHash)
+import LarpTools.Shader.Selection (Selection (..))
 import LarpTools.Shader.Settings (SettingsSpec (..), Vendor (..), Wave (..), noOverrides, renderSettingsSpec)
 
 
@@ -87,7 +87,7 @@ tests =
         , testGroup "refusals" refusals
         , testProperty "a command rendered as arguments parses back to itself" $ property $ do
             invocation <- forAll invocations
-            parseArgs (render invocation) === Right (Run invocation)
+            parseArgs (render invocation) === Right (Run $ toInvocation invocation)
         , testCase "times with Z and with an offset" $ do
             parseTime "2026-12-08T11:05:00+01:00" @?= parseTime "2026-12-08T10:05:00Z"
             isJust (parseTime "2026-12-08T10:05:00Z") @?= True
@@ -97,17 +97,33 @@ tests =
         ]
 
 
+-- | An invocation as the table and the generator write it: the shared
+-- options beside the command.
+data Expected = Expected
+    { configFile :: Maybe FilePath
+    , selectedHost :: Maybe HostId
+    , verbosity :: Verbosity
+    , command :: Command
+    }
+    deriving stock (Show)
+
+
+-- | The invocation the parser makes.
+toInvocation :: Expected -> Invocation
+toInvocation e = Invocation (Common e.configFile e.selectedHost e.verbosity) e.command
+
+
 -- | One row: the arguments parse to exactly this invocation.
-parsesTo :: ([String], Invocation) -> TestTree
+parsesTo :: ([String], Expected) -> TestTree
 parsesTo (argv, expected) =
-    testCase (unwords argv) $ parseArgs argv @?= Right (Run expected)
+    testCase (unwords argv) $ parseArgs argv @?= Right (Run $ toInvocation expected)
 
 
 -- | Every command with representative arguments, written from the
 -- behaviour of the Annotate parser this module replaced: long and short
 -- flags, @--flag=value@, unique prefixes of flags and command names,
 -- boolean flags given a value, and positional arguments in their order.
-table :: [([String], Invocation)]
+table :: [([String], Expected)]
 table =
     [ (["doctor"], plain $ Doctor SelectedHost)
     , (["doctor", "--all-hosts"], plain $ Doctor AllHosts)
@@ -205,8 +221,8 @@ table =
     , (["mut", "-j", "2", "p.toml", "--cores=0-3"], plain $ Mutate $ MutateOptions "p.toml" (Just $ TheseCpus $ known "cpus" $ parseCpuSet "0-3") (Just 2) Nothing False False)
     ]
   where
-    plain = Invocation Nothing Nothing Quiet
-    shared = Invocation (Just "x.toml") (Just $ HostId "k") Verbose
+    plain = Expected Nothing Nothing Quiet
+    shared = Expected (Just "x.toml") (Just $ HostId "k") Verbose
     releaseFlags = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
     releaseOptions = ReleaseOptions (Tag "t") "T" "n.md" "z.zip" (full sha) Nothing
     stamp = known "stamp" $ mkStamp "20261210T053921Z"
@@ -385,7 +401,7 @@ refused name fragment argv = testCase name $ do
 -- | Generated invocations, within what the command line can say: values
 -- that do not look like flags where they are positional, a host only
 -- when not every host is checked.
-invocations :: Gen Invocation
+invocations :: Gen Expected
 invocations = do
     command <- commands
     configFile <- case command of
@@ -398,7 +414,7 @@ invocations = do
         Mutate _ -> pure Nothing
         _ -> Gen.maybe $ HostId <$> word
     verbosity <- Gen.element [Quiet, Verbose]
-    pure Invocation {configFile, selectedHost, verbosity, command}
+    pure Expected {configFile, selectedHost, verbosity, command}
 
 
 commands :: Gen Command
@@ -516,7 +532,7 @@ texts = Gen.text (Range.linear 1 20) $ Gen.frequency [(5, Gen.alphaNum), (1, Gen
 
 
 -- | The arguments that say this invocation, flags in their long form.
-render :: Invocation -> [String]
+render :: Expected -> [String]
 render invocation = case invocation.command of
     Doctor scope -> ["doctor"] <> common <> ["--all-hosts" | scope == AllHosts]
     Watch o ->

@@ -14,6 +14,7 @@ module LarpTools.Forge.Review
 
       -- * Posting
     , ReviewEvent (..)
+    , parseReviewEvent
     , eventState
     , NewReview (..)
     , InlineComment (..)
@@ -120,6 +121,16 @@ data ReviewEvent
     | RequestChanges
     | Comment
     deriving stock (Eq, Show, Bounded, Enum)
+
+
+-- | An event as @review post@ takes it: @APPROVE@, @REQUEST_CHANGES@ or
+-- @COMMENT@.
+parseReviewEvent :: Text -> Either Text ReviewEvent
+parseReviewEvent = \case
+    "APPROVE" -> Right Approve
+    "REQUEST_CHANGES" -> Right RequestChanges
+    "COMMENT" -> Right Comment
+    other -> Left $ "the event is APPROVE, REQUEST_CHANGES or COMMENT, not " <> other
 
 
 -- | The state a review submitted with the event has.

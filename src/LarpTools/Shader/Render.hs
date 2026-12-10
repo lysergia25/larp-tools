@@ -22,9 +22,11 @@ import Numeric.Natural (Natural)
 
 import Data.Text qualified as T
 
-import LarpTools.Cpu (Placement (..), Why (..), describePlacement, renderCpuSet)
+import LarpTools.Cpu (Placement (..), Why (..), describePlacement)
+import LarpTools.Cpu.CoreChoice (renderCpuSet)
 import LarpTools.Forge.Types (renderSha)
 import LarpTools.Shader.Info (Change (..), InfoReport (..), ProgramReport (..), Revision (..), Side (..))
+import LarpTools.Shader.ProgramHash (renderProgramHash)
 import LarpTools.Shader.Protocol
     ( AdapterRun (..)
     , CapKind (..)
@@ -38,7 +40,6 @@ import LarpTools.Shader.Protocol
     , StageLimits (..)
     , Translation (..)
     , programFields
-    , renderProgramHash
     , resultJson
     , settingsJson
     , stageWord

@@ -38,7 +38,9 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
 - Writes to the forge (POST, PATCH, PUT, DELETE) need the owner's go. Live
   checks are GETs, few, spaced at least 0.3 s apart.
 - The CLI is one typed definition per command; no parallel untyped
-  records. Each command in `LarpTools.Cli` is a `Spec`: its flags and
+  records. The command line's types (`Invocation`: the shared options in
+  one `Common` record, and the `Command`) are `LarpTools.Cli.Types`.
+  Each command in `LarpTools.Cli` is a `Spec`: its flags and
   arguments parse into their real types as cmdargs (Explicit only, never
   Implicit or Annotate) reads them, an error names the flag or argument,
   and `finish` checks the required values in one place and makes the
@@ -659,8 +661,8 @@ cabal data file
 
 ## Where a change goes
 
-- A command: a constructor in `LarpTools.Cli.Command` with its options
-  record, its `Spec` in `LarpTools.Cli` (help text, flags, arguments,
+- A command: a constructor in `Command` (`LarpTools.Cli.Types`) with
+  its options record, its `Spec` in `LarpTools.Cli` (help text, flags, arguments,
   and a small draft record when a value is required, which only `finish`
   turns into the options), listed under its group in `program`; a row in
   `CliTest`'s parse table and the round trip's `render`; a module

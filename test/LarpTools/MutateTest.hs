@@ -36,7 +36,8 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Assert (assertContains, assertRight)
-import LarpTools.Cpu (CoreChoice (..), CpuSet, Cpus (..), GameState (..), Machine (..), Placement (..), Why (..), parseCpuSet)
+import LarpTools.Cpu (Cpus (..), GameState (..), Machine (..), Placement (..), Why (..))
+import LarpTools.Cpu.CoreChoice (CoreChoice (..), CpuSet, parseCpuSet)
 import LarpTools.Mutate (MutateError (..), MutateInput (..), mutate)
 import LarpTools.Mutate.Plan (Mutant (..), Plan, Refusal (..), TestName (..), parsePlan, renderMutantId, sourcePath)
 import LarpTools.Mutate.PlanTest (planOf)

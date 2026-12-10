@@ -8,9 +8,6 @@ the two sides cannot drift apart unseen. Both sides are tested on
 -}
 module LarpTools.Shader.Protocol
     ( protocolVersion
-    , ProgramHash
-    , mkProgramHash
-    , renderProgramHash
     , Stage (..)
     , stageWord
     , StageLimits (..)
@@ -42,7 +39,6 @@ import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), Object, ToJSON (..), Value (..), object, withObject, withText, (.:), (.=))
 import Data.Aeson.Types (Pair, Parser, parseEither)
 import Data.ByteString (ByteString)
-import Data.Char (isDigit)
 import Data.List (sort)
 import Data.Text (Text)
 import Numeric.Natural (Natural)
@@ -54,31 +50,13 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Text qualified as T
 
+import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash, renderProgramHash)
 import LarpTools.Shader.Settings (Settings (..), Vendor (..), Wave (..))
 
 
 -- | The version this side reads; @hello@ must say it.
 protocolVersion :: Natural
 protocolVersion = 1
-
-
--- | A program's hash: the first 16 hex digits (lower case) of the BLAKE3
--- of its container, as larp's logs name it.
-newtype ProgramHash = ProgramHash Text
-    deriving stock (Eq, Ord, Show)
-
-
--- | Sixteen lower-case hex digits; upper case is taken and lowered.
-mkProgramHash :: Text -> Either Text ProgramHash
-mkProgramHash raw
-    | T.length t == 16 && T.all (\c -> isDigit c || c `elem` ['a' .. 'f']) t = Right $ ProgramHash t
-    | otherwise = Left $ "not a program hash (16 hex digits): " <> raw
-  where
-    t = T.toLower raw
-
-
-renderProgramHash :: ProgramHash -> Text
-renderProgramHash (ProgramHash t) = t
 
 
 -- | The stage of the program the game translates of a container.

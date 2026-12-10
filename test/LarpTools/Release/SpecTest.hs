@@ -21,21 +21,9 @@ import Hedgehog.Range qualified as Range
 import LarpTools.Assert (assertContains, assertLeft, assertRight)
 import LarpTools.Forge.Release (AssetName (..))
 import LarpTools.Forge.Types (Tag (..))
+import LarpTools.Release.AssetKind (AssetKind (..))
 import LarpTools.Release.BuildTxt (BuildTxt (..), buildField, parseBuildTxt, renderBuildTxt)
-import LarpTools.Release.Spec
-    ( AssetKind (..)
-    , BuildTxtSpec (..)
-    , CacheLabel (..)
-    , ChecksumKind (..)
-    , ReleaseSpec (..)
-    , cacheLabel
-    , loadSpec
-    , mkNamePattern
-    , parseSpec
-    , patternName
-    , renderCacheLabel
-    , zipPatterns
-    )
+import LarpTools.Release.Spec (BuildTxtSpec (..), CacheLabel (..), ChecksumKind (..), ReleaseSpec (..), cacheLabel, loadSpec, mkNamePattern, parseSpec, patternName, renderCacheLabel, zipPatterns)
 
 
 tests :: TestTree

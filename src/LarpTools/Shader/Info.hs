@@ -11,8 +11,7 @@ their lines), decided purely ('decidePlacement', 'decodeRun', the
 settings check, 'assemble'), rendered apart ("LarpTools.Shader.Render").
 -}
 module LarpTools.Shader.Info
-    ( Selection (..)
-    , InfoInput (..)
+    ( InfoInput (..)
     , Revision (..)
     , Side (..)
     , Change (..)
@@ -30,7 +29,6 @@ module LarpTools.Shader.Info
 
 import Control.Monad (when)
 import Data.List (nub)
-import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
 import Effectful (Eff, (:>))
@@ -40,7 +38,8 @@ import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
-import LarpTools.Cpu (CoreChoice, Machine, Placement (..), decidePlacement, gameState, machineCpus)
+import LarpTools.Cpu (Machine, Placement (..), decidePlacement, gameState, machineCpus)
+import LarpTools.Cpu.CoreChoice (CoreChoice)
 import LarpTools.Forge.Types (Sha, renderSha)
 import LarpTools.Shader.Adapter
     ( AdapterFailure
@@ -51,25 +50,18 @@ import LarpTools.Shader.Adapter
     , resolveRevision
     , runAdapter
     )
+import LarpTools.Shader.ProgramHash (ProgramHash, renderProgramHash)
 import LarpTools.Shader.Protocol
     ( AdapterRun (..)
     , Hello (..)
-    , ProgramHash
     , ProgramInfo (..)
     , ProtocolError
     , Translation (..)
     , decodeRun
     , describeProtocolError
-    , renderProgramHash
     )
+import LarpTools.Shader.Selection (Selection (..))
 import LarpTools.Shader.Settings (Settings, renderSettings, settingsArgs)
-
-
--- | Which programs.
-data Selection
-    = AllPrograms
-    | Programs (NonEmpty ProgramHash)
-    deriving stock (Eq, Show)
 
 
 -- | What @shader info@ is asked.

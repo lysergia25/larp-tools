@@ -30,7 +30,8 @@ import Numeric.Natural (Natural)
 import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 
-import LarpTools.Cpu (CoreChoice, Machine, decidePlacement, describePlacement, gameState, machineCpus)
+import LarpTools.Cpu (Machine, decidePlacement, describePlacement, gameState, machineCpus)
+import LarpTools.Cpu.CoreChoice (CoreChoice)
 import LarpTools.Mutate.Plan
     ( Mutant (..)
     , Plan (..)

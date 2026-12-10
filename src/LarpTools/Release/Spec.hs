@@ -12,8 +12,6 @@ module LarpTools.Release.Spec
     , defaultSpecPath
 
       -- * Assets
-    , AssetKind (..)
-    , renderAssetKind
     , zipPatterns
     , NamePattern
     , mkNamePattern
@@ -56,6 +54,7 @@ import Data.Text.IO qualified as T
 
 import LarpTools.Forge.Release (AssetName (..))
 import LarpTools.Forge.Types (Tag (..))
+import LarpTools.Release.AssetKind (AssetKind (..))
 import Paths_larp_tools (getDataFileName)
 
 
@@ -81,22 +80,6 @@ data ReleaseSpec = ReleaseSpec
     -- release's own UPDATE zip (they are not in the source tree).
     }
     deriving stock (Eq, Show)
-
-
--- | The two kinds of zip a Linux release ships.
-data AssetKind
-    = -- | The whole package, for a new install.
-      FullZip
-    | -- | What changed, extracted over an install.
-      UpdateZip
-    deriving stock (Eq, Ord, Show, Bounded, Enum)
-
-
--- | @full@ or @update@, as the command line and output spell them.
-renderAssetKind :: AssetKind -> Text
-renderAssetKind = \case
-    FullZip -> "full"
-    UpdateZip -> "update"
 
 
 -- | A kind's name patterns.

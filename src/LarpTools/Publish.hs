@@ -27,8 +27,7 @@ gathered; the steps here gather, decide, then carry out.
 -}
 module LarpTools.Publish
     ( -- * Running
-      Step (..)
-    , PublishFlags (..)
+      PublishFlags (..)
     , PublishSettings (..)
     , PublishInput (..)
     , runPublish
@@ -36,6 +35,7 @@ module LarpTools.Publish
       -- * Decisions
     , flagRules
     , InstallBuild (..)
+    , BuildState (..)
     , parseInstallBuild
     , judgeInstall
     , zipBuildCommit
@@ -45,6 +45,7 @@ module LarpTools.Publish
 
       -- * Errors
     , PublishError (..)
+    , ReleaseCommand (..)
     , describePublishError
     , publishExitCode
     ) where
@@ -88,11 +89,13 @@ import LarpTools.Publish.Package (Entry (..), PackageFacts (..), Source (..), ch
 import LarpTools.Publish.PlayList (Base (..), BaseRelease (..), Names (..), PlayList (..), Stamp, baseRelease, parsePlayList, renderStamp, snapshotNames, stampAt, stampTime)
 import LarpTools.Publish.PublicText (ownWordProblems, termProblems)
 import LarpTools.Publish.State (Inputs (..), Packaged (..), Play (..), Shaders (..), State (..), UpdateOf (..), parseState, renderState, shellQuote, stateNames, stateTesting)
+import LarpTools.Publish.Step (Step (..))
+import LarpTools.Release.AssetKind (AssetKind (..))
 import LarpTools.Release.Checksum (verifiedPath)
 import LarpTools.Release.FetchBase (FetchInput (..), Fetched (..), describeFetchBaseError, fetchBase, fetchExitCode)
 import LarpTools.Release.Publish (CreateInput (..), Outcome (..), ReleaseError, UpdateInput (..), Wanted (..), describeReleaseError, releaseCreate, releaseExitCode, releaseUpdate, renderReleaseOutcome)
 import LarpTools.Release.Sha256 (Sha256, parseSha256, renderSha256)
-import LarpTools.Release.Spec (AssetKind (..), ReleaseSpec (..))
+import LarpTools.Release.Spec (ReleaseSpec (..))
 import LarpTools.Repo
     ( CommitInfo (..)
     , InputFile (..)
@@ -114,19 +117,6 @@ import LarpTools.Repo
     , writeInputsCommit
     )
 import LarpTools.Review.Privacy (Term)
-
-
--- | Which step to run; 'AllSteps' runs every one in order and stops at
--- the first that fails.
-data Step
-    = CheckStep
-    | InputsStep
-    | PackageStep
-    | NotesStep
-    | PushStep
-    | ReleaseStep
-    | AllSteps
-    deriving stock (Eq, Show, Bounded, Enum)
 
 
 -- | The command line's choices.
@@ -191,10 +181,24 @@ data PublishError
     | -- | The push happened and the branch is not as planned.
       PushedWrong Text
     | -- | The release command failed (its own error says what is left).
-      ReleaseFailed Text Tag ReleaseError
+      ReleaseFailed ReleaseCommand Tag ReleaseError
     | -- | After an update, the tag moved.
       TagMoved Text
     deriving stock (Eq, Show)
+
+
+-- | Which @release@ command the release step ran.
+data ReleaseCommand
+    = CreateRelease
+    | UpdateRelease
+    deriving stock (Eq, Show)
+
+
+-- | As the command line spells it.
+releaseCommandWord :: ReleaseCommand -> Text
+releaseCommandWord = \case
+    CreateRelease -> "create"
+    UpdateRelease -> "update"
 
 
 -- | One message for a person.
@@ -203,7 +207,7 @@ describePublishError settings = \case
     Refused why -> why
     Broken why -> why
     PushedWrong why -> why
-    ReleaseFailed command tag failure -> "release " <> command <> ": " <> describeReleaseError settings.site.fork tag failure
+    ReleaseFailed command tag failure -> "release " <> releaseCommandWord command <> ": " <> describeReleaseError settings.site.fork tag failure
     TagMoved why -> why
 
 
@@ -391,11 +395,18 @@ checkPlayed s commit = do
 -- @larp.exe@ it installed.
 data InstallBuild = InstallBuild
     { builtFrom :: Sha
-    , clean :: Text
-    -- ^ @clean@, or how the build was not.
+    , buildState :: BuildState
     , recordedExe :: Maybe Sha256
     , firstLine :: Text
     }
+    deriving stock (Eq, Show)
+
+
+-- | Whether a build had uncommitted changes, as its @BUILD.txt@ says.
+data BuildState
+    = Clean
+    | -- | Not clean: the word the file gives (such as @dirty:abc@).
+      Unclean Text
     deriving stock (Eq, Show)
 
 
@@ -411,7 +422,7 @@ parseInstallBuild text = case T.lines text of
             Right
                 InstallBuild
                     { builtFrom
-                    , clean = state
+                    , buildState = if state == "clean" then Clean else Unclean state
                     , recordedExe = case [h | l <- rest, Just h <- [T.stripPrefix "bin/larp.exe SHA-256 " l]] of
                         h : _ -> either (const Nothing) Just $ parseSha256 (T.toLower h)
                         [] -> Nothing
@@ -425,7 +436,7 @@ parseInstallBuild text = case T.lines text of
 -- commit's tree play's (the last argument).
 judgeInstall :: BranchName -> Sha -> InstallBuild -> Sha256 -> Bool -> Either Text ()
 judgeInstall branch commit build now sameTree
-    | build.clean /= "clean" = Left $ "the played build is " <> build.clean <> " (built with uncommitted changes); refusing"
+    | Unclean how <- build.buildState = Left $ "the played build is " <> how <> " (built with uncommitted changes); refusing"
     | isNothing build.recordedExe = Left "BUILD.txt has no 'bin/larp.exe SHA-256' line"
     | build.recordedExe /= Just now =
         Left $
@@ -955,7 +966,7 @@ stepRelease input = do
                                     <> "', not the inputs commit "
                                     <> renderSha inputs.commit
                                     <> ": run the push step first"
-                    outcome <- ExceptT $ first (ReleaseFailed "create" names.tag) <$> releaseCreate CreateInput {wanted, branch = names.snapshot}
+                    outcome <- ExceptT $ first (ReleaseFailed CreateRelease names.tag) <$> releaseCreate CreateInput {wanted, branch = names.snapshot}
                     released outcome state inputs packaged
         Just u -> do
             snapshotUnmoved s names u inputs.commit True
@@ -1000,7 +1011,7 @@ stepRelease input = do
                                     <> ": run the push step first"
                     outcome <-
                         ExceptT $
-                            first (ReleaseFailed "update" names.tag)
+                            first (ReleaseFailed UpdateRelease names.tag)
                                 <$> releaseUpdate
                                     UpdateInput
                                         { wanted

@@ -32,40 +32,14 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Assert (assertRight)
-import LarpTools.Cpu (CoreChoice (..), Cpus (..), GameState (..), Machine (..), Placement (..), Why (..), parseCpuSet)
+import LarpTools.Cpu (Cpus (..), GameState (..), Machine (..), Placement (..), Why (..))
+import LarpTools.Cpu.CoreChoice (CoreChoice (..), parseCpuSet)
 import LarpTools.Forge.Types (Sha, mkSha)
 import LarpTools.Shader.Adapter (AdapterFailure (..), Prepared (..), ShaderAdapter (..))
-import LarpTools.Shader.Info
-    ( Change (..)
-    , InfoError (..)
-    , InfoInput (..)
-    , InfoReport (..)
-    , ProgramReport (..)
-    , Revision (..)
-    , Selection (..)
-    , Side (..)
-    , adapterArgs
-    , compareTranslations
-    , reportExitCode
-    , shaderInfo
-    )
-import LarpTools.Shader.Protocol
-    ( CapKind (..)
-    , Count (..)
-    , Hello (..)
-    , LoopFact (..)
-    , Loops (..)
-    , Message (..)
-    , ProgramHash
-    , ProgramInfo (..)
-    , ProtocolError (..)
-    , Stage (..)
-    , StageLimits (..)
-    , Translation (..)
-    , encodeMessage
-    , mkProgramHash
-    , renderProgramHash
-    )
+import LarpTools.Shader.Info (Change (..), InfoError (..), InfoInput (..), InfoReport (..), ProgramReport (..), Revision (..), Side (..), adapterArgs, compareTranslations, reportExitCode, shaderInfo)
+import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash, renderProgramHash)
+import LarpTools.Shader.Protocol (CapKind (..), Count (..), Hello (..), LoopFact (..), Loops (..), Message (..), ProgramInfo (..), ProtocolError (..), Stage (..), StageLimits (..), Translation (..), encodeMessage)
+import LarpTools.Shader.Selection (Selection (..))
 import LarpTools.Shader.Settings (Settings (..), Vendor (..), Wave (..), noOverrides, resolveSettings)
 
 

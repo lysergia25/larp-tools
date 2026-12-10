@@ -5,25 +5,7 @@ values are checked in one place when the line ends, giving the typed
 'Command'.
 -}
 module LarpTools.Cli
-    ( Invocation (..)
-    , Command (..)
-    , DoctorScope (..)
-    , WatchOptions (..)
-    , ReviewPostOptions (..)
-    , FetchBaseOptions (..)
-    , ReleaseAction (..)
-    , ReleaseOptions (..)
-    , PullOpenOptions (..)
-    , PullReadyOptions (..)
-    , CommentOptions (..)
-    , ReviewRequestOptions (..)
-    , ReviewDismissOptions (..)
-    , PublishOptions (..)
-    , LogRemovalOptions (..)
-    , ShaderInfoOptions (..)
-    , MutateOptions (..)
-    , Parsed (..)
-    , parseArgs
+    ( parseArgs
     , parseTime
     ) where
 
@@ -65,9 +47,30 @@ import Text.Read (readMaybe)
 
 import Data.Text qualified as T
 
-import LarpTools.Cpu (CoreChoice, parseCoreChoice)
+import LarpTools.Cli.Types
+    ( Command (..)
+    , CommentOptions (..)
+    , Common (..)
+    , DoctorScope (..)
+    , FetchBaseOptions (..)
+    , Invocation (..)
+    , LogRemovalOptions (..)
+    , MutateOptions (..)
+    , Parsed (..)
+    , PublishOptions (..)
+    , PullOpenOptions (..)
+    , PullReadyOptions (..)
+    , ReleaseAction (..)
+    , ReleaseOptions (..)
+    , ReviewDismissOptions (..)
+    , ReviewPostOptions (..)
+    , ReviewRequestOptions (..)
+    , ShaderInfoOptions (..)
+    , WatchOptions (..)
+    )
+import LarpTools.Cpu.CoreChoice (CoreChoice, parseCoreChoice)
 import LarpTools.Forge.Release (ReleaseId (..))
-import LarpTools.Forge.Review (ReviewEvent (..), ReviewId (..))
+import LarpTools.Forge.Review (ReviewEvent, ReviewId (..), parseReviewEvent)
 import LarpTools.Forge.Types
     ( BranchName (..)
     , ForgeNumber (..)
@@ -82,260 +85,13 @@ import LarpTools.Forge.Types
     , parseRepoRef
     )
 import LarpTools.Log (Verbosity (..))
-import LarpTools.Publish (Step (..))
 import LarpTools.Publish.PlayList (Stamp, mkStamp)
-import LarpTools.Release.Spec (AssetKind (..))
-import LarpTools.Shader.Info (Selection (..))
-import LarpTools.Shader.Protocol (ProgramHash, mkProgramHash)
+import LarpTools.Publish.Step (Step, parseStep)
+import LarpTools.Release.AssetKind (AssetKind (..), parseAssetKind)
+import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash)
+import LarpTools.Shader.Selection (Selection (..))
 import LarpTools.Shader.Settings (SettingsSpec, noOverrides, parseSettingsSpec)
 import Paths_larp_tools (version)
-
-
--- | What to run, and the options every command shares.
-data Invocation = Invocation
-    { configFile :: Maybe FilePath
-    -- ^ Instead of the default config path.
-    , selectedHost :: Maybe HostId
-    -- ^ Instead of the config's default host.
-    , verbosity :: Verbosity
-    , command :: Command
-    }
-    deriving stock (Eq, Show)
-
-
--- | The commands.
-data Command
-    = -- | Check config, token, git and the API, and report a challenge.
-      Doctor DoctorScope
-    | -- | Report what is new on the pull requests we follow.
-      Watch WatchOptions
-    | -- | Post a review, checked before and read back after.
-      ReviewPost ReviewPostOptions
-    | -- | Download and verify upstream's official zips of a release.
-      FetchBase FetchBaseOptions
-    | -- | Create, update or read back our release on the fork.
-      Release ReleaseAction ReleaseOptions
-    | -- | Open a pull request from a branch of the fork.
-      PullOpen PullOpenOptions
-    | -- | Turn a draft of ours into a ready pull request.
-      PullReady PullReadyOptions
-    | -- | Comment in a thread's conversation.
-      CommentPost CommentOptions
-    | -- | Ask users to review a pull request.
-      ReviewRequest ReviewRequestOptions
-    | -- | Dismiss a review on one of our pull requests.
-      ReviewDismiss ReviewDismissOptions
-    | -- | Publish a play build as a release on the fork, by steps.
-      Publish PublishOptions
-    | -- | Read the device removals in a play log (no config, no forge).
-      LogRemoval LogRemovalOptions
-    | -- | What a revision's translator makes of shader programs (no forge).
-      ShaderInfo ShaderInfoOptions
-    | -- | Run a mutation plan: do the tests catch each fault? (no forge).
-      Mutate MutateOptions
-    deriving stock (Eq, Show)
-
-
--- | Which hosts @doctor@ checks.
-data DoctorScope
-    = -- | The one the run uses: @--host@, or the default.
-      SelectedHost
-    | -- | Every configured host.
-      AllHosts
-    deriving stock (Eq, Show)
-
-
--- | @watch@'s options.
-data WatchOptions = WatchOptions
-    { waitSeconds :: Maybe Natural
-    -- ^ Check every so many seconds until there is news.
-    , watchlistFile :: Maybe FilePath
-    -- ^ Others' threads to follow (see 'LarpTools.Watch.parseWatchlist').
-    , sinceTime :: Maybe UTCTime
-    -- ^ Look back to this time instead of the last check's start.
-    , extra :: [ForgeNumber]
-    -- ^ More threads to follow, this run only.
-    }
-    deriving stock (Eq, Show)
-
-
--- | @review post@'s options: post-review.sh's arguments, in its order.
-data ReviewPostOptions = ReviewPostOptions
-    { number :: ForgeNumber
-    , event :: ReviewEvent
-    , expectedHead :: ShaPrefix
-    , bodyFile :: FilePath
-    , commentsFile :: Maybe FilePath
-    , seenAfter :: Maybe UTCTime
-    , dryRun :: Bool
-    , allow :: Maybe Text
-    -- ^ A configured privacy term to let through, spelled as configured.
-    }
-    deriving stock (Eq, Show)
-
-
--- | @fetch-base@'s options.
-data FetchBaseOptions = FetchBaseOptions
-    { tag :: Tag
-    , into :: FilePath
-    , kinds :: NonEmpty AssetKind
-    -- ^ Both kinds unless @--only@ names one.
-    , upstreamGuard :: Maybe RepoRef
-    -- ^ @--upstream@: the host's upstream must be this repository.
-    }
-    deriving stock (Eq, Show)
-
-
--- | Which @release@ command, with what only it takes.
-data ReleaseAction
-    = -- | Create the release; the forge makes the tag at this branch.
-      CreateAction BranchName
-    | -- | Update the release: the branch at the new inputs commit, the
-      -- local repository for the git checks, the release id expected.
-      UpdateAction BranchName FilePath (Maybe ReleaseId)
-    | -- | Read back only.
-      VerifyAction
-    deriving stock (Eq, Show)
-
-
--- | The options every @release@ command takes.
-data ReleaseOptions = ReleaseOptions
-    { tag :: Tag
-    , title :: Text
-    , bodyFile :: FilePath
-    , zipFile :: FilePath
-    , commit :: Sha
-    , forkGuard :: Maybe RepoRef
-    -- ^ @--fork@: the host's fork must be this repository.
-    }
-    deriving stock (Eq, Show)
-
-
--- | @pr open@'s options.
-data PullOpenOptions = PullOpenOptions
-    { headBranch :: BranchName
-    -- ^ A branch of the host's fork.
-    , commit :: Sha
-    -- ^ The branch must be at this commit.
-    , base :: BranchName
-    -- ^ A branch of the host's upstream.
-    , title :: Text
-    , bodyFile :: FilePath
-    , draft :: Bool
-    , dryRun :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | @pr ready@'s options.
-data PullReadyOptions = PullReadyOptions
-    { number :: ForgeNumber
-    , dryRun :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | @comment@'s options.
-data CommentOptions = CommentOptions
-    { number :: ForgeNumber
-    , bodyFile :: FilePath
-    , seenAfter :: Maybe UTCTime
-    , dryRun :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | @review request@'s options.
-data ReviewRequestOptions = ReviewRequestOptions
-    { number :: ForgeNumber
-    , users :: NonEmpty Login
-    , dismissedByPush :: Bool
-    , dryRun :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | @review dismiss@'s options.
-data ReviewDismissOptions = ReviewDismissOptions
-    { number :: ForgeNumber
-    , review :: ReviewId
-    , messageFile :: FilePath
-    , dryRun :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | @publish@'s options.
-data PublishOptions = PublishOptions
-    { step :: Step
-    , unplayed :: Bool
-    , update :: Bool
-    , lead :: Maybe FilePath
-    , snapshotTime :: Maybe Stamp
-    , out :: Maybe FilePath
-    -- ^ Instead of the config's @[publish] out@.
-    , play :: Maybe FilePath
-    -- ^ The played install, instead of the config's.
-    , list :: Maybe FilePath
-    -- ^ The play list, instead of the config's.
-    , baseZip :: Maybe FilePath
-    , dryRun :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | @log removal@'s options.
-data LogRemovalOptions = LogRemovalOptions
-    { playLog :: FilePath
-    , json :: Bool
-    -- ^ The typed result as JSON instead of text.
-    , beforeSeconds :: Natural
-    -- ^ How far before the stop the card times reach.
-    }
-    deriving stock (Eq, Show)
-
-
--- | @shader info@'s options.
-data ShaderInfoOptions = ShaderInfoOptions
-    { rev :: Maybe Text
-    -- ^ The revision to translate with (default @HEAD@).
-    , base :: Maybe Text
-    -- ^ A revision to compare its translations with.
-    , selection :: Selection
-    , settings :: SettingsSpec
-    , json :: Bool
-    , cores :: Maybe CoreChoice
-    -- ^ Instead of the config's @[cpu] default@.
-    , repo :: Maybe FilePath
-    -- ^ The larp checkout, instead of the config's @[shader] repo@.
-    , shaders :: Maybe FilePath
-    -- ^ The title's shader file, instead of the config's @[shader] file@.
-    }
-    deriving stock (Eq, Show)
-
-
--- | @mutate@'s options.
-data MutateOptions = MutateOptions
-    { planFile :: FilePath
-    , cores :: Maybe CoreChoice
-    -- ^ Instead of the config's @[cpu] default@.
-    , jobs :: Maybe Natural
-    -- ^ Mutants at once, instead of a quarter of the CPUs taken.
-    , timeout :: Maybe Natural
-    -- ^ Seconds per mutant, instead of ten times the baseline's and a
-    -- minute.
-    , keep :: Bool
-    -- ^ Leave the copies and logs in place.
-    , json :: Bool
-    }
-    deriving stock (Eq, Show)
-
-
--- | The outcome of parsing: run, or print help or the version and stop.
-data Parsed
-    = Run Invocation
-    | ShowText String
-    deriving stock (Eq, Show)
 
 
 -- | Parse the arguments; 'Left' carries the message for a usage error,
@@ -391,7 +147,7 @@ doctor =
             , start = SelectedHost
             , flags = [flagBool ["all-hosts", "a"] (\on _ -> if on then AllHosts else SelectedHost) "Check every configured host, not only one"]
             , args = ([], Nothing)
-            , finish = \shared scope -> case (scope, shared.sharedHost) of
+            , finish = \shared scope -> case (scope, shared.selectedHost) of
                 (AllHosts, Just _) -> Left "give --host or --all-hosts, not both"
                 _ -> Right $ Doctor scope
             }
@@ -849,7 +605,7 @@ logRemoval =
             , finish = \shared d -> do
                 let usage = "usage: larp-tools log removal [--json] [--before SECS] PLAY_LOG"
                 playLog <- need usage d.removalLog
-                case (shared.sharedConfig, shared.sharedHost) of
+                case (shared.configFile, shared.selectedHost) of
                     (Nothing, Nothing) -> Right $ LogRemoval LogRemovalOptions {playLog, json = d.removalJson, beforeSeconds = d.removalBefore}
                     _ -> Left "log removal reads no config and no host: drop --config and --host"
             }
@@ -896,7 +652,7 @@ shaderInfo =
                     (False, h : hs) -> Right $ Programs $ h :| hs
                     (True, _) -> Left $ "give --all or hashes, not both; " <> usage
                     (False, []) -> Left usage
-                case shared.sharedHost of
+                case shared.selectedHost of
                     Just _ -> Left "shader info uses no forge: drop --host"
                     Nothing ->
                         Right $
@@ -944,7 +700,7 @@ mutateCommand =
             , args = ([positional "PLAN" "a file" filePath $ \v d -> d {mutatePlan = Just v}], Nothing)
             , finish = \shared d -> do
                 planFile <- need "usage: larp-tools mutate [--cores auto|all|e|LIST] [--jobs N] [--timeout SECS] [--keep] [--json] PLAN.toml" d.mutatePlan
-                case shared.sharedHost of
+                case shared.selectedHost of
                     Just _ -> Left "mutate uses no forge: drop --host"
                     Nothing ->
                         Right $
@@ -1029,23 +785,11 @@ repoRef = first T.unpack . parseRepoRef . T.pack
 
 
 reviewEvent :: Parse ReviewEvent
-reviewEvent = \case
-    "APPROVE" -> Right Approve
-    "REQUEST_CHANGES" -> Right RequestChanges
-    "COMMENT" -> Right Comment
-    other -> Left $ "the event is APPROVE, REQUEST_CHANGES or COMMENT, not " <> other
+reviewEvent = first T.unpack . parseReviewEvent . T.pack
 
 
 publishStep :: Parse Step
-publishStep = \case
-    "check" -> Right CheckStep
-    "inputs" -> Right InputsStep
-    "package" -> Right PackageStep
-    "notes" -> Right NotesStep
-    "push" -> Right PushStep
-    "release" -> Right ReleaseStep
-    "all" -> Right AllSteps
-    other -> Left $ "check, inputs, package, notes, push, release or all, not " <> other
+publishStep = first T.unpack . parseStep . T.pack
 
 
 stamp :: Parse Stamp
@@ -1065,10 +809,7 @@ coreChoice = first T.unpack . parseCoreChoice . T.pack
 
 
 assetKind :: Parse AssetKind
-assetKind = \case
-    "full" -> Right FullZip
-    "update" -> Right UpdateZip
-    other -> Left $ "full or update, not " <> other
+assetKind = first T.unpack . parseAssetKind . T.pack
 
 
 -- | A flag taking a value (names: the long one first), parsed into its
@@ -1119,24 +860,16 @@ data Spec b = Spec
     -- ^ Its own flags, after the shared ones in help.
     , args :: ([Arg b], Maybe (Arg b))
     -- ^ Its positional arguments in order, and what takes the rest.
-    , finish :: Shared -> b -> Either String Command
+    , finish :: Common -> b -> Either String Command
     -- ^ At the line's end: the required values, and the rules across
     -- flags, checked in one place.
-    }
-
-
--- | The options every command takes.
-data Shared = Shared
-    { sharedConfig :: Maybe FilePath
-    , sharedHost :: Maybe HostId
-    , sharedVerbosity :: Verbosity
     }
 
 
 -- | A command's line so far: the shared options, its own value, and the
 -- text to print instead of running (help, the version).
 data Draft b = Draft
-    { shared :: Shared
+    { shared :: Common
     , own :: b
     , shown :: Maybe String
     }
@@ -1155,14 +888,13 @@ data Pick
 leaf :: Spec b -> Node
 leaf spec = Node {shape = remap2 (const ()) (const startDraft) $ commandMode [spec.name], parse}
   where
-    startDraft = Draft {shared = Shared Nothing Nothing Quiet, own = spec.start, shown = Nothing}
+    startDraft = Draft {shared = Common Nothing Nothing Quiet, own = spec.start, shown = Nothing}
     parse before argv = first ((unwords (drop 1 before <> [spec.name]) <> ": ") <>) $ do
         line <- process (commandMode $ before <> [spec.name]) argv
         case line.shown of
             Just text -> Right $ ShowText text
             Nothing -> Run . invocation line.shared <$> spec.finish line.shared line.own
-    invocation shared command' =
-        Invocation {configFile = shared.sharedConfig, selectedHost = shared.sharedHost, verbosity = shared.sharedVerbosity, command = command'}
+    invocation common command' = Invocation {common, command = command'}
     commandMode words' = self
       where
         self =
@@ -1229,13 +961,13 @@ textFlags set header self format =
     ]
 
 
-sharedFlags :: [Flag Shared]
+sharedFlags :: [Flag Common]
 sharedFlags =
     [ valued ["config", "c"] "FILE" "Config file (default: $XDG_CONFIG_HOME/larp-tools/config.toml)" filePath $
-        \v s -> s {sharedConfig = Just v}
+        \v s -> s {configFile = Just v}
     , valued ["host", "h"] "ID" "The configured host to use (default: the config's default-host)" (fmap HostId . nonEmptyText) $
-        \v s -> s {sharedHost = Just v}
-    , flagBool ["verbose", "v"] (\on s -> s {sharedVerbosity = if on then Verbose else Quiet}) "Log each request to stderr"
+        \v s -> s {selectedHost = Just v}
+    , flagBool ["verbose", "v"] (\on s -> s {verbosity = if on then Verbose else Quiet}) "Log each request to stderr"
     ]
 
 
