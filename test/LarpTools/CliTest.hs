@@ -6,11 +6,12 @@ module LarpTools.CliTest
 import Control.Monad (void)
 import Data.Maybe (isJust)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
 import LarpTools.Assert (assertLeft, assertRight)
-import LarpTools.Cli (Command (..), DoctorScope (..), Invocation (..), Parsed (..), WatchOptions (..), parseArgs, parseTime)
-import LarpTools.Forge.Types (ForgeNumber (..), HostId (..))
+import LarpTools.Cli (Command (..), DoctorScope (..), Invocation (..), Parsed (..), ReviewPostOptions (..), WatchOptions (..), parseArgs, parseTime)
+import LarpTools.Forge.Review (ReviewEvent (..))
+import LarpTools.Forge.Types (ForgeNumber (..), HostId (..), renderShaPrefix)
 import LarpTools.Log (Verbosity (..))
 
 
@@ -64,6 +65,33 @@ tests =
             parseTime "2026-12-08T11:05:00+01:00" @?= parseTime "2026-12-08T10:05:00Z"
             isJust (parseTime "2026-12-08T10:05:00Z") @?= True
             parseTime "2026-12-08" @?= Nothing
+        , testCase "review post: post-review.sh's arguments, in its order" $ do
+            parsed <- assertRight $ parseArgs ["review", "post", "--seen-after", "2026-12-08T10:05:00Z", "--dry-run", "--allow", "a.log", "7", "APPROVE", "abcdef1", "body.md", "c.json"]
+            case (.command) <$> invocationOf parsed of
+                Just (ReviewPost o) -> do
+                    (o.number, o.event, o.bodyFile, o.commentsFile, o.dryRun, o.allow)
+                        @?= (ForgeNumber 7, Approve, "body.md", Just "c.json", True, Just "a.log")
+                    o.seenAfter @?= parseTime "2026-12-08T10:05:00Z"
+                    renderShaPrefix o.expectedHead @?= "abcdef1"
+                other -> assertFailure $ "expected review post, got " <> show other
+            bare <- assertRight $ parseArgs ["review", "post", "7", "COMMENT", "abcdef1", "body.md"]
+            case (.command) <$> invocationOf bare of
+                Just (ReviewPost o) -> (o.commentsFile, o.seenAfter, o.dryRun) @?= (Nothing, Nothing, False)
+                other -> assertFailure $ "expected review post, got " <> show other
+        , testCase "post-review-bad-args (the arguments' part)" $
+            mapM_
+                (assertLeft . parseArgs . (["review", "post"] <>))
+                [ ["7", "SHOUT", "abcdef1", "body.md"]
+                , ["7", "COMMENT", "abcdef", "body.md"]
+                , ["7", "COMMENT"]
+                , ["x7", "COMMENT", "abcdef1", "body.md"]
+                , ["7", "COMMENT", "abcdef1", "body.md", "c.json", "extra"]
+                , ["--seen-after", "not-a-time", "7", "COMMENT", "abcdef1", "body.md"]
+                , ["--seen-after"]
+                , []
+                ]
+        , testCase "review alone is a usage error" $
+            void (assertLeft (parseArgs ["review"]))
         , testCase "no command and an unknown command are usage errors" $ do
             _ <- assertLeft $ parseArgs []
             void (assertLeft (parseArgs ["bogus"]))

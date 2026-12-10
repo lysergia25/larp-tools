@@ -13,6 +13,11 @@ token.
   on our pull requests and the watched threads since the last check
   (comments, reviews, pushes, state changes, a head past our review,
   conflicts); `--wait` checks until there is news.
+- `larp-tools review post [--seen-after TIME] [--dry-run] PR EVENT HEAD
+  BODY [COMMENTS]`: post a review safely: privacy scan, the pull request
+  open and at HEAD, each comment on a line of the diff, no newer activity;
+  posted pending, read back, submitted, read back. Needs `[review]
+  privacy-terms` in the config.
 - `larp-tools --help` and `larp-tools COMMAND --help` list every option.
   `--host ID` picks a configured host for one run.
 

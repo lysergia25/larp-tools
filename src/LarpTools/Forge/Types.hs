@@ -41,7 +41,8 @@ module LarpTools.Forge.Types
     , ServerVersion (..)
     , renderTimestamp
 
-      -- * API paths
+      -- * API requests
+    , HttpMethod (..)
     , ApiPath
     , apiPath
     , apiPathSegments
@@ -258,6 +259,13 @@ renderTimestamp = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
 -- | What the server's @/version@ reports, such as @17.0.2+gitea-1.22.0@.
 newtype ServerVersion = ServerVersion {unServerVersion :: Text}
     deriving stock (Eq, Show)
+
+
+-- | The methods the tool sends.
+data HttpMethod
+    = HttpGet
+    | HttpPost
+    deriving stock (Eq, Show, Bounded, Enum)
 
 
 -- | A path under the API root (@/api/v1@), as segments. It holds no host,

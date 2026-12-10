@@ -9,6 +9,7 @@ module LarpTools.Cli
     , Command (..)
     , DoctorScope (..)
     , WatchOptions (..)
+    , ReviewPostOptions (..)
     , Parsed (..)
     , parseArgs
     , parseTime
@@ -37,7 +38,10 @@ import Text.Read (readMaybe)
 import Data.Text qualified as T
 import System.Console.CmdArgs.Implicit qualified as CmdArgs
 
-import LarpTools.Forge.Types (ForgeNumber (..), HostId (..))
+import Data.Text (Text)
+
+import LarpTools.Forge.Review (ReviewEvent (..))
+import LarpTools.Forge.Types (ForgeNumber (..), HostId (..), ShaPrefix, mkShaPrefix)
 import LarpTools.Log (Verbosity (..))
 import Paths_larp_tools (version)
 
@@ -60,6 +64,8 @@ data Command
       Doctor DoctorScope
     | -- | Report what is new on the pull requests we follow.
       Watch WatchOptions
+    | -- | Post a review, checked before and read back after.
+      ReviewPost ReviewPostOptions
     deriving stock (Eq, Show)
 
 
@@ -82,6 +88,21 @@ data WatchOptions = WatchOptions
     -- ^ Look back to this time instead of the last check's start.
     , extra :: [ForgeNumber]
     -- ^ More threads to follow, this run only.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @review post@'s options: post-review.sh's arguments, in its order.
+data ReviewPostOptions = ReviewPostOptions
+    { number :: ForgeNumber
+    , event :: ReviewEvent
+    , expectedHead :: ShaPrefix
+    , bodyFile :: FilePath
+    , commentsFile :: Maybe FilePath
+    , seenAfter :: Maybe UTCTime
+    , dryRun :: Bool
+    , allow :: Maybe Text
+    -- ^ A configured privacy term to let through, spelled as configured.
     }
     deriving stock (Eq, Show)
 
@@ -120,6 +141,15 @@ data Args
         , since :: Maybe String
         , numbers :: [String]
         }
+    | ReviewPostArgs
+        { config :: Maybe FilePath
+        , host :: Maybe String
+        , verbose :: Bool
+        , seen_after :: Maybe String
+        , dry_run :: Bool
+        , allow_term :: Maybe String
+        , positional :: [String]
+        }
     deriving stock (Data, Show)
 
 
@@ -138,7 +168,36 @@ toInvocation = \case
         sinceTime <- traverse (\t -> maybe (Left $ "watch: --since: not a time: " <> t) Right $ parseTime t) since
         extra <- traverse threadNumber numbers
         pure $ common config host verbose $ Watch WatchOptions {waitSeconds, watchlistFile = watchlist, sinceTime, extra}
+    ReviewPostArgs {config, host, verbose, seen_after, dry_run, allow_term, positional} -> do
+        (prText, eventText, headText, bodyFile, commentsFile) <- case positional of
+            [a, b, c, d] -> Right (a, b, c, d, Nothing)
+            [a, b, c, d, e] -> Right (a, b, c, d, Just e)
+            _ -> Left reviewUsage
+        number <- maybe (Left $ "review post: not a pull request number: " <> prText) (Right . ForgeNumber) $ readMaybe prText
+        event <- case eventText of
+            "APPROVE" -> Right Approve
+            "REQUEST_CHANGES" -> Right RequestChanges
+            "COMMENT" -> Right Comment
+            other -> Left $ "review post: the event is APPROVE, REQUEST_CHANGES or COMMENT, not " <> other
+        expectedHead <- either (Left . ("review post: " <>) . T.unpack) Right $ mkShaPrefix $ T.pack headText
+        seenAfter <- traverse (\t -> maybe (Left $ "review post: --seen-after: not a time: " <> t) Right $ parseTime t) seen_after
+        pure $
+            common config host verbose $
+                ReviewPost
+                    ReviewPostOptions
+                        { number
+                        , event
+                        , expectedHead
+                        , bodyFile
+                        , commentsFile
+                        , seenAfter
+                        , dryRun = dry_run
+                        , allow = T.pack <$> allow_term
+                        }
   where
+    reviewUsage =
+        "usage: larp-tools review post [--seen-after TIME] [--dry-run] [--allow TERM]"
+            <> " PR APPROVE|REQUEST_CHANGES|COMMENT HEAD-PREFIX BODY-FILE [COMMENTS-FILE]"
     positive n
         | n > 0 = Right $ fromIntegral n
         | otherwise = Left $ "watch: --wait: give a number of seconds above 0, not " <> show n
@@ -174,7 +233,7 @@ argsMode = parent
             { modeNames = ["larp-tools"]
             , modeHelp = "A Forgejo client for working on larp."
             , modeHelpSuffix = []
-            , modeGroupModes = toGroup [doctorMode, watchMode]
+            , modeGroupModes = toGroup [doctorMode, watchMode, reviewMode]
             , modeGroupFlags =
                 toGroup
                     [ flagHelpSimple $ \v -> v {cmdArgsHelp = Just $ show $ helpText [] HelpFormatDefault parent}
@@ -184,8 +243,19 @@ argsMode = parent
             , modeCheck = \v ->
                 if isJust (cmdArgsHelp v) || isJust (cmdArgsVersion v)
                     then Right v
-                    else Left "give a command (doctor, watch); --help lists them"
+                    else Left "give a command (doctor, watch, review post); --help lists them"
             }
+    -- @review@ is a group: its one command so far is @post@.
+    reviewMode =
+        postMode
+            { modeNames = ["review"]
+            , modeHelp = "Reviews: post"
+            , modeGroupModes = toGroup [postMode]
+            , modeGroupFlags = toGroup []
+            , modeArgs = ([], Nothing)
+            , modeCheck = const $ Left "give a review command (post)"
+            }
+    postMode = (commandMode reviewPostAnnotation) {modeNames = ["post"]}
     doctorMode = (commandMode doctorAnnotation) {modeNames = ["doctor"]}
     watchMode = (commandMode watchAnnotation) {modeNames = ["watch"]}
 
@@ -238,6 +308,37 @@ watchAnnotation =
         += CmdArgs.help
             "Print what is new on our pull requests, the watchlist's threads and N...: comments, reviews, pushes, state changes, a head past our review, conflicts"
         += CmdArgs.program "larp-tools watch"
+
+
+reviewPostAnnotation :: Annotate Ann
+reviewPostAnnotation =
+    record
+        ReviewPostArgs
+            { config = Nothing
+            , host = Nothing
+            , verbose = False
+            , seen_after = Nothing
+            , dry_run = False
+            , allow_term = Nothing
+            , positional = []
+            }
+        [ config := Nothing += configHelp += CmdArgs.typFile
+        , host := Nothing += hostHelp += CmdArgs.typ "ID"
+        , verbose := False += verboseHelp
+        , seen_after := Nothing
+            += CmdArgs.help "Others' comments and reviews up to this ISO 8601 time have been read"
+            += CmdArgs.typ "TIME"
+        , dry_run := False += CmdArgs.help "Run every check, then print what would be sent instead of sending"
+        , allow_term := Nothing
+            += CmdArgs.name "allow"
+            += CmdArgs.explicit
+            += CmdArgs.help "Let one configured privacy term through, spelled as in the config"
+            += CmdArgs.typ "TERM"
+        , positional := [] += CmdArgs.args += CmdArgs.typ "PR EVENT HEAD BODY [COMMENTS]"
+        ]
+        += CmdArgs.help
+            "Post a review on upstream: check the pull request, the comments' lines, newer activity and privacy, post it pending, read it back, submit, read back. EVENT is APPROVE, REQUEST_CHANGES or COMMENT; HEAD is the head's first 7+ hex digits; COMMENTS is a JSON array of {path, line, side, body[, start_line]}. Exits: 2 usage, 3 closed, locked or moved, 4 privacy, 5 read-back, 6 not in the diff, 7 newer activity"
+        += CmdArgs.program "larp-tools review post"
 
 
 -- | The shared options' help.

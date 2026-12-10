@@ -1,5 +1,5 @@
 {- | The one place requests to the forge are made, with req. Every request
-here is a GET under the API root that carries the configured
+here is a GET (or, for a write, a POST) under the API root that carries the configured
 User-Agent and, when there is one, the token (redacted from anything
 shown); keeps its distance from the previous request; follows no
 redirect; and has its reply classified by "LarpTools.Forge.Http.Status"
@@ -20,6 +20,7 @@ module LarpTools.Forge.Http
     , getOne
     , getPages
     , getText
+    , postOne
     , timeParam
     , nextStart
     , pageSize
@@ -44,6 +45,8 @@ import Network.HTTP.Req
     , HttpConfig (..)
     , NoReqBody (..)
     , Option
+    , POST (..)
+    , ReqBodyJson (..)
     , Url
     , defaultHttpConfig
     , header
@@ -55,7 +58,7 @@ import Network.HTTP.Req
     , toVanillaResponse
     , useURI
     )
-import Network.HTTP.Types (methodGet, statusCode)
+import Network.HTTP.Types (methodGet, methodPost, statusCode)
 import Text.URI (URI)
 
 import Data.Aeson qualified as Aeson
@@ -77,6 +80,7 @@ import LarpTools.Forge.Types
     ( ApiPath
     , BaseUrl
     , HostId
+    , HttpMethod (..)
     , UserAgent
     , apiPathSegments
     , baseUri
@@ -150,7 +154,7 @@ getOne
     -> (Value -> Parser a)
     -> Eff es (Either ApiFailure a)
 getOne client path query decode = do
-    fetched <- fetch client path $ requestUri client path query
+    fetched <- fetch client Get path $ requestUri client path query
     pure $ fetched >>= decodeWith path decode . (.body)
 
 
@@ -163,7 +167,21 @@ getText
     -> Eff es (Either ApiFailure Text)
 getText client path =
     fmap (TE.decodeUtf8With TE.lenientDecode . LBS.toStrict . (.body))
-        <$> fetch client path (requestUri client path [])
+        <$> fetch client Get path (requestUri client path [])
+
+
+-- | POST a JSON body and decode the reply. Never retried: a write that
+-- timed out may have happened, and sending it again could post twice.
+postOne
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> ApiPath
+    -> Value
+    -> (Value -> Parser a)
+    -> Eff es (Either ApiFailure a)
+postOne client path body decode = do
+    fetched <- fetch client (Post body) path $ requestUri client path []
+    pure $ fetched >>= decodeWith path decode . (.body)
 
 
 -- | A time as a query value: RFC 3339 in UTC, whole seconds.
@@ -187,7 +205,7 @@ getPages client path query decode = go (1 :: Int) [] firstUri [] 0 0
         requestUri client path $
             query <> [("limit", T.pack $ show pageSize), ("page", "1")]
     go page fetched uri acc received nulls =
-        fetch client path uri >>= \case
+        fetch client Get path uri >>= \case
             Left failure -> pure $ Left failure
             Right reply -> case decodePage path decode reply.body of
                 Left failure -> pure $ Left failure
@@ -208,18 +226,25 @@ pageSize :: Int
 pageSize = 50
 
 
--- | Wait for the client's turn, send the GET, and classify the reply.
+-- | A request's method, with the body a write sends.
+data Outgoing
+    = Get
+    | Post Value
+
+
+-- | Wait for the client's turn, send the request, and classify the reply.
 fetch
     :: (IOE :> es, Log :> es)
     => Client
+    -> Outgoing
     -> ApiPath
     -> URI
     -> Eff es (Either ApiFailure Reply)
-fetch client path uri = do
+fetch client outgoing path uri = do
     waitTurn client
-    logEvent $ RequestSent path
+    logEvent $ RequestSent (methodOf outgoing) path
     retries <- liftIO $ newIORef (0 :: Int)
-    result <- liftIO $ try $ sendGet client (countRetries retries) uri
+    result <- liftIO $ try $ send client (countRetries retries) outgoing uri
     retried <- liftIO $ readIORef retries
     when (retried > 0) $ logEvent $ Retried path retried
     pure $ case result of
@@ -258,24 +283,37 @@ nextStart :: NominalDiffTime -> UTCTime -> Maybe UTCTime -> UTCTime
 nextStart spacing now = maybe now (max now . addUTCTime spacing)
 
 
--- | One GET, retried by the retry judges, with no redirect followed and
--- every status returned for 'classify' to judge.
-sendGet :: Client -> RetryPolicyM IO -> URI -> IO Reply
-sendGet client policy uri = case useURI uri of
-    Just (Left (url, opts)) -> send url opts
-    Just (Right (url, opts)) -> send url opts
+-- | The log's name for a request's method.
+methodOf :: Outgoing -> HttpMethod
+methodOf = \case
+    Get -> HttpGet
+    Post _ -> HttpPost
+
+
+-- | One request, retried by the retry judges (which retry reads only),
+-- with no redirect followed and every status returned for 'classify' to
+-- judge.
+send :: Client -> RetryPolicyM IO -> Outgoing -> URI -> IO Reply
+send client policy outgoing uri = case useURI uri of
+    Just (Left (url, opts)) -> sendTo url opts
+    Just (Right (url, opts)) -> sendTo url opts
     -- Only URIs from 'requestUri' and checked next links reach here.
     Nothing -> ioError $ userError $ "not an http(s) URL: " <> T.unpack (URI.render uri)
   where
-    send :: Url scheme -> Option scheme -> IO Reply
-    send url opts = do
-        response <- runReq config $ req GET url NoReqBody lbsResponse $ opts <> headers
+    sendTo :: Url scheme -> Option scheme -> IO Reply
+    sendTo url opts = do
+        response <- runReq config $ case outgoing of
+            Get -> req GET url NoReqBody lbsResponse $ opts <> headers
+            Post body -> req POST url (ReqBodyJson body) lbsResponse $ opts <> headers
         pure
             Reply
                 { status = responseStatusCode response
                 , headers = Http.responseHeaders $ toVanillaResponse response
                 , body = responseBody response
                 }
+    method = case outgoing of
+        Get -> methodGet
+        Post _ -> methodPost
     headers :: Option scheme
     headers =
         header "User-Agent" (TE.encodeUtf8 $ renderUserAgent client.settings.userAgent)
@@ -288,10 +326,10 @@ sendGet client policy uri = case useURI uri of
             , httpConfigRetryPolicy = policy
             , httpConfigRetryJudge = \_ response ->
                 retryReply
-                    methodGet
+                    method
                     (statusCode $ Http.responseStatus response)
                     (Http.responseHeaders response)
-            , httpConfigRetryJudgeException = \_ e -> retryException methodGet e
+            , httpConfigRetryJudgeException = \_ e -> retryException method e
             }
 
 

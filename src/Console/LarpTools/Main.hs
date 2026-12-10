@@ -9,23 +9,35 @@ module Console.LarpTools.Main
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
 import Control.Monad (when)
+import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
-import Data.Time (getCurrentTime)
+import Data.Time (UTCTime (..), getCurrentTime)
 import Data.Traversable (for)
 import Effectful (runEff)
+import System.Directory (getModificationTime)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (stderr)
 
+import Data.ByteString.Lazy qualified as LBS
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import LarpTools.Cli (Command (..), DoctorScope (..), Invocation (..), Parsed (..), WatchOptions (..), parseArgs)
+import LarpTools.Cli
+    ( Command (..)
+    , DoctorScope (..)
+    , Invocation (..)
+    , Parsed (..)
+    , ReviewPostOptions (..)
+    , WatchOptions (..)
+    , parseArgs
+    )
 import LarpTools.Config
     ( Config (..)
     , HostConfig (..)
     , Repos (..)
+    , ReviewConfig (..)
     , defaultConfigPath
     , describeConfigError
     , hostList
@@ -37,6 +49,7 @@ import LarpTools.Config.Token (Token, readToken)
 import LarpTools.Doctor (DoctorInput (..), DoctorReport, TokenStatus (..), doctor, doctorPassed, renderDoctor)
 import LarpTools.Forge.Effect.Issues (runIssuesHttp)
 import LarpTools.Forge.Effect.Pulls (runPullsHttp)
+import LarpTools.Forge.Effect.ReviewWrites (runReviewWritesHttp, runReviewWritesRefused)
 import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
 import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
@@ -45,6 +58,9 @@ import LarpTools.Forge.Http.Retry (defaultRetryPolicy)
 import LarpTools.Forge.Types (HostId (..), Login (..), Owner (..), RepoRef (..))
 import LarpTools.Git (runGitProcess)
 import LarpTools.Log (runLogStderr)
+import LarpTools.Review.Comments (parseComments)
+import LarpTools.Review.Post (PostInput (..), describePostReviewError, postExitCode, postReview, renderOutcome, usableBody)
+import LarpTools.Review.Privacy (withoutTerm)
 import LarpTools.Watch
     ( WatchError (..)
     , WatchInput (..)
@@ -87,6 +103,63 @@ runInvocation invocation = do
                 pure $ doctorPassed report
             exitWith $ if and passed then ExitSuccess else ExitFailure 1
         Watch options -> watchHost invocation options selected
+        ReviewPost options -> reviewHost invocation options config selected
+
+
+-- | Run @review post@ on a host: read the files, then the command. A dry
+-- run gets a write interpreter that sends nothing.
+reviewHost :: Invocation -> ReviewPostOptions -> Config -> HostConfig -> IO ()
+reviewHost invocation options config host = do
+    review <- maybe (failWith "review post: the config has no [review] privacy-terms") pure config.review
+    terms <-
+        either (failWith . ("review post: " <>)) pure $
+            maybe Right withoutTerm options.allow $
+                toList review.privacyTerms
+    body <-
+        try (T.readFile options.bodyFile) >>= \case
+            Right text -> maybe (failWith $ "review post: the body file is empty: " <> T.pack options.bodyFile) pure $ usableBody text
+            Left (e :: IOException) -> failWith $ "review post: " <> T.pack (show e)
+    written <- floorSeconds <$> getModificationTime options.bodyFile
+    comments <- case options.commentsFile of
+        Nothing -> pure []
+        Just file ->
+            try (LBS.readFile file) >>= \case
+                Left (e :: IOException) -> failWith $ "review post: bad comments file: " <> T.pack (show e)
+                Right raw -> either (failWith . ("review post: bad comments file: " <>)) (pure . toList) $ parseComments raw
+    found <- readToken host.tokenEnv host.tokenFrom
+    client <- clientFor host $ fst <$> either (const Nothing) Just found
+    let input =
+            PostInput
+                { repo = host.repos.upstream
+                , number = options.number
+                , event = options.event
+                , expectedHead = options.expectedHead
+                , body
+                , bodyWrittenAt = written
+                , comments
+                , seenAfter = options.seenAfter
+                , terms
+                , dryRun = options.dryRun
+                }
+        writes
+            | options.dryRun = runReviewWritesRefused
+            | otherwise = runReviewWritesHttp client
+    result <-
+        runEff
+            . runLogStderr invocation.verbosity
+            . runServerHttp client
+            . runPullsHttp client
+            . runIssuesHttp client
+            . runReviewsHttp client
+            . writes
+            $ postReview input
+    case result of
+        Left failure -> do
+            T.hPutStr stderr $ T.unlines $ map ("larp-tools: review post: " <>) $ T.lines $ describePostReviewError failure
+            exitWith $ ExitFailure $ postExitCode failure
+        Right outcome -> T.putStr $ renderOutcome outcome
+  where
+    floorSeconds t = t {utctDayTime = fromInteger $ floor $ utctDayTime t}
 
 
 -- | Run @watch@ on a host: one check, or checks every so many seconds

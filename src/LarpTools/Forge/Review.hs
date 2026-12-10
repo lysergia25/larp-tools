@@ -10,6 +10,13 @@ module LarpTools.Forge.Review
     , ReviewComment (..)
     , ReviewCommentId (..)
     , PostedLine (..)
+    , reviewStateName
+
+      -- * Posting
+    , ReviewEvent (..)
+    , eventState
+    , NewReview (..)
+    , InlineComment (..)
     ) where
 
 import Data.Text (Text)
@@ -21,6 +28,7 @@ import LarpTools.Forge.Types
     , Sha
     , TeamName
     )
+import LarpTools.Review.Diff (DiffPosition)
 
 
 -- | One review, or one review request (state 'ReviewRequested').
@@ -92,4 +100,49 @@ newtype ReviewCommentId = ReviewCommentId {unReviewCommentId :: Natural}
 data PostedLine
     = OnNewLine Natural
     | OnOldLine Natural
+    deriving stock (Eq, Show)
+
+
+-- | A review state as people quote it (GitHub's names, which the scripts
+-- that read the tool's lines know).
+reviewStateName :: ReviewState -> Text
+reviewStateName = \case
+    Approved -> "APPROVED"
+    ChangesRequested -> "CHANGES_REQUESTED"
+    Commented -> "COMMENTED"
+    PendingReview -> "PENDING"
+    ReviewRequested -> "REVIEW_REQUESTED"
+
+
+-- | What a posted review says.
+data ReviewEvent
+    = Approve
+    | RequestChanges
+    | Comment
+    deriving stock (Eq, Show, Bounded, Enum)
+
+
+-- | The state a review submitted with the event has.
+eventState :: ReviewEvent -> ReviewState
+eventState = \case
+    Approve -> Approved
+    RequestChanges -> ChangesRequested
+    Comment -> Commented
+
+
+-- | A review to create, pending until it is submitted.
+data NewReview = NewReview
+    { commit :: Sha
+    -- ^ The head the review and its comments' positions were checked at.
+    , body :: Text
+    , comments :: [InlineComment]
+    }
+    deriving stock (Eq, Show)
+
+
+-- | A comment on a diff position.
+data InlineComment = InlineComment
+    { at :: DiffPosition
+    , body :: Text
+    }
     deriving stock (Eq, Show)

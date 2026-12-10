@@ -60,6 +60,7 @@ library:
         - modern-uri >= 0.3 && < 0.4
         - req >= 3.13 && < 4
         - retry >= 0.9 && < 1
+        - scientific < 1
         - stm < 3
         - text >= 2 && < 3
         - time < 2

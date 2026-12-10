@@ -15,6 +15,8 @@ module LarpTools.Fake
     , runReviewsFake
     , runIssuesFake
     , runTimelineFake
+    , runReviewWritesFake
+    , WriteQuirk (..)
     , runReleasesFake
     , runServerFake
     , runGitFake
@@ -22,8 +24,9 @@ module LarpTools.Fake
     ) where
 
 import Data.Map.Strict (Map)
+import Data.Maybe (listToMaybe)
 import Data.Text (Text)
-import Data.Time (UTCTime)
+import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, reinterpret_)
 import Effectful.State.Static.Local (State, get, modify, runState)
@@ -34,14 +37,27 @@ import Data.Text qualified as T
 import LarpTools.Forge.Effect.Issues (Issues (..))
 import LarpTools.Forge.Effect.Pulls (Pulls (..))
 import LarpTools.Forge.Effect.Releases (Releases (..))
+import LarpTools.Forge.Effect.ReviewWrites (ReviewWrites (..))
 import LarpTools.Forge.Effect.Reviews (Reviews (..))
 import LarpTools.Forge.Effect.Server (Server (..))
 import LarpTools.Forge.Effect.Timeline (Timeline (..))
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Issue (IssueComment, Thread (..))
-import LarpTools.Forge.Pull (PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
 import LarpTools.Forge.Release (Release (..))
-import LarpTools.Forge.Review (Review (..), ReviewComment, ReviewId (..))
+import LarpTools.Forge.Review
+    ( InlineComment (..)
+    , NewReview (..)
+    , PostedLine (..)
+    , Review (..)
+    , ReviewComment (..)
+    , ReviewCommentId (..)
+    , ReviewEvent
+    , ReviewId (..)
+    , ReviewState (..)
+    , Reviewer (..)
+    , eventState
+    )
 import LarpTools.Forge.Timeline (TimelineEntry (..))
 import LarpTools.Forge.Types
     ( ForgeNumber (..)
@@ -55,6 +71,7 @@ import LarpTools.Forge.Types
     )
 import LarpTools.Git (Git (..), GitFailure (..))
 import LarpTools.Log (Log (..), LogEvent)
+import LarpTools.Review.Diff (Side (..), positionExtraLines, positionLine, positionPath, positionSide)
 
 
 -- | What the fake forge and git remotes hold.
@@ -72,7 +89,25 @@ data World = World
     , remoteHeads :: Map Text Sha
     -- ^ By clone URL; a URL not here fails as git does for a missing repo.
     , blockedBy :: Maybe ApiFailure
+    , failOn :: FakeCall -> Maybe ApiFailure
+    -- ^ One kind of call failing while the rest answer.
+    , quirks :: [WriteQuirk]
     }
+
+
+-- | Ways the fake forge's writes go wrong, for read-back tests.
+data WriteQuirk
+    = -- | A created review stores this body instead.
+      StoreBodyAs Text
+    | -- | The created review's comment number N (from 1) lands a line lower.
+      ShiftComment Int
+    | -- | A submitted review ends in this state.
+      SubmitAs ReviewState
+    | -- | After this many pull request reads, the head moves to the commit.
+      MoveHeadAfterReads Int Sha
+    | -- | Every write fails so.
+      WritesFail ApiFailure
+    deriving stock (Eq, Show)
 
 
 -- | No objects, a server that answers @/version@ and @/user@ with 404.
@@ -91,6 +126,8 @@ emptyWorld =
         , user = Left $ NotFound $ apiPath ["user"]
         , remoteHeads = Map.empty
         , blockedBy = Nothing
+        , failOn = const Nothing
+        , quirks = []
         }
 
 
@@ -109,6 +146,8 @@ data FakeCall
     | GotTimeline ForgeNumber UTCTime
     | GotRelease Tag
     | ListedReleases
+    | CreatedReview ForgeNumber NewReview
+    | SubmittedReview ForgeNumber ReviewId ReviewEvent
     deriving stock (Eq, Show)
 
 
@@ -125,13 +164,24 @@ runFake world program = do
     pure (a, world', reverse calls)
 
 
--- | Answer from the world.
+-- | Answer from the world; a 'MoveHeadAfterReads' quirk moves the head
+-- once the pull request has been read that often.
 runPullsFake :: (FakeForge es) => Eff (Pulls : es) a -> Eff es a
 runPullsFake = interpret_ $ \case
-    GetPull repo number -> answer (GotPull number) $ \world ->
-        case filter ((== number) . (.number)) (inRepo repo world) of
-            pull : _ -> Right pull
-            [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["pulls", numberText number]
+    GetPull repo number -> do
+        result <- answer (GotPull number) $ \world ->
+            case filter ((== number) . (.number)) (inRepo repo world) of
+                pull : _ -> Right pull
+                [] -> Left $ NotFound $ apiPath $ repoSegments repo <> ["pulls", numberText number]
+        calls :: [FakeCall] <- get
+        world :: World <- get
+        let timesRead = length [() | GotPull n <- calls, n == number]
+        sequence_
+            [ modify $ \w -> w {pulls = Map.adjust (map $ moveHead number sha) repo w.pulls}
+            | MoveHeadAfterReads after sha <- world.quirks
+            , after == timesRead
+            ]
+        pure result
     ListPulls repo query -> answer (ListedPulls repo query) $ \world ->
         Right $ filter (matches query) $ inRepo repo world
     GetDiff repo number -> answer (GotDiff number) $ \world ->
@@ -167,6 +217,101 @@ runReviewsFake = interpret_ $ \case
             repoSegments repo
                 <> ["pulls", numberText number, "reviews", T.pack $ show review.unReviewId]
                 <> rest
+
+
+-- | Write to the world as the forge does: a new pending review (or, as
+-- Forgejo does, the comments added to our pending review if there is
+-- one), and submitting a pending review with an event. The quirks make
+-- what is stored differ from what was sent.
+runReviewWritesFake :: (FakeForge es) => Eff (ReviewWrites : es) a -> Eff es a
+runReviewWritesFake = interpret_ $ \case
+    CreatePendingReview repo number new -> do
+        modify (CreatedReview number new :)
+        world :: World <- get
+        case (writeFailure world, world.user) of
+            (Just failure, _) -> pure $ Left failure
+            (_, Left failure) -> pure $ Left failure
+            (Nothing, Right me) -> do
+                let existing = Map.findWithDefault [] (repo, number) world.reviews
+                    ours = [r | r <- existing, r.reviewer == ByUser me, r.state == PendingReview]
+                    rid = case ours of
+                        r : _ -> r.reviewId
+                        [] -> ReviewId $ 1 + maximum (99 : [i | r <- concat (Map.elems world.reviews), let ReviewId i = r.reviewId])
+                    body = last $ new.body : [b | StoreBodyAs b <- world.quirks]
+                    review =
+                        Review
+                            { reviewId = rid
+                            , reviewer = ByUser me
+                            , state = PendingReview
+                            , commit = Just new.commit
+                            , stale = False
+                            , dismissed = False
+                            , submittedAt = Nothing
+                            , body
+                            , codeComments = fromIntegral $ length new.comments
+                            , url = "https://forge.test/review/" <> T.pack (show rid.unReviewId)
+                            }
+                    comments =
+                        [ ReviewComment
+                            { commentId = ReviewCommentId $ 1000 + fromIntegral i
+                            , review = rid
+                            , author = me
+                            , body = c.body
+                            , path = positionPath c.at
+                            , line = shifted i $ case positionSide c.at of
+                                NewSide -> OnNewLine $ positionLine c.at
+                                OldSide -> OnOldLine $ positionLine c.at
+                            , extraLines = positionExtraLines c.at
+                            , createdAt = UTCTime (fromGregorian 2026 12 8) 0
+                            , url = "https://forge.test/rc/" <> T.pack (show i)
+                            }
+                        | (i, c) <- zip [1 :: Int ..] new.comments
+                        ]
+                    shifted i line
+                        | ShiftComment i `elem` world.quirks = case line of
+                            OnNewLine l -> OnNewLine (l + 1)
+                            OnOldLine l -> OnOldLine (l + 1)
+                        | otherwise = line
+                modify $ \w ->
+                    w
+                        { reviews = Map.insert (repo, number) (filter ((/= rid) . (.reviewId)) existing <> [review]) w.reviews
+                        , reviewComments = Map.insertWith (flip (<>)) (repo, number, rid) comments w.reviewComments
+                        }
+                pure $ Right review
+    SubmitReview repo number rid event body -> do
+        modify (SubmittedReview number rid event :)
+        world :: World <- get
+        let existing = Map.findWithDefault [] (repo, number) world.reviews
+        case (writeFailure world, filter ((== rid) . (.reviewId)) existing) of
+            (Just failure, _) -> pure $ Left failure
+            (_, [r])
+                | r.state == PendingReview -> do
+                    let submitted =
+                            r
+                                { state = last $ eventState event : [s | SubmitAs s <- world.quirks]
+                                , body
+                                , submittedAt = Just $ UTCTime (fromGregorian 2026 12 8) 3600
+                                }
+                    modify $ \w -> w {reviews = Map.insert (repo, number) (map (\x -> if x.reviewId == rid then submitted else x) existing) w.reviews}
+                    pure $ Right submitted
+                | otherwise -> pure $ Left $ Rejected (reviewsPath repo number rid) 422 "only a pending review can be submitted"
+            _ -> pure $ Left $ NotFound $ reviewsPath repo number rid
+  where
+    writeFailure world = case world.blockedBy of
+        Just b -> Just b
+        Nothing -> listToMaybe [f | WritesFail f <- world.quirks]
+    reviewsPath repo number rid =
+        apiPath $ repoSegments repo <> ["pulls", numberText number, "reviews", T.pack $ show rid.unReviewId]
+
+
+-- | A pull request's head moved to a commit.
+moveHead :: ForgeNumber -> Sha -> PullRequest -> PullRequest
+moveHead number sha pull
+    | pull.number /= number = pull
+    | otherwise = case pull.head of
+        FromBranch b -> pull {head = FromBranch b {sha}}
+        FrozenImport _ -> pull {head = FrozenImport sha}
+        HeadRepoGone branch _ -> pull {head = HeadRepoGone branch sha}
 
 
 -- | Answer from the world: threads updated at or after the time.
@@ -220,12 +365,13 @@ runLogCollect =
     fmap (fmap reverse) . reinterpret_ (runState []) (\(Emit event) -> modify (event :))
 
 
--- | Log the call, then answer from the world unless it is blocked.
+-- | Log the call, then answer from the world unless it is blocked or
+-- that call fails.
 answer :: (FakeForge es) => FakeCall -> (World -> Either ApiFailure a) -> Eff es (Either ApiFailure a)
 answer call reply = do
     modify (call :)
     world :: World <- get
-    pure $ maybe (reply world) Left world.blockedBy
+    pure $ maybe (maybe (reply world) Left $ world.failOn call) Left world.blockedBy
 
 
 numberText :: ForgeNumber -> Text

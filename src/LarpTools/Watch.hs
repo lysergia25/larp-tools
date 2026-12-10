@@ -93,6 +93,7 @@ import LarpTools.Forge.Review
     , ReviewId
     , ReviewState (..)
     , Reviewer (..)
+    , reviewStateName
     )
 import LarpTools.Forge.Timeline (Push (..), TimelineEntry (..), TimelineEvent (..))
 import LarpTools.Forge.Types
@@ -608,15 +609,9 @@ renderWatch report = T.unlines $ threadLines <> mergeSection
     time = renderTimestamp
 
 
--- | A review state as the watch lines name it (GitHub's names, which the
--- scripts that read these lines know).
+-- | A review state as the watch lines name it.
 renderReviewState :: ReviewState -> Text
-renderReviewState = \case
-    Approved -> "APPROVED"
-    ChangesRequested -> "CHANGES_REQUESTED"
-    Commented -> "COMMENTED"
-    PendingReview -> "PENDING"
-    ReviewRequested -> "REVIEW_REQUESTED"
+renderReviewState = reviewStateName
 
 
 -- | Our open pull requests that conflict now (not the unknown ones).

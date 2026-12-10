@@ -24,7 +24,7 @@ import System.IO (stderr)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import LarpTools.Forge.Types (ApiPath, renderApiPath)
+import LarpTools.Forge.Types (ApiPath, HttpMethod (..), renderApiPath)
 
 
 -- | The logging effect.
@@ -37,8 +37,8 @@ type instance DispatchOf Log = Dynamic
 
 -- | Something the tool did that a person debugging it may want to see.
 data LogEvent
-    = -- | A GET is about to go out.
-      RequestSent ApiPath
+    = -- | A request is about to go out.
+      RequestSent HttpMethod ApiPath
     | -- | A page of a listing arrived: its number and its entry count.
       PageFetched ApiPath Int Int
     | -- | @null@ entries the forge put in a listing, skipped.
@@ -72,7 +72,8 @@ runLogStderr verbosity = interpret_ $ \case
 renderLogEvent :: LogEvent -> Text
 renderLogEvent =
     ("larp-tools: " <>) . \case
-        RequestSent path -> "GET " <> renderApiPath path
+        RequestSent method path ->
+            (case method of HttpGet -> "GET "; HttpPost -> "POST ") <> renderApiPath path
         PageFetched path page count ->
             renderApiPath path <> ": page " <> tshow page <> ", " <> tshow count <> " entries"
         NullsSkipped path count -> renderApiPath path <> ": skipped " <> tshow count <> " null entries"

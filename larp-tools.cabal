@@ -22,6 +22,7 @@ extra-source-files:
     test/fixtures/issues-updated.json
     test/fixtures/pull-branch.json
     test/fixtures/pull-import.json
+    test/fixtures/pull.diff
     test/fixtures/release.json
     test/fixtures/review-comments.json
     test/fixtures/reviews.json
@@ -40,6 +41,7 @@ library
       LarpTools.Forge.Effect.Pulls
       LarpTools.Forge.Effect.Releases
       LarpTools.Forge.Effect.Reviews
+      LarpTools.Forge.Effect.ReviewWrites
       LarpTools.Forge.Effect.Server
       LarpTools.Forge.Effect.Timeline
       LarpTools.Forge.Error
@@ -56,6 +58,10 @@ library
       LarpTools.Forge.Wire
       LarpTools.Git
       LarpTools.Log
+      LarpTools.Review.Comments
+      LarpTools.Review.Diff
+      LarpTools.Review.Post
+      LarpTools.Review.Privacy
       LarpTools.Watch
       LarpTools.Watch.State
   other-modules:
@@ -83,6 +89,7 @@ library
     , modern-uri ==0.3.*
     , req >=3.13 && <4
     , retry >=0.9 && <1
+    , scientific <1
     , stm <3
     , text ==2.*
     , time <2
@@ -124,6 +131,8 @@ test-suite larp-tools-test
       LarpTools.Forge.Http.StatusTest
       LarpTools.Forge.HttpTest
       LarpTools.Forge.WireTest
+      LarpTools.Review.DiffTest
+      LarpTools.Review.PostTest
       LarpTools.WatchTest
       Paths_larp_tools
   hs-source-dirs:

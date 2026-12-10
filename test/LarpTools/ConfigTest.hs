@@ -8,6 +8,7 @@ module LarpTools.ConfigTest
     ) where
 
 import Control.Monad (void)
+import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
@@ -22,6 +23,7 @@ import LarpTools.Config
     , ConfigError (..)
     , HostConfig (..)
     , Repos (..)
+    , ReviewConfig (..)
     , defaultHostId
     , defaultUserAgent
     , describeConfigError
@@ -40,6 +42,7 @@ import LarpTools.Forge.Types
     , renderBaseUrl
     , renderUserAgent
     )
+import LarpTools.Review.Privacy (renderTerm)
 
 
 tests :: TestTree
@@ -96,6 +99,14 @@ tests =
             errs <- assertLeft $ mkHosts (h :| [h]) h.hostId
             assertContains "given twice" errs
             void (assertRight (mkHosts (h :| rest) h.hostId))
+        , testCase "[review] privacy-terms: read in order; empty, or a bad term, refused" $ do
+            config <- assertRight $ parseConfig $ minimal <> "[review]\nprivacy-terms = [\"Private/\", \".dat\\\\b\"]\n"
+            fmap (map renderTerm . toList . (.privacyTerms)) config.review @?= Just ["Private/", ".dat\\b"]
+            void (assertRight (parseConfig minimal)) >> (((.review) <$> parseConfig minimal) @?= Right Nothing)
+            _ <- assertLeft $ parseConfig $ minimal <> "[review]\nprivacy-terms = []\n"
+            _ <- assertLeft $ parseConfig $ minimal <> "[review]\nprivacy-terms = [\"\"]\n"
+            errs <- assertLeft $ parseConfig $ minimal <> "[review]\nprivacy-terms = [\"a\"]\nother = 1\n"
+            assertContains "other" $ T.unlines errs
         , testCase "the minimal config parses (positive control for the refusals)" $
             void (assertRight (parseConfig minimal))
         , testCase "an unknown key is refused, naming it" $ do

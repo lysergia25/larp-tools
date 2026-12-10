@@ -1,0 +1,73 @@
+{-# LANGUAGE TypeFamilies #-}
+
+{- | Writing reviews: create one pending (only its author sees it), then
+submit it with an event. A function without this effect cannot post.
+-}
+module LarpTools.Forge.Effect.ReviewWrites
+    ( ReviewWrites (..)
+    , createPendingReview
+    , submitReview
+    , runReviewWritesHttp
+    , runReviewWritesRefused
+    ) where
+
+import Data.Text (Text)
+import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
+import Effectful.Dispatch.Dynamic (interpret_, send)
+
+import Data.Text qualified as T
+
+import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.Http (Client, postOne)
+import LarpTools.Forge.Review (NewReview, Review, ReviewEvent, ReviewId (..))
+import LarpTools.Forge.Types (ApiPath, ForgeNumber (..), RepoRef, apiPath, repoSegments)
+import LarpTools.Forge.Wire (decodeReview, encodeNewReview, encodeSubmission)
+import LarpTools.Log (Log)
+
+
+-- | The review writes.
+data ReviewWrites :: Effect where
+    CreatePendingReview :: RepoRef -> ForgeNumber -> NewReview -> ReviewWrites m (Either ApiFailure Review)
+    SubmitReview :: RepoRef -> ForgeNumber -> ReviewId -> ReviewEvent -> Text -> ReviewWrites m (Either ApiFailure Review)
+
+
+type instance DispatchOf ReviewWrites = Dynamic
+
+
+-- | Create a pending review with its comments. If we already have a
+-- pending review on the pull request, the forge adds to that one instead,
+-- so callers check first.
+createPendingReview :: (ReviewWrites :> es) => RepoRef -> ForgeNumber -> NewReview -> Eff es (Either ApiFailure Review)
+createPendingReview repo number review = send $ CreatePendingReview repo number review
+
+
+-- | Submit a pending review with an event and its body. The forge files
+-- it under the head at the moment of submitting.
+submitReview
+    :: (ReviewWrites :> es) => RepoRef -> ForgeNumber -> ReviewId -> ReviewEvent -> Text -> Eff es (Either ApiFailure Review)
+submitReview repo number review event body = send $ SubmitReview repo number review event body
+
+
+-- | Write to the forge.
+runReviewWritesHttp :: (IOE :> es, Log :> es) => Client -> Eff (ReviewWrites : es) a -> Eff es a
+runReviewWritesHttp client = interpret_ $ \case
+    CreatePendingReview repo number review ->
+        postOne client (reviewsPath repo number []) (encodeNewReview review) decodeReview
+    SubmitReview repo number review event body ->
+        postOne client (reviewsPath repo number [T.pack $ show review.unReviewId]) (encodeSubmission event body) decodeReview
+
+
+-- | Send nothing: every write fails as forbidden. A dry run runs with
+-- this, so it cannot post even if the command tried to.
+runReviewWritesRefused :: Eff (ReviewWrites : es) a -> Eff es a
+runReviewWritesRefused = interpret_ $ \case
+    CreatePendingReview repo number _ -> pure $ Left $ refused $ reviewsPath repo number []
+    SubmitReview repo number review _ _ ->
+        pure $ Left $ refused $ reviewsPath repo number [T.pack $ show review.unReviewId]
+  where
+    refused path = Forbidden path "dry run: no write is sent"
+
+
+reviewsPath :: RepoRef -> ForgeNumber -> [Text] -> ApiPath
+reviewsPath repo number rest =
+    apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber, "reviews"] <> rest

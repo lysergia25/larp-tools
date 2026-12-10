@@ -1,6 +1,7 @@
 {- | A local HTTP server for the real client to talk to: each test gives a
-handler, and the server records every request it receives, so a test can
-check headers and count calls without timing or shared state.
+handler, and the server records every request it receives (with its
+body), so a test can check headers, payloads and count calls without
+timing or shared state.
 -}
 module LarpTools.Fixture
     ( Recorded (..)
@@ -20,7 +21,7 @@ import Data.ByteString (ByteString)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime)
 import Network.HTTP.Types (Header, Method, ResponseHeaders, Status, hContentType)
-import Network.Wai (Application, Response, pathInfo, rawQueryString, requestHeaders, requestMethod, responseLBS)
+import Network.Wai (Application, Response, pathInfo, rawQueryString, requestHeaders, requestMethod, responseLBS, strictRequestBody)
 import Network.Wai.Handler.Warp (testWithApplication)
 
 import Data.ByteString.Lazy qualified as LBS
@@ -39,6 +40,7 @@ data Recorded = Recorded
     , path :: [Text]
     , query :: ByteString
     , headers :: [Header]
+    , body :: LBS.ByteString
     }
     deriving stock (Show)
 
@@ -57,12 +59,14 @@ withFixture handler action = do
   where
     app :: TVar [Recorded] -> Application
     app seen request respond = do
+        body <- strictRequestBody request
         let recorded =
                 Recorded
                     { method = requestMethod request
                     , path = pathInfo request
                     , query = rawQueryString request
                     , headers = requestHeaders request
+                    , body
                     }
         atomically $ modifyTVar' seen (recorded :)
         handler recorded >>= respond

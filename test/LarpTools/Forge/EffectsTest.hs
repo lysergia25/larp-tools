@@ -11,6 +11,7 @@ module LarpTools.Forge.EffectsTest
 import Data.Aeson (Value, eitherDecode)
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Foldable (toList)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, IOE, runEff, runPureEff, (:>))
 import Effectful.State.Static.Local (State)
@@ -37,6 +38,7 @@ import LarpTools.Fake
     , runLogCollect
     , runPullsFake
     , runReleasesFake
+    , runReviewWritesFake
     , runReviewsFake
     , runTimelineFake
     )
@@ -44,6 +46,7 @@ import LarpTools.Fixture (Recorded (..), fixtureFile, jsonReply, testClient, wit
 import LarpTools.Forge.Effect.Issues (Issues, listIssueComments, listUpdatedSince, runIssuesHttp)
 import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, listPulls, runPullsHttp)
 import LarpTools.Forge.Effect.Releases (Releases, getReleaseByTag, runReleasesHttp)
+import LarpTools.Forge.Effect.ReviewWrites (ReviewWrites, createPendingReview, runReviewWritesHttp, submitReview)
 import LarpTools.Forge.Effect.Reviews (Reviews, getReview, listReviewComments, listReviews, runReviewsHttp)
 import LarpTools.Forge.Effect.Timeline (Timeline, getTimeline, runTimelineHttp)
 import LarpTools.Forge.Error (ApiFailure)
@@ -51,9 +54,9 @@ import LarpTools.Forge.Http (Client)
 import LarpTools.Forge.Issue (IssueComment, Thread)
 import LarpTools.Forge.Pull (PullFilter (..), PullQuery (..), PullRequest)
 import LarpTools.Forge.Release (Release)
-import LarpTools.Forge.Review (Review, ReviewComment, ReviewId (..))
+import LarpTools.Forge.Review (NewReview (..), Review (..), ReviewComment, ReviewEvent (..), ReviewId (..), ReviewState (..))
 import LarpTools.Forge.Timeline (TimelineEntry)
-import LarpTools.Forge.Types (ForgeNumber (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Tag (..))
+import LarpTools.Forge.Types (ForgeNumber (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Tag (..), mkSha, renderSha)
 import LarpTools.Forge.Wire
     ( decodeIssueComment
     , decodePull
@@ -200,6 +203,42 @@ tests =
             real @?= fake world (runTimelineFake program)
             length <$> real @?= Right 8
             fake world (runTimelineFake $ getTimeline repo (ForgeNumber 12) late) @?= Right []
+        , testCase "createPendingReview, then submitReview: the same reviews as the fake's" $ do
+            stored <- newIORef ("PENDING" :: T.Text, "" :: T.Text)
+            let me = Login "me"
+                world = emptyWorld {user = Right me}
+                commit = either (error . T.unpack) id $ mkSha "4b250ee1167782a43c786007a7c2f1b1d223764e"
+                new = NewReview {commit, body = "A body.", comments = []}
+                reviewJson (state, submitted) =
+                    Aeson.object
+                        [ "id" Aeson..= (100 :: Int)
+                        , "user" Aeson..= Aeson.object ["login" Aeson..= ("me" :: T.Text)]
+                        , "state" Aeson..= state
+                        , "body" Aeson..= ("A body." :: T.Text)
+                        , "commit_id" Aeson..= renderSha commit
+                        , "stale" Aeson..= False
+                        , "dismissed" Aeson..= False
+                        , "comments_count" Aeson..= (0 :: Int)
+                        , "submitted_at" Aeson..= submitted
+                        , "html_url" Aeson..= ("https://forge.test/review/100" :: T.Text)
+                        ]
+                handler r = case (r.method, r.path) of
+                    ("POST", ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews"]) ->
+                        ok . Aeson.encode . reviewJson <$> readIORef stored
+                    ("POST", ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews", "100"]) -> do
+                        writeIORef stored ("APPROVED", "2026-12-08T01:00:00Z")
+                        ok . Aeson.encode . reviewJson <$> readIORef stored
+                    _ -> pure missing
+                program :: (ReviewWrites :> es) => Eff es [Either ApiFailure Review]
+                program =
+                    sequence
+                        [ createPendingReview repo (ForgeNumber 12) new
+                        , submitReview repo (ForgeNumber 12) (ReviewId 100) Approve "A body."
+                        , submitReview repo (ForgeNumber 12) (ReviewId 101) Approve "A body."
+                        ]
+            real <- viaServer handler $ \client -> runReviewWritesHttp client program
+            real @?= fake world (runReviewWritesFake program)
+            map (fmap (.state)) (take 2 real) @?= [Right PendingReview, Right Approved]
         , testCase "getReleaseByTag: found, and missing as NotFound at the same path" $ do
             raw <- fixtureFile "release.json"
             release <- decoded decodeRelease raw

@@ -18,10 +18,15 @@ module LarpTools.Forge.Wire
     , decodeRelease
     , decodeLogin
     , decodeServerVersion
+
+      -- * Encoders
+    , eventWire
+    , encodeNewReview
+    , encodeSubmission
     ) where
 
 import Control.Monad (when)
-import Data.Aeson (Object, Value (..), withObject, (.:), (.:?))
+import Data.Aeson (Object, Value (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (Parser)
 import Data.Foldable (toList)
 import Data.Maybe (fromMaybe)
@@ -55,10 +60,13 @@ import LarpTools.Forge.Release
     , Release (..)
     )
 import LarpTools.Forge.Review
-    ( PostedLine (..)
+    ( InlineComment (..)
+    , NewReview (..)
+    , PostedLine (..)
     , Review (..)
     , ReviewComment (..)
     , ReviewCommentId (..)
+    , ReviewEvent (..)
     , ReviewId (..)
     , ReviewState (..)
     , Reviewer (..)
@@ -84,6 +92,14 @@ import LarpTools.Forge.Types
     , Tag (..)
     , TeamName (..)
     , mkSha
+    , renderSha
+    )
+import LarpTools.Review.Diff
+    ( Side (..)
+    , positionExtraLines
+    , positionLine
+    , positionPath
+    , positionSide
     )
 
 
@@ -364,3 +380,47 @@ nullableList o key decode =
         Nothing -> pure []
         Just (Array items) -> traverse decode $ toList items
         Just other -> Aeson.typeMismatch "array or null" other
+
+
+-- | An event's spelling on the wire: Forgejo's @ReviewStateType@
+-- (@modules/structs/pull_review.go@). The forge turns any spelling it does
+-- not know into a pending review without an error, so this is the one
+-- place the spellings live; a test ties each to the state it reads back.
+eventWire :: ReviewEvent -> Text
+eventWire = \case
+    Approve -> "APPROVED"
+    RequestChanges -> "REQUEST_CHANGES"
+    Comment -> "COMMENT"
+
+
+-- | @POST /repos/{owner}/{repo}/pulls/{index}/reviews@ for a pending
+-- review. A comment goes on a new-file line (@new_position@) or a removed
+-- one (@old_position@), the other 0; a range is its first line and the
+-- lines after it (@extra_lines_count@).
+encodeNewReview :: NewReview -> Value
+encodeNewReview review =
+    object
+        [ "event" .= ("PENDING" :: Text)
+        , "body" .= review.body
+        , "commit_id" .= renderSha review.commit
+        , "comments" .= map comment review.comments
+        ]
+  where
+    comment c =
+        let line = positionLine c.at
+            (new, old) = case positionSide c.at of
+                NewSide -> (line, 0)
+                OldSide -> (0, line)
+         in object
+                [ "path" .= positionPath c.at
+                , "body" .= c.body
+                , "new_position" .= new
+                , "old_position" .= old
+                , "extra_lines_count" .= positionExtraLines c.at
+                ]
+
+
+-- | @POST /repos/{owner}/{repo}/pulls/{index}/reviews/{id}@: submit a
+-- pending review with its event and body.
+encodeSubmission :: ReviewEvent -> Text -> Value
+encodeSubmission event body = object ["event" .= eventWire event, "body" .= body]

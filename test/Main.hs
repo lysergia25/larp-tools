@@ -11,6 +11,8 @@ import LarpTools.Forge.Http.RetryTest qualified
 import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.HttpTest qualified
 import LarpTools.Forge.WireTest qualified
+import LarpTools.Review.DiffTest qualified
+import LarpTools.Review.PostTest qualified
 import LarpTools.WatchTest qualified
 
 
@@ -29,4 +31,6 @@ main =
             , LarpTools.Forge.EffectsTest.tests
             , LarpTools.DoctorTest.tests
             , LarpTools.WatchTest.tests
+            , LarpTools.Review.DiffTest.tests
+            , LarpTools.Review.PostTest.tests
             ]

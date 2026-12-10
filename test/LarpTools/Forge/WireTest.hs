@@ -26,12 +26,16 @@ import LarpTools.Forge.Issue (IssueComment (..), Thread (..), ThreadKind (..), T
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Release (Asset (..), AssetName (..), Channel (..), Publication (..), Release (..))
 import LarpTools.Forge.Review
-    ( PostedLine (..)
+    ( InlineComment (..)
+    , NewReview (..)
+    , PostedLine (..)
     , Review (..)
     , ReviewComment (..)
+    , ReviewEvent (..)
     , ReviewId (..)
     , ReviewState (..)
     , Reviewer (..)
+    , eventState
     )
 import LarpTools.Forge.Timeline (OtherKind (..), Push (..), TimelineEntry (..), TimelineEvent (..))
 import LarpTools.Forge.Types
@@ -42,6 +46,7 @@ import LarpTools.Forge.Types
     , Owner (..)
     , RepoName (..)
     , RepoRef (..)
+    , Sha
     , Tag (..)
     , TeamName (..)
     , mkSha
@@ -55,7 +60,11 @@ import LarpTools.Forge.Wire
     , decodeReviewComment
     , decodeThread
     , decodeTimelineEntry
+    , encodeNewReview
+    , encodeSubmission
+    , eventWire
     )
+import LarpTools.Review.Diff (CommentTarget (..), Side (..), locate, parsePrDiff)
 
 
 tests :: TestTree
@@ -215,6 +224,38 @@ tests =
                                 KeyMap.insert "body" (Aeson.String pushBody) first
                 pushBody = "{\"is_force_push\":true,\"commit_ids\":[]}"
             mapM_ (assertRight . parseEither decodeTimelineEntry . withType) forgejoTimelineTypes
+        , testProperty "each event's wire spelling reads back as the state it posts" $ property $ do
+            event <- forAll Gen.enumBounded
+            let review =
+                    object
+                        [ "id" .= (1 :: Int)
+                        , "user" .= object ["login" .= ("x" :: Text)]
+                        , "state" .= eventWire event
+                        , "stale" .= False
+                        , "dismissed" .= False
+                        , "body" .= ("" :: Text)
+                        , "comments_count" .= (0 :: Int)
+                        , "html_url" .= ("https://forge.test/r" :: Text)
+                        ]
+            ((.state) <$> parseEither decodeReview review) === Right (eventState event)
+        , testCase "the event spellings are Forgejo's, as read live in its replies" $
+            map eventWire [Approve, RequestChanges, Comment] @?= ["APPROVED", "REQUEST_CHANGES", "COMMENT"]
+        , testCase "a pending review's payload: new or old position, extra lines, the commit" $ do
+            diff <- assertRight $ parsePrDiff aSha "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n"
+            new <- assertRight $ locate diff $ CommentTarget "f" NewSide 3 (Just 2)
+            old <- assertRight $ locate diff $ CommentTarget "f" OldSide 2 Nothing
+            let payload = encodeNewReview NewReview {commit = aSha, body = "b", comments = [InlineComment new "n", InlineComment old "o"]}
+            payload
+                @?= object
+                    [ "event" .= ("PENDING" :: Text)
+                    , "body" .= ("b" :: Text)
+                    , "commit_id" .= renderSha aSha
+                    , "comments"
+                        .= [ object ["path" .= ("f" :: Text), "body" .= ("n" :: Text), "new_position" .= (2 :: Int), "old_position" .= (0 :: Int), "extra_lines_count" .= (1 :: Int)]
+                           , object ["path" .= ("f" :: Text), "body" .= ("o" :: Text), "new_position" .= (0 :: Int), "old_position" .= (2 :: Int), "extra_lines_count" .= (0 :: Int)]
+                           ]
+                    ]
+            encodeSubmission RequestChanges "why" @?= object ["event" .= ("REQUEST_CHANGES" :: Text), "body" .= ("why" :: Text)]
         , testCase "a release with its assets" $ do
             release <- decodeFile "release.json" decodeRelease
             release.tag @?= Tag "v1.3.1-linux-rc.3"
@@ -230,6 +271,11 @@ tests =
             value <- editFile "release.json" [] $ KeyMap.delete "tag_name"
             failsNaming "tag_name" decodeRelease value
         ]
+
+
+-- | A commit id for payloads.
+aSha :: Sha
+aSha = either (error . show) id $ mkSha "4b250ee1167782a43c786007a7c2f1b1d223764e"
 
 
 -- | Forgejo's timeline types, as its @models/issues/comment.go@

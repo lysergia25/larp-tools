@@ -166,6 +166,51 @@ SECS] [--watchlist FILE] [--since TIME] [N...]`:
 - Not covered: a reply added later to an old review's thread (inline
   comments are read for new reviews only).
 
+## review post
+
+`LarpTools.Review.Post` (with `.Diff`, `.Comments`, `.Privacy`) replaces
+the orchestrator's `post-review.sh` and `review-comments.py`. `larp-tools
+review post [--seen-after TIME] [--dry-run] [--allow TERM] PR EVENT HEAD
+BODY [COMMENTS]` takes the script's arguments in its order; EVENT is
+`APPROVE`, `REQUEST_CHANGES` or `COMMENT`, HEAD the head's first 7+ hex
+digits, COMMENTS the script's JSON array (`path`, `line`, `side`
+`RIGHT`/`LEFT`, `body`, and `start_line` for a range).
+
+- Order: the privacy scan (before any request); the pull request open,
+  unlocked and at HEAD; then, from `/user`, the `.diff` (only with
+  comments), the conversation comments, the reviews and the diff-line
+  comments of others' reviews, `planReview` decides: no approval or change
+  request on our own pull request (the forge refuses it), every comment
+  placed by `locate`, no pending review of ours already there (Forgejo's
+  `SubmitReview` reuses it, `models/issues/review.go`), and nothing by
+  others since the body file's mtime unless `--seen-after` covers it.
+- Posting: the head is read again; the review is created PENDING with
+  `commit_id` and its comments (`new_position` or `old_position`, and
+  `extra_lines_count` for the lines after the first: Forgejo's
+  `CreatePullReviewComment`); read back and compared (`compareReadBack`:
+  state, body, commit, each comment's path, line, side, extra lines and
+  body, in any order; carriage returns, trailing spaces and end blank
+  lines do not count); the head is read once more; it is submitted with
+  the event (`eventWire`, the one place the spellings `APPROVED`,
+  `REQUEST_CHANGES`, `COMMENT` live; Forgejo turns any other spelling into
+  a pending review silently); read back again (`compareSubmitted`).
+- `DiffPosition` is abstract: only `locate` builds one, from a `PrDiff`
+  parsed at a head, and it carries that head; `stillAt` refuses to write
+  when the pull request's head is not the positions' head.
+- `--dry-run` runs every check and prints the two requests it would send;
+  Main runs it with `runReviewWritesRefused`, so it cannot write.
+- Privacy terms are config (`[review] privacy-terms`), never source: the
+  repository is public. `--allow TERM` lets one configured term through,
+  spelled as configured (the script's `POST_REVIEW_ALLOW` named a regex).
+- Exits (`postExitCode`): 0 posted (prints `STATE URL`), 2 usage, a bad
+  comments file or an approval of our own pull request, 3 closed, locked,
+  moved or a pending review in the way (nothing public posted), 4
+  privacy, 5 posted or maybe posted and not as planned (fix by hand), 6 a
+  comment's line is not in the diff, 7 newer activity or activity that
+  could not be read.
+- Left: the login cache (`/user` is asked each run), and suggestion
+  blocks' rendering on Forgejo is unverified (they post as text).
+
 ## Where a change goes
 
 - A command: a constructor in `LarpTools.Cli.Command`, its record in
@@ -182,7 +227,8 @@ SECS] [--watchlist FILE] [--since TIME] [N...]`:
 - An effect: a module under `LarpTools.Forge.Effect` (GADT,
   `type instance DispatchOf`, smart constructors, `run*Http`), a fake in
   `Fake.hs`, and a parity test. Writes get their own effect, so read-only
-  commands cannot write.
+  commands cannot write (`ReviewWrites` is the first: POST through
+  `LarpTools.Forge.Http.postOne`, never retried).
 - An adapter message (A/B tools): the line format is in `rust/ab-protocol`
   (`lines.rs` prints, `listing.rs` parses); change both in one commit with
   their tests.
@@ -235,6 +281,11 @@ SECS] [--watchlist FILE] [--since TIME] [N...]`:
   effect (`runFake` returns the result, the world after, and the calls) and
   log each call as a typed `FakeCall`, so tests count calls by
   constructor.
+- The fake forge's writes behave as Forgejo's (a create joins our
+  pending review if there is one; only a pending review can be
+  submitted); `quirks` make a stored review differ from what was sent, and
+  `failOn` fails one kind of call, for the read-back and error paths. The
+  fixture server records request bodies, so tests check POST payloads.
 - Fixtures are real replies (GET on the configured hosts) with their keys
   and shapes kept and every value made neutral: the repository is public,
   so no real login, title, body or host appears in them. `EffectsTest` runs each program
@@ -276,7 +327,7 @@ revisions that carry that directory. The workspace pins larp's toolchain
 
 ## Not built yet
 
-Every write, and the commands after `watch` (review post, releases,
-notes, triage). In `rust/`: copying
+Writes other than reviews, and the commands after `review post`
+(releases, notes, triage). In `rust/`: copying
 `translate-native` into each revision's worktree, and the typed JSON
 adapter protocol with fixtures shared by both languages.

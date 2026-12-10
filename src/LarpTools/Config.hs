@@ -8,6 +8,7 @@ one host that is the default.
 -}
 module LarpTools.Config
     ( Config (..)
+    , ReviewConfig (..)
     , Hosts
     , mkHosts
     , defaultHostId
@@ -64,12 +65,24 @@ import LarpTools.Forge.Types
     , mkUserAgent
     , parseRepoRef
     )
+import LarpTools.Review.Privacy (Term, mkTerm)
 import Paths_larp_tools (version)
 
 
 -- | The whole file.
-newtype Config = Config
+data Config = Config
     { hosts :: Hosts
+    , review :: Maybe ReviewConfig
+    -- ^ Only @review post@ needs it, and refuses to run without it.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | What posting reviews needs (the @[review]@ table).
+newtype ReviewConfig = ReviewConfig
+    { privacyTerms :: NonEmpty Term
+    -- ^ Text that must not appear in a posted review (see
+    -- "LarpTools.Review.Privacy").
     }
     deriving stock (Eq, Show)
 
@@ -229,11 +242,27 @@ instance FromValue ConfigFile where
     fromValue = parseTableFromValue $ ConfigFile <$> configTable
 
 
+-- | The hosts in either shape, and the optional @[review]@ table.
+configTable :: ParseTable l Config
+configTable = do
+    hosts <- hostsTable
+    review <- optKeyOf "review" $ parseTableFromValue reviewTable
+    pure Config {hosts, review}
+
+
+-- | @[review]@: @privacy-terms@, a non-empty list.
+reviewTable :: ParseTable l ReviewConfig
+reviewTable = do
+    raw <- reqKey "privacy-terms"
+    terms <- either (fail . T.unpack) pure $ traverse mkTerm raw
+    maybe (fail "privacy-terms: give at least one term") (pure . ReviewConfig) $ NE.nonEmpty terms
+
+
 -- | The current shape (@default-host@ and @[hosts.<id>]@ tables), or the
 -- first one (@[host]@ with an @id@, and @[repos]@) read as a single host
 -- that is the default.
-configTable :: ParseTable l Config
-configTable =
+hostsTable :: ParseTable l Hosts
+hostsTable =
     pickKey
         [ Key "hosts" $ pure . Left
         , Key "host" $ pure . Right
@@ -247,11 +276,11 @@ configTable =
                 defaultId <- HostId <$> reqKey "default-host"
                 byKey <- liftMatcher $ mapOf (\_ key -> pure key) (parseTableFromValue . hostTable . HostId) hostsValue
                 configs <- maybe (fail "[hosts] is empty: give at least one host") pure $ NE.nonEmpty $ Map.elems byKey
-                either (fail . T.unpack) (pure . Config) $ mkHosts configs defaultId
+                either (fail . T.unpack) pure $ mkHosts configs defaultId
             Right hostValue -> do
                 repos <- reqKeyOf "repos" $ parseTableFromValue reposTable
                 config <- liftMatcher $ parseTableFromValue (legacyHostTable repos) hostValue
-                either (fail . T.unpack) (pure . Config) $ mkHosts (config :| []) config.hostId
+                either (fail . T.unpack) pure $ mkHosts (config :| []) config.hostId
 
 
 -- | A @[hosts.<id>]@ table: the connection keys and a @repos@ table.

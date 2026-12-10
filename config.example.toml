@@ -33,3 +33,11 @@ token-from = ["env", "zshrc-local"]
 [hosts.gtahub.repos]
 upstream = "gamingwithhomie69/larpcity"
 fork = "Lysergia/larpcity"
+
+# Needed by `review post`, which refuses to run without it. Text that must
+# never appear in a posted review: each term matches any case, anywhere in
+# a line of the body or of an inline comment; a term ending in \b matches
+# only where no letter, digit or underscore follows. Keep the real list
+# here, never in the repository.
+[review]
+privacy-terms = ["Private/", "/home/", "Co-Authored-By", ".secret\\b"]
