@@ -56,9 +56,12 @@ pub fn apply(worktree: &Path) -> std::io::Result<()> {
 }
 
 /// What a revision's bench is built from, by git's ids: every crate (larp-gpu and what it
-/// depends on), the workspace's manifest and lock file, the toolchain and cargo's settings.
-pub const BUILD_INPUTS: [&str; 5] = [
+/// depends on), what their build scripts read outside them (larp-core's reads `locales`), the
+/// workspace's manifest and lock file, the toolchain and cargo's settings. Not what is
+/// installed: cargo-xwin and the Windows SDK it fetched.
+pub const BUILD_INPUTS: [&str; 6] = [
     "crates",
+    "locales",
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
@@ -66,16 +69,17 @@ pub const BUILD_INPUTS: [&str; 5] = [
 ];
 
 /// The text a built bench is kept by: the build inputs' ids (`id` gives git's id of a path in
-/// the revision, `None` when it has none), the bench's own source, the build's command line and
-/// the variables that change what cargo builds.
+/// the revision, `None` when it has none), the bench's own source and its declaration in
+/// `make.rs`, the build's command line and the variables that change what cargo builds.
 pub fn bench_key(
     id: impl Fn(&str) -> Option<String>,
     build_args: &[&str],
     env: &[(String, String)],
 ) -> String {
     let mut text = format!(
-        "pipeline-ab bench 1\nbench {:016x}\nbuild {}\n",
+        "pipeline-ab bench 2\nbench {:016x} declaration {:016x}\nbuild {}\n",
         fnv1a(BENCH.as_bytes()),
+        fnv1a(DECLARATION.as_bytes()),
         build_args.join(" ")
     );
     for path in BUILD_INPUTS {
@@ -171,6 +175,18 @@ mod tests {
         assert_ne!(base, bench_key(ids(None), &args, &flags));
         assert_eq!(base, bench_key(ids(None), &args, &[]));
         assert!(base.contains("rust-toolchain.toml none\n"), "{base}");
+    }
+
+    /// What the bench's build reads that `BUILD_INPUTS` must name, by hand: iterating that list
+    /// cannot catch what it leaves out.
+    #[test]
+    fn the_key_covers_what_the_build_reads_outside_the_crates() {
+        let key = bench_key(|p| Some(format!("id-of-{p}")), &[], &[]);
+        // larp-core's build script reads ../../locales, and larp-gpu depends on larp-core.
+        assert!(key.contains("\nlocales id-of-locales\n"), "{key}");
+        // The declaration added to make.rs is built too.
+        let declaration = format!("{:016x}", fnv1a(DECLARATION.as_bytes()));
+        assert!(key.contains(&declaration), "{key}");
     }
 
     #[test]
