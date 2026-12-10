@@ -53,6 +53,7 @@ tests =
             void $ assertLeft $ parseSumsFile $ renderSha256 shaA <> "  a.zip\n" <> T.drop 1 (renderSha256 shaB) <> "  b.zip\n"
             void $ assertLeft $ parseSumsFile $ renderSha256 shaA <> "a.zip\n"
             void $ assertLeft $ parseSumsFile $ renderSha256 shaA <> "  \n"
+            void $ assertLeft $ parseSumsFile $ renderSha256 shaA <> " *\n"
             void $ assertRight $ parseSumsFile $ renderSha256 shaA <> "  a.zip\n"
         , testCase "the notes' NAME  HEX lines; prose and other shapes are skipped" $ do
             let body =
