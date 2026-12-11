@@ -7,6 +7,7 @@ module LarpTools.Forge.GitHubWireTest
     ( tests
     ) where
 
+import Control.Monad (void)
 import Data.Aeson (Value, eitherDecode, object, (.=))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Foldable (toList)
@@ -32,6 +33,7 @@ import LarpTools.Forge.Review
     , PostedLine (..)
     , Review (..)
     , ReviewComment (..)
+    , ReviewCommentId (..)
     , ReviewEvent (..)
     , ReviewId (..)
     , ReviewState (..)
@@ -60,6 +62,7 @@ import LarpTools.Forge.Wire.GitHub
     , decodeReview
     , decodeReviewComment
     , decodeReviewCommentCount
+    , decodeReviewCommentOf
     , decodeSearchNumber
     , decodeTagObject
     , decodeTagRef
@@ -168,7 +171,22 @@ reviews =
             f <- assertRight $ parseEither decodeReviewComment file
             f.line @?= OnFile
             nowhere <- editFile "review-comments.json" [] id >>= firstOf (KeyMap.insert "line" Aeson.Null . KeyMap.insert "original_line" Aeson.Null)
-            failsNaming "neither is set" decodeReviewComment nowhere
+            n <- assertRight $ parseEither decodeReviewComment nowhere
+            (n.line, n.extraLines) @?= (OnUnknownLine, 0)
+        , testCase "the per-review reply names no line or side: an unknown line, not a failure" $ do
+            got <- decodeFile "review-comments-legacy.json" $ arrayOf decodeReviewComment
+            map (\c -> (c.commentId, c.review, c.line)) got @?= [(ReviewCommentId 4890280013, ReviewId 6301963162, OnUnknownLine)]
+        , testCase "a review's comments from the pull request's listing: its own read whole, others' skipped unread" $ do
+            got <- decodeFile "pull-comments.json" $ arrayOf (decodeReviewCommentOf $ ReviewId 6301963162)
+            map (fmap (\c -> (c.commentId, c.line))) got @?= replicate 5 Nothing <> [Just (ReviewCommentId 4890280013, OnNewLine 1031), Nothing]
+            outdated <- decodeFile "pull-comments.json" $ arrayOf (decodeReviewCommentOf $ ReviewId 6265035846)
+            map (\c -> (c.line, c.extraLines)) (catMaybes outdated) @?= zip (map OnNewLine [538, 1087, 571, 580, 1145]) [1, 0, 0, 0, 0]
+            -- an odd comment of another review cannot fail the listing; the same in this review fails by name
+            odd' <- editFile "pull-comments.json" [] id >>= firstOf (KeyMap.insert "side" "UP" . KeyMap.insert "start_side" "UP")
+            (void <$> parseEither (decodeReviewCommentOf $ ReviewId 6301963162) odd') @?= Right Nothing
+            failsNaming "side: unknown value" (decodeReviewCommentOf $ ReviewId 6265035846) odd'
+            noReview <- editFile "pull-comments.json" [] id >>= firstOf (KeyMap.insert "pull_request_review_id" Aeson.Null)
+            (void <$> parseEither (decodeReviewCommentOf $ ReviewId 6265035846) noReview) @?= Right Nothing
         , testCase "a comment counts toward its review" $ do
             owners <- decodeFile "review-comments.json" $ arrayOf decodeReviewCommentCount
             owners @?= map (Just . ReviewId) [6276429360, 6291643179, 6291397251]

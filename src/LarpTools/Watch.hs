@@ -608,6 +608,7 @@ renderWatch report = T.unlines $ threadLines <> mergeSection
         OnNewLine l -> ref.path <> ":" <> T.pack (show l)
         OnOldLine l -> ref.path <> ":" <> T.pack (show l) <> " (old)"
         OnFile -> ref.path <> " (file)"
+        OnUnknownLine -> ref.path <> " (line unknown)"
     baseText = \case
         ReviewBase sha -> shortSha sha
         NoteBase p -> T.take 8 $ renderShaPrefix p

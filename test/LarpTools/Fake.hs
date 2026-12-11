@@ -347,7 +347,8 @@ runPullsFake = interpret_ $ \case
 
 
 -- | Answer from the world. A review that is not on the pull request is
--- 'NotFound', for itself and for its comments.
+-- 'NotFound', for itself and (but on GitHub, whose answer is the pull
+-- request's comments filtered by review) for its comments.
 runReviewsFake :: (FakeForge es) => Eff (Reviews : es) a -> Eff es a
 runReviewsFake = interpret_ $ \case
     ListReviews repo number -> answer (ListedReviews number) $ \world ->
@@ -357,7 +358,7 @@ runReviewsFake = interpret_ $ \case
             found : _ -> Right found
             [] -> Left $ NotFound $ reviewPath repo number review []
     ListReviewComments repo number review -> answer (ListedReviewComments number review) $ \world ->
-        if any ((== review) . (.reviewId)) (Map.findWithDefault [] (repo, number) world.reviews)
+        if world.forge == GitHub || any ((== review) . (.reviewId)) (Map.findWithDefault [] (repo, number) world.reviews)
             then Right $ Map.findWithDefault [] (repo, number, review) world.reviewComments
             else Left $ NotFound $ reviewPath repo number review ["comments"]
   where
@@ -421,6 +422,7 @@ runReviewWritesFake = interpret_ $ \case
                             OnNewLine l -> OnNewLine (l + 1)
                             OnOldLine l -> OnOldLine (l + 1)
                             OnFile -> OnFile
+                            OnUnknownLine -> OnUnknownLine
                         | otherwise = line
                 modify $ \w ->
                     w

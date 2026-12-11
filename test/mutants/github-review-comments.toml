@@ -1,0 +1,41 @@
+# GitHub's review comments: read from the pull request's listing filtered
+# by review (the per-review reply names no line), a reply with no line an
+# unknown line, watch's line for it, and the fake's GitHub answer.
+# Run from anywhere: larp-tools mutate test/mutants/github-review-comments.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+[[mutant]]
+id = "per-review-comments"
+file = "src/LarpTools/Forge/Effect/Reviews.hs"
+from = "getPages client (pullCommentsPath repo number) [] (GitHub.decodeReviewCommentOf review)"
+to = "getPages client (reviewsPath repo number [idText review, \"comments\"]) [] (GitHub.decodeReviewCommentOf review)"
+expect = { test = "never the per-review reply" }
+
+[[mutant]]
+id = "every-review-comment"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "if owner == Just review"
+to = "if True"
+
+[[mutant]]
+id = "no-line-fails"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "maybe (pure (OnUnknownLine, 0)) (named o current)"
+to = "maybe (fail \"line and original_line: neither is set\") (named o current)"
+
+[[mutant]]
+id = "unknown-line-as-file"
+file = "src/LarpTools/Watch.hs"
+from = "OnUnknownLine -> ref.path <> \" (line unknown)\""
+to = "OnUnknownLine -> ref.path <> \" (file)\""
+
+[[mutant]]
+id = "fake-github-404s"
+file = "test/LarpTools/Fake.hs"
+from = "if world.forge == GitHub || any"
+to = "if False || any"

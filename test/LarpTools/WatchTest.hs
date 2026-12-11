@@ -177,6 +177,8 @@ pureLayer =
                                     :| [ NewReview ChangesRequested (Activity (utc 10 6) (Login "carol") "no")
                                        , NewLineComment (lineRef "src/a.rs" $ OnNewLine 11) (Activity (utc 10 6) (Login "carol") "here")
                                        , NewLineComment (lineRef "src/a.rs" $ OnOldLine 40) (Activity (utc 10 6) (Login "carol") "gone")
+                                       , NewLineComment (lineRef "src/b.rs" OnFile) (Activity (utc 10 6) (Login "carol") "whole")
+                                       , NewLineComment (lineRef "src/c.rs" OnUnknownLine) (Activity (utc 10 6) (Login "carol") "somewhere")
                                        , NewPush (utc 10 7) (Just $ Login "dave") Push {forced = True, commits = [fullSha "aa", fullSha "bb"]}
                                        , HeadMoved (ReviewBase $ fullSha "9a9b665c") (fullSha "dd62ac0e") (SinceOurReview Approved)
                                        , StateChanged WasMerged (utc 10 8) (Just $ Login "erin")
@@ -196,6 +198,8 @@ pureLayer =
                 , "review 2026-12-08T10:06:00Z carol CHANGES_REQUESTED: no\n"
                 , "line 2026-12-08T10:06:00Z carol src/a.rs:11: here\n"
                 , "line 2026-12-08T10:06:00Z carol src/a.rs:40 (old): gone\n"
+                , "line 2026-12-08T10:06:00Z carol src/b.rs (file): whole\n"
+                , "line 2026-12-08T10:06:00Z carol src/c.rs (line unknown): somewhere\n"
                 , "push 2026-12-08T10:07:00Z dave: 2 commit(s), forced\n"
                 , "head moved 9a9b665c -> dd62ac0e since our APPROVED\n"
                 , "state merged 2026-12-08T10:08:00Z by erin\n"

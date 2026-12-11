@@ -225,7 +225,10 @@ what checks it:
   differ: a pull request listing filtered by poster or head branch is a
   search (`/search/issues`, `searchQuery`) and a read per match kept only
   when exact; reviews carry no comment count, so their comments are
-  counted; a tag is its git ref, peeled through annotated tags; marking
+  counted; a review's comments are the pull request's comments
+  (`pulls/N/comments`) of that review, read whole only for it
+  (`decodeReviewCommentOf`), as the per-review listing is GitHub's
+  "Legacy Review Comment" with no `line` or `side`; a tag is its git ref, peeled through annotated tags; marking
   ready reads the `node_id` and posts GraphQL's
   `markPullRequestReadyForReview`; the timeline takes no time, so its
   window, a merge's own close (`joinMergeCloses`) and the events no
@@ -280,7 +283,9 @@ what checks it:
   no pusher, the commit's date). A Forgejo diff-line comment sits on a
   new-file line (`position`) or a removed one (`original_position`),
   never both; GitHub's on `line` of its `side` from `start_line`
-  (`original_line` once outdated), or on the whole file (`OnFile`).
+  (`original_line` once outdated), on the whole file (`OnFile`), or,
+  when the reply names neither line, on a line not given
+  (`OnUnknownLine`: the schema makes both optional; never a failure).
   GitHub's pull request says `locked` and `merged_at` (a listing has no
   `merged` or `mergeable`: `MergeNotComputed`, as is its `null` while it
   computes); its review state `DISMISSED` keeps no verdict
@@ -347,7 +352,8 @@ SECS] [--watchlist FILE] [--since TIME] [N...]`:
   `== #N`, then `comment TIME LOGIN: BODY` (400 characters, one line),
   `review TIME LOGIN STATE: BODY` (300; GitHub's state names APPROVED,
   CHANGES_REQUESTED, COMMENTED), `line TIME LOGIN PATH:N: BODY` (a removed
-  line is `PATH:N (old)`), `head moved OLD -> NEW since our STATE` or
+  line is `PATH:N (old)`, a file comment `PATH (file)`, a line not given
+  `PATH (line unknown)`), `head moved OLD -> NEW since our STATE` or
   `since the sha in our note`, `state closed TIME by LOGIN`; or `nothing
   new since TIME (watched: N ...)`; then `== merge conflicts` and `#N
   CONFLICTS with BASE: TITLE` or `#N mergeability unknown (ask again):

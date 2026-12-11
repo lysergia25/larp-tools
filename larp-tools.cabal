@@ -50,12 +50,14 @@ extra-source-files:
     test/fixtures/github/issue-comments.json
     test/fixtures/github/issue.json
     test/fixtures/github/issues.json
+    test/fixtures/github/pull-comments.json
     test/fixtures/github/pull-draft.json
     test/fixtures/github/pull-open.json
     test/fixtures/github/pull.json
     test/fixtures/github/pulls.json
     test/fixtures/github/release-test.json
     test/fixtures/github/release.json
+    test/fixtures/github/review-comments-legacy.json
     test/fixtures/github/review-comments.json
     test/fixtures/github/reviews.json
     test/fixtures/github/search-issues.json

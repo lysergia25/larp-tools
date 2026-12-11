@@ -1,0 +1,506 @@
+[
+ {
+  "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205047",
+  "pull_request_review_id": 6265035846,
+  "id": 4860205047,
+  "node_id": "NODE_ddcf40cdc3",
+  "diff_hunk": "@@ -1,2 +1,2 @@\n-old\n+new",
+  "path": "src/a.rs",
+  "commit_id": "aa85bf9f8be07001f07ef7e1810d02458fb55198",
+  "original_commit_id": "1e22cdbeab6de71fce0f65e1c8e09195a3f49bd6",
+  "user": {
+   "login": "user-a",
+   "id": 1304102,
+   "node_id": "NODE_96c2a0e1a9",
+   "avatar_url": "https://avatars.github.test/u/1304102?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-a",
+   "html_url": "https://github.test/user-a",
+   "followers_url": "https://api.github.test/users/user-a/followers",
+   "following_url": "https://api.github.test/users/user-a/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-a/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-a/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-a/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-a/orgs",
+   "repos_url": "https://api.github.test/users/user-a/repos",
+   "events_url": "https://api.github.test/users/user-a/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-a/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "created_at": "2026-12-09T16:47:58Z",
+  "updated_at": "2026-12-09T16:47:59Z",
+  "html_url": "https://github.test/upstream/game/pull/3753#discussion_r4860205047",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/3753",
+  "_links": {
+   "self": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/comments/4860205047"
+   },
+   "html": {
+    "href": "https://github.test/upstream/game/pull/3753#discussion_r4860205047"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/3753"
+   }
+  },
+  "reactions": {
+   "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205047/reactions",
+   "total_count": 0,
+   "+1": 0,
+   "-1": 0,
+   "laugh": 0,
+   "hooray": 0,
+   "confused": 0,
+   "heart": 0,
+   "rocket": 0,
+   "eyes": 0
+  },
+  "start_line": null,
+  "original_start_line": 538,
+  "start_side": "RIGHT",
+  "line": null,
+  "original_line": 539,
+  "side": "RIGHT",
+  "author_association": "CONTRIBUTOR",
+  "original_position": 175,
+  "position": 1,
+  "subject_type": "line",
+  "is_copilot_code_review": false,
+  "copilot_code_review_severity": null,
+  "copilot_code_review_sources": []
+ },
+ {
+  "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205110",
+  "pull_request_review_id": 6265035846,
+  "id": 4860205110,
+  "node_id": "NODE_3fb53d5c35",
+  "diff_hunk": "@@ -1,2 +1,2 @@\n-old\n+new",
+  "path": "src/a.rs",
+  "commit_id": "faecea963570b5e9707b6893b8a3adfff07f9f1a",
+  "original_commit_id": "1e22cdbeab6de71fce0f65e1c8e09195a3f49bd6",
+  "user": {
+   "login": "user-a",
+   "id": 1304102,
+   "node_id": "NODE_96c2a0e1a9",
+   "avatar_url": "https://avatars.github.test/u/1304102?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-a",
+   "html_url": "https://github.test/user-a",
+   "followers_url": "https://api.github.test/users/user-a/followers",
+   "following_url": "https://api.github.test/users/user-a/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-a/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-a/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-a/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-a/orgs",
+   "repos_url": "https://api.github.test/users/user-a/repos",
+   "events_url": "https://api.github.test/users/user-a/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-a/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "created_at": "2026-12-09T16:47:58Z",
+  "updated_at": "2026-12-09T16:47:59Z",
+  "html_url": "https://github.test/upstream/game/pull/3753#discussion_r4860205110",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/3753",
+  "_links": {
+   "self": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/comments/4860205110"
+   },
+   "html": {
+    "href": "https://github.test/upstream/game/pull/3753#discussion_r4860205110"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/3753"
+   }
+  },
+  "reactions": {
+   "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205110/reactions",
+   "total_count": 0,
+   "+1": 0,
+   "-1": 0,
+   "laugh": 0,
+   "hooray": 0,
+   "confused": 0,
+   "heart": 0,
+   "rocket": 0,
+   "eyes": 0
+  },
+  "start_line": null,
+  "original_start_line": null,
+  "start_side": null,
+  "line": 1087,
+  "original_line": 558,
+  "side": "RIGHT",
+  "author_association": "CONTRIBUTOR",
+  "original_position": 194,
+  "position": 320,
+  "subject_type": "line",
+  "is_copilot_code_review": false,
+  "copilot_code_review_severity": null,
+  "copilot_code_review_sources": []
+ },
+ {
+  "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205142",
+  "pull_request_review_id": 6265035846,
+  "id": 4860205142,
+  "node_id": "NODE_d28def7050",
+  "diff_hunk": "@@ -1,2 +1,2 @@\n-old\n+new",
+  "path": "src/a.rs",
+  "commit_id": "1e22cdbeab6de71fce0f65e1c8e09195a3f49bd6",
+  "original_commit_id": "1e22cdbeab6de71fce0f65e1c8e09195a3f49bd6",
+  "user": {
+   "login": "user-a",
+   "id": 1304102,
+   "node_id": "NODE_96c2a0e1a9",
+   "avatar_url": "https://avatars.github.test/u/1304102?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-a",
+   "html_url": "https://github.test/user-a",
+   "followers_url": "https://api.github.test/users/user-a/followers",
+   "following_url": "https://api.github.test/users/user-a/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-a/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-a/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-a/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-a/orgs",
+   "repos_url": "https://api.github.test/users/user-a/repos",
+   "events_url": "https://api.github.test/users/user-a/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-a/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "created_at": "2026-12-09T16:47:58Z",
+  "updated_at": "2026-12-09T16:47:59Z",
+  "html_url": "https://github.test/upstream/game/pull/3753#discussion_r4860205142",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/3753",
+  "_links": {
+   "self": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/comments/4860205142"
+   },
+   "html": {
+    "href": "https://github.test/upstream/game/pull/3753#discussion_r4860205142"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/3753"
+   }
+  },
+  "reactions": {
+   "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205142/reactions",
+   "total_count": 0,
+   "+1": 0,
+   "-1": 0,
+   "laugh": 0,
+   "hooray": 0,
+   "confused": 0,
+   "heart": 0,
+   "rocket": 0,
+   "eyes": 0
+  },
+  "start_line": null,
+  "original_start_line": null,
+  "start_side": null,
+  "line": null,
+  "original_line": 571,
+  "side": "RIGHT",
+  "author_association": "CONTRIBUTOR",
+  "original_position": 218,
+  "position": 1,
+  "subject_type": "line",
+  "is_copilot_code_review": false,
+  "copilot_code_review_severity": null,
+  "copilot_code_review_sources": []
+ },
+ {
+  "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205254",
+  "pull_request_review_id": 6265035846,
+  "id": 4860205254,
+  "node_id": "NODE_6ddb3c3ea2",
+  "diff_hunk": "@@ -1,2 +1,2 @@\n-old\n+new",
+  "path": "src/a.rs",
+  "commit_id": "1e22cdbeab6de71fce0f65e1c8e09195a3f49bd6",
+  "original_commit_id": "1e22cdbeab6de71fce0f65e1c8e09195a3f49bd6",
+  "user": {
+   "login": "user-a",
+   "id": 1304102,
+   "node_id": "NODE_96c2a0e1a9",
+   "avatar_url": "https://avatars.github.test/u/1304102?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-a",
+   "html_url": "https://github.test/user-a",
+   "followers_url": "https://api.github.test/users/user-a/followers",
+   "following_url": "https://api.github.test/users/user-a/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-a/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-a/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-a/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-a/orgs",
+   "repos_url": "https://api.github.test/users/user-a/repos",
+   "events_url": "https://api.github.test/users/user-a/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-a/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "created_at": "2026-12-09T16:47:59Z",
+  "updated_at": "2026-12-09T16:47:59Z",
+  "html_url": "https://github.test/upstream/game/pull/3753#discussion_r4860205254",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/3753",
+  "_links": {
+   "self": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/comments/4860205254"
+   },
+   "html": {
+    "href": "https://github.test/upstream/game/pull/3753#discussion_r4860205254"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/3753"
+   }
+  },
+  "reactions": {
+   "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205254/reactions",
+   "total_count": 0,
+   "+1": 0,
+   "-1": 0,
+   "laugh": 0,
+   "hooray": 0,
+   "confused": 0,
+   "heart": 0,
+   "rocket": 0,
+   "eyes": 0
+  },
+  "start_line": null,
+  "original_start_line": null,
+  "start_side": null,
+  "line": null,
+  "original_line": 580,
+  "side": "RIGHT",
+  "author_association": "CONTRIBUTOR",
+  "original_position": 227,
+  "position": 1,
+  "subject_type": "line",
+  "is_copilot_code_review": false,
+  "copilot_code_review_severity": null,
+  "copilot_code_review_sources": []
+ },
+ {
+  "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205275",
+  "pull_request_review_id": 6265035846,
+  "id": 4860205275,
+  "node_id": "NODE_1423b79b9f",
+  "diff_hunk": "@@ -1,2 +1,2 @@\n-old\n+new",
+  "path": "src/a.rs",
+  "commit_id": "faecea963570b5e9707b6893b8a3adfff07f9f1a",
+  "original_commit_id": "1e22cdbeab6de71fce0f65e1c8e09195a3f49bd6",
+  "user": {
+   "login": "user-a",
+   "id": 1304102,
+   "node_id": "NODE_96c2a0e1a9",
+   "avatar_url": "https://avatars.github.test/u/1304102?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-a",
+   "html_url": "https://github.test/user-a",
+   "followers_url": "https://api.github.test/users/user-a/followers",
+   "following_url": "https://api.github.test/users/user-a/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-a/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-a/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-a/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-a/orgs",
+   "repos_url": "https://api.github.test/users/user-a/repos",
+   "events_url": "https://api.github.test/users/user-a/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-a/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "created_at": "2026-12-09T16:47:59Z",
+  "updated_at": "2026-12-09T16:47:59Z",
+  "html_url": "https://github.test/upstream/game/pull/3753#discussion_r4860205275",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/3753",
+  "_links": {
+   "self": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/comments/4860205275"
+   },
+   "html": {
+    "href": "https://github.test/upstream/game/pull/3753#discussion_r4860205275"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/3753"
+   }
+  },
+  "reactions": {
+   "url": "https://api.github.test/repos/upstream/game/pulls/comments/4860205275/reactions",
+   "total_count": 0,
+   "+1": 0,
+   "-1": 0,
+   "laugh": 0,
+   "hooray": 0,
+   "confused": 0,
+   "heart": 0,
+   "rocket": 0,
+   "eyes": 0
+  },
+  "start_line": null,
+  "original_start_line": null,
+  "start_side": null,
+  "line": 1145,
+  "original_line": 609,
+  "side": "RIGHT",
+  "author_association": "CONTRIBUTOR",
+  "original_position": 256,
+  "position": 388,
+  "subject_type": "line",
+  "is_copilot_code_review": false,
+  "copilot_code_review_severity": null,
+  "copilot_code_review_sources": []
+ },
+ {
+  "url": "https://api.github.test/repos/upstream/game/pulls/comments/4890280013",
+  "pull_request_review_id": 6301963162,
+  "id": 4890280013,
+  "node_id": "NODE_3834cd4247",
+  "diff_hunk": "@@ -1,2 +1,2 @@\n-old\n+new",
+  "path": "src/a.rs",
+  "commit_id": "faecea963570b5e9707b6893b8a3adfff07f9f1a",
+  "original_commit_id": "faecea963570b5e9707b6893b8a3adfff07f9f1a",
+  "user": {
+   "login": "user-b",
+   "id": 19227465,
+   "node_id": "NODE_d308d1ed0a",
+   "avatar_url": "https://avatars.github.test/u/19227465?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-b",
+   "html_url": "https://github.test/user-b",
+   "followers_url": "https://api.github.test/users/user-b/followers",
+   "following_url": "https://api.github.test/users/user-b/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-b/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-b/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-b/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-b/orgs",
+   "repos_url": "https://api.github.test/users/user-b/repos",
+   "events_url": "https://api.github.test/users/user-b/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-b/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "created_at": "2026-12-11T16:01:58Z",
+  "updated_at": "2026-12-11T16:01:58Z",
+  "html_url": "https://github.test/upstream/game/pull/3753#discussion_r4890280013",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/3753",
+  "_links": {
+   "self": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/comments/4890280013"
+   },
+   "html": {
+    "href": "https://github.test/upstream/game/pull/3753#discussion_r4890280013"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/3753"
+   }
+  },
+  "reactions": {
+   "url": "https://api.github.test/repos/upstream/game/pulls/comments/4890280013/reactions",
+   "total_count": 0,
+   "+1": 0,
+   "-1": 0,
+   "laugh": 0,
+   "hooray": 0,
+   "confused": 0,
+   "heart": 0,
+   "rocket": 0,
+   "eyes": 0
+  },
+  "start_line": null,
+  "original_start_line": null,
+  "start_side": null,
+  "line": 1031,
+  "original_line": 1031,
+  "side": "RIGHT",
+  "author_association": "MEMBER",
+  "original_position": 264,
+  "position": 264,
+  "subject_type": "line",
+  "is_copilot_code_review": false,
+  "copilot_code_review_severity": null,
+  "copilot_code_review_sources": []
+ },
+ {
+  "url": "https://api.github.test/repos/upstream/game/pulls/comments/4890280550",
+  "pull_request_review_id": 6301963954,
+  "id": 4890280550,
+  "node_id": "NODE_4304fad12f",
+  "diff_hunk": "@@ -1,2 +1,2 @@\n-old\n+new",
+  "path": "src/a.rs",
+  "commit_id": "faecea963570b5e9707b6893b8a3adfff07f9f1a",
+  "original_commit_id": "faecea963570b5e9707b6893b8a3adfff07f9f1a",
+  "user": {
+   "login": "user-b",
+   "id": 19227465,
+   "node_id": "NODE_d308d1ed0a",
+   "avatar_url": "https://avatars.github.test/u/19227465?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-b",
+   "html_url": "https://github.test/user-b",
+   "followers_url": "https://api.github.test/users/user-b/followers",
+   "following_url": "https://api.github.test/users/user-b/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-b/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-b/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-b/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-b/orgs",
+   "repos_url": "https://api.github.test/users/user-b/repos",
+   "events_url": "https://api.github.test/users/user-b/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-b/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "created_at": "2026-12-11T16:02:01Z",
+  "updated_at": "2026-12-11T16:02:01Z",
+  "html_url": "https://github.test/upstream/game/pull/3753#discussion_r4890280550",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/3753",
+  "_links": {
+   "self": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/comments/4890280550"
+   },
+   "html": {
+    "href": "https://github.test/upstream/game/pull/3753#discussion_r4890280550"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/3753"
+   }
+  },
+  "reactions": {
+   "url": "https://api.github.test/repos/upstream/game/pulls/comments/4890280550/reactions",
+   "total_count": 0,
+   "+1": 0,
+   "-1": 0,
+   "laugh": 0,
+   "hooray": 0,
+   "confused": 0,
+   "heart": 0,
+   "rocket": 0,
+   "eyes": 0
+  },
+  "start_line": null,
+  "original_start_line": null,
+  "start_side": null,
+  "line": 1063,
+  "original_line": 1063,
+  "side": "RIGHT",
+  "author_association": "MEMBER",
+  "original_position": 296,
+  "position": 296,
+  "subject_type": "line",
+  "is_copilot_code_review": false,
+  "copilot_code_review_severity": null,
+  "copilot_code_review_sources": []
+ }
+]

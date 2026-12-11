@@ -70,7 +70,7 @@ import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Package (PackageName (..), PackageVersion (..))
 import LarpTools.Forge.Pull (NewPull (..), PullFilter (..), PullQuery (..), PullRequest (..))
 import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), NewRelease (..), Release (..), ReleaseId (..))
-import LarpTools.Forge.Review (NewReview (..), Review (..), ReviewComment (..), ReviewEvent (..), ReviewId (..))
+import LarpTools.Forge.Review (NewReview (..), PostedLine (..), Review (..), ReviewComment (..), ReviewCommentId (..), ReviewEvent (..), ReviewId (..))
 import LarpTools.Forge.Timeline (TimelineEntry (..))
 import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Sha, Tag (..), mkSha, renderSha)
 import LarpTools.Forge.Wire.GitHub (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry, joinMergeCloses)
@@ -138,6 +138,26 @@ reads' =
             let (listed, one, _) = real
             fmap (map (.codeComments)) listed @?= Right [0, 1, 0]
             fmap (.codeComments) one @?= Right 1
+        , testCase "a review's comments come from the pull request's listing, never the per-review reply, which names no line" $ do
+            listing <- gh "pull-comments.json"
+            legacy <- gh "review-comments-legacy.json"
+            let pr = ForgeNumber 3753
+                handler r = pure $ case drop 2 r.path of
+                    ["repos", "upstream", "game", "pulls", "3753", "comments"] -> ok listing
+                    ["repos", "upstream", "game", "pulls", "3753", "reviews", _, "comments"] -> ok legacy
+                    _ -> missing
+                program :: (Reviews :> es) => Eff es (Either ApiFailure [ReviewComment], Either ApiFailure [ReviewComment])
+                program = (,) <$> listReviewComments repo pr (ReviewId 6301963162) <*> listReviewComments repo pr (ReviewId 6265035846)
+            (real, seen) <- viaServerSeen handler $ \c -> runReviewsHttp c program
+            let (one, outdated) = real
+            -- the listing holds seven comments of three reviews: one is this review's
+            fmap (map (\c -> (c.commentId, c.line))) one @?= Right [(ReviewCommentId 4890280013, OnNewLine 1031)]
+            -- three of five are outdated: where they were (the first a two-line range)
+            fmap (map (\c -> (c.line, c.extraLines))) outdated @?= Right (zip (map OnNewLine [538, 1087, 571, 580, 1145]) [1, 0, 0, 0, 0])
+            map (drop 2 . (.path)) seen @?= replicate 2 ["repos", "upstream", "game", "pulls", "3753", "comments"]
+            cs <- decoded (arrayOf decodeReviewComment) listing
+            let world = ghWorld {reviewComments = Map.fromListWith (flip (<>)) [((repo, pr, c.review), [c]) | c <- cs]}
+            real @?= fake world (runReviewsFake program)
         , testCase "timeline: no since sent; the window, the merge's close and the other events applied here" $ do
             raw <- gh "timeline.json"
             entries <- joinMergeCloses . catMaybes <$> decoded (arrayOf decodeTimelineEntry) raw

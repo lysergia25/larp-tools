@@ -12,6 +12,7 @@ module LarpTools.Forge.Effect.Reviews
     ) where
 
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
@@ -78,15 +79,23 @@ runReviewsForgejo client = interpret_ $ \case
 -- comments: the listing counts the pull request's comments by review
 -- (one more listing), and one review its own. Review requests are not
 -- reviews on GitHub: they are the pull request's @requested_reviewers@.
+-- A review's comments are the pull request's comments of that review:
+-- the per-review listing is GitHub's "Legacy Review Comment", which
+-- names no @line@, @side@ or @subject_type@.
 runReviewsGitHub :: (IOE :> es, Log :> es) => Client -> Eff (Reviews : es) a -> Eff es a
 runReviewsGitHub client = interpret_ $ \case
     ListReviews repo number -> runExceptT $ do
-        owners <- ExceptT $ getPages client (apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber, "comments"]) [] GitHub.decodeReviewCommentCount
+        owners <- ExceptT $ getPages client (pullCommentsPath repo number) [] GitHub.decodeReviewCommentCount
         let counts = Map.fromListWith (+) [(r, 1) | Just r <- owners]
         ExceptT $ getPages client (reviewsPath repo number []) [] $ GitHub.decodeReview (\r -> Map.findWithDefault 0 r counts)
     GetReview repo number review -> readGitHubReview client repo number review
     ListReviewComments repo number review ->
-        getPages client (reviewsPath repo number [idText review, "comments"]) [] GitHub.decodeReviewComment
+        fmap catMaybes <$> getPages client (pullCommentsPath repo number) [] (GitHub.decodeReviewCommentOf review)
+
+
+pullCommentsPath :: RepoRef -> ForgeNumber -> ApiPath
+pullCommentsPath repo number =
+    apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber, "comments"]
 
 
 reviewsPath :: RepoRef -> ForgeNumber -> [Text] -> ApiPath

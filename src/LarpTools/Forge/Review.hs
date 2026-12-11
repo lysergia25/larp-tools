@@ -101,11 +101,14 @@ newtype ReviewCommentId = ReviewCommentId {unReviewCommentId :: Natural}
 
 
 -- | Where a diff-line comment sits: a line of the new file, or of the old
--- one (a removed line), or (on GitHub) the whole file.
+-- one (a removed line), or (on GitHub) the whole file, or a line the
+-- forge's reply does not name (GitHub's schema makes @line@ and
+-- @original_line@ optional).
 data PostedLine
     = OnNewLine Natural
     | OnOldLine Natural
     | OnFile
+    | OnUnknownLine
     deriving stock (Eq, Show)
 
 

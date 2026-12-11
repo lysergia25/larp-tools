@@ -13,6 +13,7 @@ module LarpTools.Forge.Wire.GitHub
     , decodeNodeId
     , decodeReview
     , decodeReviewCommentCount
+    , decodeReviewCommentOf
     , decodeReviewComment
     , decodeThread
     , decodeSearchNumber
@@ -208,11 +209,27 @@ decodeReviewCommentCount =
         o .:? "pull_request_review_id" >>= traverse (fmap ReviewId . natural "pull_request_review_id")
 
 
--- | One comment on a diff line (@GET .../reviews/{id}/comments@). It sits
--- on @line@ of its @side@ (@RIGHT@ the new file, @LEFT@ the old), and a
--- range starts at @start_line@; once the head moved past it, @line@ is
--- @null@ and the @original_@ fields say where it was. A comment on the
--- whole file (@subject_type: file@) has no line.
+-- | One comment of a pull request's listing
+-- (@GET .../pulls/{number}/comments@) when it belongs to the review, else
+-- 'Nothing'. Only the review's own comments are read whole, so another
+-- review's comment cannot fail the listing.
+decodeReviewCommentOf :: ReviewId -> Value -> Parser (Maybe ReviewComment)
+decodeReviewCommentOf review value = do
+    owner <- decodeReviewCommentCount value
+    if owner == Just review
+        then Just <$> decodeReviewComment value
+        else pure Nothing
+
+
+-- | One comment on a diff line, as a pull request's listing has it
+-- (@GET .../pulls/{number}/comments@). It sits on @line@ of its @side@
+-- (@RIGHT@ the new file, @LEFT@ the old), and a range starts at
+-- @start_line@; once the head moved past it, @line@ is @null@ and the
+-- @original_@ fields say where it was. A comment on the whole file
+-- (@subject_type: file@) has no line, and one whose reply names neither
+-- line is 'OnUnknownLine' (the per-review listing,
+-- @GET .../reviews/{id}/comments@, is GitHub's legacy shape: never a line
+-- or a side).
 decodeReviewComment :: Value -> Parser ReviewComment
 decodeReviewComment = withObject "PullRequestReviewComment" $ \o -> do
     commentId <- ReviewCommentId <$> (o .: "id" >>= natural "id")
@@ -231,7 +248,9 @@ decodeReviewComment = withObject "PullRequestReviewComment" $ \o -> do
     placed o = do
         current <- o .:? "line"
         original <- o .:? "original_line"
-        lastLine <- maybe (fail "line and original_line: neither is set") (natural "line") $ current <|> original
+        maybe (pure (OnUnknownLine, 0)) (named o current) $ current <|> original
+    named o current given = do
+        lastLine <- natural "line" given
         start <-
             (if isJust current then o .:? "start_line" else o .:? "original_start_line")
                 >>= traverse (natural "start_line")
