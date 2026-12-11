@@ -122,7 +122,7 @@ token.
 Nix is the install path; there is no Makefile.
 
 ```sh
-nix profile add git+https://larp.exzotikfruit.com/user01/larp-tools#larp-tools
+nix profile add github:lysergia25/larp-tools#larp-tools
 # or from a local checkout:
 nix profile add git+file:///path/to/larp-tools#larp-tools
 # later:

@@ -4,16 +4,15 @@ Tooling for working on larp: a Haskell client for the forges that serve
 larp (Forgejo and GitHub), and the Rust A/B tools (`rust/`). Nix builds
 and checks both.
 
-- Repository: this checkout; remote `origin` is
-  `https://larp.exzotikfruit.com/user01/larp-tools.git` (Forgejo).
+- Repository: this checkout; remote `github` is
+  `git@github.com:lysergia25/larp-tools.git` (primary), and `origin` is a
+  Forgejo mirror.
 - The forges: the config names several hosts (`[hosts.<id>]`) and a
-  `default-host`; `--host ID` picks another for one run. Today `exzotik`
-  (`https://larp.exzotikfruit.com`: upstream `larpcity/larp`, the owner's
-  fork `user01/larp`) is the default, and `gtahub` (`https://git.gtahub.st`:
-  upstream `gamingwithhomie69/larpcity`, fork `Lysergia/larpcity`) is another;
-  the API is under `/api/v1` on each. `github` (`kind = "github"`,
-  `https://github.com`: upstream `larpcity/larp`, fork `lysergia25/larp`)
-  is a GitHub host: API at `https://api.github.com`, the token from gh.
+  `default-host`; `--host ID` picks another for one run. `github`
+  (`kind = "github"`, `https://github.com`: upstream `larpcity/larp`, fork
+  `lysergia25/larp`) is the default: API at `https://api.github.com`, the
+  token from gh. Forgejo hosts (`kind = "forgejo"`, the API under `/api/v1`)
+  stay supported for mirrors.
 - `README.md` is for people installing and running the tool; keep its
   command list and install steps current too.
 - Keep this file current in the same commit as any change it describes.
