@@ -27,6 +27,7 @@ import LarpTools.Cli.Types (Common, PublishOptions (..))
 import LarpTools.Config (Config (..), HostConfig (..), PublishConfig (..), Repos (..))
 import LarpTools.Config.Token (gitAuth, sourceVariables)
 import LarpTools.Forge.Effect.PackageWrites (PackageWrites, runPackageWritesHttp, runPackageWritesRefused)
+import LarpTools.Forge.Effect.RefWrites (RefWrites, runRefWritesHttp, runRefWritesRefused)
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites, runReleaseWritesHttp, runReleaseWritesRefused)
 import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types (HostId (..), Login (..), renderBaseUrl)
@@ -53,7 +54,7 @@ run common options = do
         web = T.dropWhileEnd (== '/') $ renderBaseUrl host.baseUrl
         settings =
             PublishSettings
-                { site = Site {web, upstream = host.repos.upstream, fork = host.repos.fork, shift = host.numberShift}
+                { site = Site {forge = host.forge, web, upstream = host.repos.upstream, fork = host.repos.fork, shift = host.numberShift}
                 , baseUrl = host.baseUrl
                 , hostId = host.hostId
                 , agent = host.userAgent
@@ -98,6 +99,8 @@ run common options = do
         releaseWrites = if options.dryRun then runReleaseWritesRefused else runReleaseWritesHttp client
         packageWrites :: (IOE :> es, Log :> es) => Eff (PackageWrites : es) a -> Eff es a
         packageWrites = if options.dryRun then runPackageWritesRefused else runPackageWritesHttp client
+        refWrites :: (IOE :> es, Log :> es) => Eff (RefWrites : es) a -> Eff es a
+        refWrites = if options.dryRun then runRefWritesRefused else runRefWritesHttp client
     (printed, failure) <-
         runForge setting.verbosity host client
             . runArchiveProcess
@@ -105,6 +108,7 @@ run common options = do
             . runRepoProcess pc.checkout (sourceVariables host.tokenSource)
             . releaseWrites
             . packageWrites
+            . refWrites
             $ runPublish input
     T.putStr $ T.unlines printed
     for_ failure $ \e -> failCommand "publish" (describePublishError settings e) (publishExitCode e)

@@ -16,7 +16,7 @@ import LarpTools.Forge.Types (BranchName (..), HostId (..), Sha, renderRepoRef, 
 import LarpTools.Publish.Error (PublishError (..))
 import LarpTools.Publish.Internal (Run, Steps, git, gitWrite, loadState)
 import LarpTools.Publish.Internal.Snapshot (snapshotAbsent, snapshotUnmoved)
-import LarpTools.Publish.Markup (Site (..))
+import LarpTools.Publish.Markup (Site (..), branchUrl)
 import LarpTools.Publish.PlayList (Names (..))
 import LarpTools.Publish.State (Inputs (..), State (..), shellQuote, stateNames)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
@@ -60,11 +60,7 @@ stepPush input = do
                     <> " at "
                     <> renderSha inputs.commit
                     <> ": "
-                    <> s.site.web
-                    <> "/"
-                    <> renderRepoRef s.site.fork
-                    <> "/src/branch/"
-                    <> names.snapshot.unBranchName
+                    <> branchUrl s.site names.snapshot.unBranchName
                 ]
 
 

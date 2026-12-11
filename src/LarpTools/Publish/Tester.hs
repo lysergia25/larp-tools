@@ -1,9 +1,11 @@
 {- | Test builds: a build of a branch (play, or a branch on top of it)
-packaged as a release would be, and uploaded as a version of the fork
-owner's generic package @larp-test@ instead of released. The version is
-@<NAME>-<commit's first 12 hex digits>@. This module holds their names,
-what their texts say first, their facts, and which versions a release
-makes stale. All pure.
+packaged as a release would be, and kept where the host keeps test
+builds ("LarpTools.TestStore": the fork owner's generic package
+@larp-test@ on Forgejo, a pre-release of the fork on GitHub) instead of
+released. The version is @<NAME>-<commit's first 12 hex digits>@. This
+module holds their names, what their texts say first, a pre-release's
+title and notes, their facts, and which versions a release makes stale.
+All pure.
 -}
 module LarpTools.Publish.Tester
     ( -- * Names
@@ -20,6 +22,9 @@ module LarpTools.Publish.Tester
       -- * Texts and facts
     , TestBuild (..)
     , testHeader
+    , TestRelease (..)
+    , testReleaseTitle
+    , testReleaseNotes
     , testerFacts
 
       -- * Pruning at release time
@@ -35,7 +40,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 
 import LarpTools.Forge.Package (PackageName (..), PackageVersion (..))
-import LarpTools.Forge.Types (BranchName (..), Sha, Tag, renderSha)
+import LarpTools.Forge.Types (BranchName (..), Sha, Tag (..), renderSha, shortSha)
 import LarpTools.Publish.Facts (Change (..), Facts (..))
 import LarpTools.Publish.PlayList (linuxName)
 import LarpTools.Release.Spec (CacheLabel)
@@ -118,6 +123,47 @@ data TestBuild = TestBuild
 -- @INSTALL-UPDATE.txt@.
 testHeader :: TestBuild -> Text
 testHeader t = "TEST BUILD (not a release): " <> t.branch.unBranchName <> " at " <> renderSha t.commit
+
+
+-- | What a test build's pre-release says (GitHub).
+data TestRelease = TestRelease
+    { name :: TesterName
+    , base :: Tag
+    -- ^ The release the build updates.
+    , build :: TestBuild
+    , source :: Text
+    -- ^ The branch on the fork, as a link.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | @Test build: NAME on the play stack, COMMIT@ (its first eight hex
+-- digits).
+testReleaseTitle :: TestRelease -> Text
+testReleaseTitle r = "Test build: " <> testerNameText r.name <> " on the play stack, " <> shortSha r.build.commit
+
+
+-- | The pre-release's notes, one line per paragraph: not a release, what
+-- it is built on and from, how to install it, and its source.
+testReleaseNotes :: TestRelease -> Text
+testReleaseNotes r =
+    T.unlines
+        [ "**Test build, not a release.** An unofficial LarpCity build for Linux/Proton: "
+            <> r.base.unTag
+            <> " plus the changes in `Larp/BUILD.txt`, built from "
+            <> r.build.branch.unBranchName
+            <> " at "
+            <> short
+            <> ". It is not made or supported by the LarpCity team."
+        , ""
+        , "Install: LarpCity "
+            <> r.base.unTag
+            <> " must be installed first. Back up your `Larp` folder, then extract this zip into the folder that holds `Larp` (see `INSTALL-UPDATE.txt` inside)."
+        , ""
+        , "Source: " <> r.source <> " (" <> short <> ")."
+        ]
+  where
+    short = shortSha r.build.commit
 
 
 -- | A test build's facts from the facts of the play it is built on: its

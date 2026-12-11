@@ -223,6 +223,7 @@ library
       LarpTools.Shader.Settings
       LarpTools.Terminal
       LarpTools.TestBuilds
+      LarpTools.TestStore
       LarpTools.Watch
       LarpTools.Watch.State
   other-modules:

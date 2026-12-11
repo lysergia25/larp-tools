@@ -15,28 +15,28 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import System.FilePath ((</>))
 
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Files (pathExists, readBytes)
-import LarpTools.Forge.Effect.PackageWrites (deletePackageVersion)
-import LarpTools.Forge.Effect.Packages (listPackageVersions)
 import LarpTools.Forge.Effect.Refs (getBranchCommit, getTagCommit)
 import LarpTools.Forge.Error (describeApiFailure)
-import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..))
+import LarpTools.Forge.Package (PackageVersion (..))
 import LarpTools.Forge.Release (Release (..))
-import LarpTools.Forge.Types (BranchName (..), RepoRef (..), Sha, Tag (..), renderRepoRef, renderSha)
+import LarpTools.Forge.Types (BranchName (..), Sha, Tag (..), renderRepoRef, renderSha)
 import LarpTools.Publish.Error (PublishError (..), ReleaseCommand (..))
-import LarpTools.Publish.Internal (Run, Steps, absent, fileOp, git, loadState, refuseAll, showId, utf8, writeState)
+import LarpTools.Publish.Internal (Run, Steps, absent, fileOp, git, loadState, refuseAll, showId, testStore, utf8, writeState)
 import LarpTools.Publish.Internal.Snapshot (snapshotUnmoved)
 import LarpTools.Publish.Markup (Site (..), notifyProblems)
 import LarpTools.Publish.PlayList (Names (..))
 import LarpTools.Publish.PublicText (termProblems)
 import LarpTools.Publish.State (Inputs (..), Packaged (..), State (..), UpdateOf (..), stateNames)
-import LarpTools.Publish.Tester (Ancestry (..), PrunePlan (..), TestVersion (..), parseTestVersion, planPrune, testPackage)
+import LarpTools.Publish.Tester (Ancestry (..), PrunePlan (..), TestVersion (..), parseTestVersion, planPrune)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
 import LarpTools.Release.Publish (CreateInput (..), Outcome (..), UpdateInput (..), Wanted (..), releaseCreate, releaseUpdate, renderReleaseOutcome)
 import LarpTools.Release.Spec (ReleaseSpec (..))
 import LarpTools.Repo (isAncestorOf, resolveCommit, treesMatchOutside)
+import LarpTools.TestStore (StoredTest (..), TestStore (..), buildName, deleteTest, deletionPlan, describeDeletion, listTests)
 
 
 -- | @release@: @release create@ (or @update@), in process.
@@ -181,41 +181,54 @@ stepRelease input = do
 
 
 -- | After a release (or, dry, before one): the test builds whose commit
--- the release's play holds are deleted; the rest are listed with why
--- they stay. Nothing here fails the release: a failed listing or delete
--- is a warning.
+-- the release's play holds are deleted (on GitHub with their tag, and
+-- their branch when that is a test/ branch still at the build's commit:
+-- "LarpTools.TestStore"); the rest are listed with why they stay.
+-- Nothing here fails the release: a failed listing or delete is a
+-- warning.
 pruneTests :: (Steps es) => PublishSettings -> Sha -> Bool -> Run es [Text]
 pruneTests s played dry =
-    lift (listPackageVersions owner testPackage) >>= \case
-        Left failure -> pure ["release: WARN: cannot list the test builds (" <> package <> "): " <> describeApiFailure failure <> "; prune them by hand (larp-tools package list)"]
+    lift (listTests store) >>= \case
+        Left failure -> pure ["release: WARN: cannot list the test builds: " <> describeApiFailure failure <> "; prune them by hand (larp-tools package list)"]
         Right [] -> pure ["release: test builds: none"]
         Right entries -> do
             found <- lift $ forM entries $ \e -> (e.version,) <$> ancestry e.version
             let plan = planPrune found
-                kept = ["release: test build " <> package <> " " <> v.unPackageVersion <> " stays: " <> why | (v, why) <- plan.keeps]
+                byVersion = Map.fromList [(e.version, e) | e <- entries]
+                kept = ["release: test build " <> buildName store.forge v <> " stays: " <> why | (v, why) <- plan.keeps]
+                doomed = [e | v <- plan.deletes, Just e <- [Map.lookup v byVersion]]
             if dry
-                then pure $ ["release: dry run; it deletes the test build " <> package <> " " <> v.unPackageVersion <> " (its commit is in this play)" | v <- plan.deletes] <> kept
-                else do
-                    deleted <- lift $ forM plan.deletes $ \v -> (v,) <$> deletePackageVersion owner testPackage v
+                then do
+                    plans <- lift $ forM doomed $ \e -> (e,) <$> deletionPlan store e
                     pure $
-                        [ case result of
-                            Right () -> "release: deleted the test build " <> package <> " " <> v.unPackageVersion <> " (its commit is in this play)"
-                            Left failure ->
-                                "release: WARN: cannot delete the test build "
-                                    <> package
-                                    <> " "
-                                    <> v.unPackageVersion
-                                    <> ": "
-                                    <> describeApiFailure failure
-                                    <> "; remove it by hand (larp-tools package rm "
-                                    <> v.unPackageVersion
-                                    <> ")"
-                        | (v, result) <- deleted
+                        [ case planned of
+                            Right d -> "release: dry run; it deletes the test build " <> T.intercalate ", " (buildName store.forge e.version : describeDeletion d) <> " (its commit is in this play)"
+                            Left failure -> "release: dry run; it deletes the test build " <> buildName store.forge e.version <> " (cannot read what it has: " <> describeApiFailure failure <> ")"
+                        | (e, planned) <- plans
                         ]
                             <> kept
+                else do
+                    deleted <- lift $ forM doomed $ \e -> (e,) <$> deleteTest store e
+                    pure $
+                        concat
+                            [ case result of
+                                Right done ->
+                                    ("release: deleted the test build " <> buildName store.forge e.version <> " (its commit is in this play)")
+                                        : ["release: " <> line | line <- drop 1 done]
+                                Left failure ->
+                                    [ "release: WARN: cannot delete the test build "
+                                        <> buildName store.forge e.version
+                                        <> ": "
+                                        <> describeApiFailure failure
+                                        <> "; remove it by hand (larp-tools package rm "
+                                        <> e.version.unPackageVersion
+                                        <> ")"
+                                    ]
+                            | (e, result) <- deleted
+                            ]
+                            <> kept
   where
-    owner = s.site.fork.owner
-    package = testPackage.unPackageName
+    store = testStore s
     ancestry version = case parseTestVersion version of
         Nothing -> pure NotTestVersion
         Just v ->

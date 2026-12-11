@@ -48,6 +48,7 @@ import Numeric.Natural (Natural)
 
 import Data.Text qualified as T
 
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types (ForgeNumber (..), RepoRef, Sha, Tag (..), renderRepoRef, renderSha)
 import LarpTools.Publish.Numbers (ImportedNumber (..), NumberShift, toForge)
 
@@ -99,10 +100,14 @@ markdownToPlain text = T.filter (/= '`') $ T.concat $ map piece $ linkSpans text
             | otherwise -> label <> " (" <> url <> ")"
 
 
--- | The host's web root and the two repositories a release names, and
--- how the host numbers imported pull requests and issues.
+-- | The host's forge and web root, the two repositories a release
+-- names, and how the host numbers imported pull requests and issues.
+-- Every link a text holds is made from it.
 data Site = Site
-    { web :: Text
+    { forge :: ForgeKind
+    -- ^ Pages are where the forge puts them (a pull request is
+    -- @/pulls/N@ on Forgejo, @/pull/N@ on GitHub).
+    , web :: Text
     -- ^ The forge's web root, without a trailing slash.
     , upstream :: RepoRef
     , fork :: RepoRef
@@ -127,7 +132,11 @@ forkUrl site = site.web <> "/" <> renderRepoRef site.fork
 
 -- | An upstream pull request's page.
 pullUrl :: Site -> ForgeNumber -> Text
-pullUrl site n = upstreamUrl site <> "/pulls/" <> number n
+pullUrl site n = upstreamUrl site <> segment <> number n
+  where
+    segment = case site.forge of
+        Forgejo -> "/pulls/"
+        GitHub -> "/pull/"
 
 
 -- | An upstream issue's page (a pull request's number works too).
@@ -149,9 +158,14 @@ compareUrl site side from to = repoUrl <> "/compare/" <> renderSha from <> "..."
         ForkSide -> forkUrl site
 
 
--- | A branch of the fork.
+-- | A branch of the fork: @/src/branch/B@ on Forgejo, @/tree/B@ on
+-- GitHub.
 branchUrl :: Site -> Text -> Text
-branchUrl site branch = forkUrl site <> "/src/branch/" <> branch
+branchUrl site branch = forkUrl site <> segment <> branch
+  where
+    segment = case site.forge of
+        Forgejo -> "/src/branch/"
+        GitHub -> "/tree/"
 
 
 -- | Upstream's release of a tag.

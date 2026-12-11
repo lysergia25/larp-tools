@@ -633,9 +633,16 @@ host's `fork-remote` and `number-shift`.
   not as planned (fix by hand).
 - Test builds (`--tester NAME`, `LarpTools.Publish.Tester`): the
   installed build (`--play`) of any branch is packaged as a release
-  would be and uploaded as version `NAME-<commit's 12 hex digits>` of
-  the fork owner's generic package `larp-test`; no tag, branch or
-  release. The steps are check, inputs, package and `upload` (`all`
+  would be and kept, as version `NAME-<commit's 12 hex digits>`, where
+  the host keeps test builds (`LarpTools.TestStore`): on Forgejo the
+  fork owner's generic package `larp-test` (no tag, branch or release);
+  on GitHub, which has no generic packages ("Introduction to GitHub
+  Packages"), a pre-release of the fork tagged `test-<version>` at the
+  build's branch, the zip its one asset (up to 1000 assets a release,
+  each under 2 GiB, no total or bandwidth limit: "About releases"),
+  titled `Test build: NAME on the play stack, COMMIT` with notes from
+  `testReleaseNotes` (not a release, its base and branch, how to
+  install, its source link). The steps are check, inputs, package and `upload` (`all`
   runs those); notes, push and release refuse a test build, and upload
   refuses a release's snapshot (`flagRules`; the command line refuses
   them, and `--unplayed`, `--update` and `--lead`, too). Check reads
@@ -653,19 +660,35 @@ host's `fork-remote` and `number-shift`.
   then prints the download URL, whether the fork has the branch at the
   commit (Source in `BUILD.txt` links it; a warning, not a gate), the
   quota (`GET /user/quota`; a 404 means the host keeps none) and the
-  versions.
+  versions. On GitHub, upload needs the branch pushed to the fork at the
+  build's commit (the tag is made at its tip: a gate, naming the `git
+  push`; pushes go over ssh, never with the token) and no release of
+  the test tag; it checks the notes for the configured terms, makes the
+  pre-release, attaches the zip raw to the upload host (a failure there
+  is exit 5, naming `package rm`), downloads the asset without the token
+  and compares, and prints GitHub's asset rules for the quota.
 - At release time, after the release is made, the release step lists
-  `larp-test` and deletes each version whose commit (its 12 digits,
+  the test builds and deletes each one whose commit (its 12 digits,
   resolved in the local repository) is the released play or its
-  ancestor (`planPrune`); the rest stay and are listed with why. A
-  failed listing or delete is a warning, never a failed release. A dry
-  run prints the plan.
+  ancestor (`planPrune`); the rest stay and are listed with why. On
+  GitHub a deletion is the pre-release, its tag, and its branch when
+  that is a `test/` branch still at the tag's commit (`planDeletion`:
+  a branch that moved on, or play's or a pull request's, stays, said
+  why). A failed listing or delete is a warning, never a failed release.
+  A dry run prints the plan.
+- Links in the texts follow the host's forge (`Site.forge`): a pull
+  request is `/pulls/N` on Forgejo and `/pull/N` on GitHub, a branch
+  `/src/branch/B` and `/tree/B`; the rest are alike. The web root is the
+  host's `url`, so a GitHub host's texts link `github.com`.
 
 ## package
 
-`LarpTools.TestBuilds`. `larp-tools package list` prints the
-`larp-test` versions, newest first, and the quota; `package rm
-[--dry-run] VERSION` deletes one and reads back that it is gone. Exits
+`LarpTools.TestBuilds`, over `LarpTools.TestStore`. `larp-tools package
+list` prints the test builds, newest first (on GitHub the fork's
+pre-releases whose tag is `test-<version>`), and the quota (on GitHub its
+asset rules); `package rm [--dry-run] VERSION` deletes one (on GitHub the
+pre-release, its tag and its `test/` branch as at release time; a dry
+run says what would go) and reads back that it is gone. Exits
 (`removeExitCode`): 1 a read failed or it is still there, 2 usage,
 config or no token, 3 no such version or the delete refused, 5 the
 delete may have happened.

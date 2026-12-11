@@ -34,7 +34,7 @@ import Data.Text.IO qualified as TIO
 
 import LarpTools.Archive (runArchiveProcess)
 import LarpTools.Assert (assertContains, assertNotContains)
-import LarpTools.Fake (FakeCall (..), FakeForge, StoredVersion (..), World (..), WriteQuirk (..), emptyWorld, runDownloadsFake, runFake, runPackageWritesFake, runPackagesFake, runPullsFake, runRefsFake, runReleaseWritesFake, runReleasesFake)
+import LarpTools.Fake (FakeCall (..), FakeForge, StoredVersion (..), World (..), WriteQuirk (..), assetUrl, emptyWorld, onGitHub, runDownloadsFake, runFake, runPackageWritesFake, runPackagesFake, runPullsFake, runRefWritesFake, runRefsFake, runReleaseWritesFake, runReleasesFake)
 import LarpTools.Files (runFilesIO)
 import LarpTools.Forge.Effect.Downloads (Downloads (..), fetchBytes, hashDownload)
 import LarpTools.Forge.Effect.PackageWrites (PackageWrites (..), deletePackageVersion, putPackageFile)
@@ -43,7 +43,7 @@ import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
 import LarpTools.Forge.Package (PackageVersion (..), Quota (..), QuotaLimit (..))
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), PrState (..), PullRequest (..))
-import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), Publication (..), Release (..), ReleaseId (..))
+import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), NewRelease (..), Publication (..), Release (..), ReleaseId (..))
 import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Owner (..), RepoRef, Sha, Tag (..), mkBaseUrl, mkSha, mkUserAgent, packagesPath, parseRepoRef, renderSha)
 import LarpTools.Forge.WriteFailure (WriteFailure (..))
 import LarpTools.Git (runGitProcess)
@@ -77,6 +77,9 @@ tests =
         , testCase "--tester's refusals: a dirty build, a commit not here, a version already uploaded, a branch not on play, a release's steps" testerGates
         , testCase "--tester's upload gone wrong: refused (nothing written), maybe written, or a download that differs" testerUploadFailures
         , testCase "a release deletes the test builds its play holds; keeps the rest; a failed delete only warns" releasePrunes
+        , testCase "--tester on GitHub: a pre-release tagged at the pushed branch, its zip attached and read back; no registry" testerOnGitHub
+        , testCase "--tester on GitHub: the branch must be on the fork at the build's commit; a test tag already there refused" testerGatesOnGitHub
+        , testCase "a release on GitHub deletes the test pre-releases its play holds, with their tag and test/ branch" releasePrunesOnGitHub
         ]
 
 
@@ -511,6 +514,110 @@ testerUploaded = withFixture $ \fx -> do
     [x.version | x <- Map.findWithDefault [] (Owner "user01", testPackage) world''.packages] @?= [PackageVersion version]
 
 
+testerOnGitHub :: Assertion
+testerOnGitHub = withFixture $ \fx -> do
+    side <- sideBranch fx
+    let version = "side-" <> T.take 12 (renderSha side)
+        zip' = "larp-v1.2.6-linux-rc.1-test-" <> version <> "-UPDATE.zip"
+        tag = Tag $ "test-" <> version
+        world0 = onGitHub (initialWorld fx) {branches = Map.insert (forkRepo, BranchName "user01/side") side (initialWorld fx).branches}
+    -- dry: what it would make, nothing made
+    (printedDry, eDry, _, callsDry) <- run fx world0 testerFlags AllSteps
+    eDry @?= Nothing
+    assertContains ("upload: dry run; without --dry-run it makes the pre-release test-" <> version <> " on user01/larp, tagged at user01/side, attaches " <> zip') (T.unlines printedDry)
+    [() | CreatedRelease _ <- callsDry] @?= []
+    -- for real
+    (printed, failure, world, calls) <- run fx world0 testerFlags {dryRun = False} AllSteps
+    failure @?= Nothing
+    let out = T.unlines printed
+    zipBytes <- BS.readFile (fx.out </> T.unpack zip')
+    case [n | CreatedRelease n <- calls] of
+        [new] -> do
+            (new.tag, new.target, new.channel) @?= (tag, BranchName "user01/side", PreRelease)
+            new.title @?= "Test build: side on the play stack, " <> T.take 8 (renderSha side)
+            assertContains "**Test build, not a release.** An unofficial LarpCity build for Linux/Proton: v1.2.6-linux-rc.1 plus the changes in `Larp/BUILD.txt`, built from user01/side at " new.body
+            assertContains ("Source: file://" <> T.pack fx.dir <> "/user01/larp/tree/user01/side (" <> T.take 8 (renderSha side) <> ").") new.body
+        other -> assertFailure $ "expected one pre-release, got " <> show other
+    [n | UploadedAsset _ n <- calls] @?= [AssetName zip']
+    [() | PutPackage {} <- calls] @?= []
+    [() | AskedQuota <- calls] @?= []
+    let url = assetUrl forkRepo tag (AssetName zip')
+    [() | Downloaded u <- calls, u == url] @?= [()]
+    Map.lookup url world.downloads @?= Just zipBytes
+    assertContains ("upload: the pre-release test-" <> version <> " (" <> T.pack (show $ BS.length zipBytes) <> " bytes) is on user01/larp, tagged at user01/side") out
+    assertContains ("upload: download: " <> url <> "\n") out
+    assertContains "upload: quota: GitHub keeps none for release assets" out
+    assertContains ("upload: user01/larp's test pre-releases holds 1 version(s): " <> version) out
+
+
+testerGatesOnGitHub :: Assertion
+testerGatesOnGitHub = withFixture $ \fx -> do
+    side <- sideBranch fx
+    let version = "side-" <> T.take 12 (renderSha side)
+        steps w = runSteps fx w testerFlags {dryRun = False} [CheckStep, InputsStep, PackageStep, UploadStep]
+        pushed = onGitHub (initialWorld fx) {branches = Map.insert (forkRepo, BranchName "user01/side") side (initialWorld fx).branches}
+    -- not pushed: refused before anything is made
+    (_, eGone, _, callsGone) <- steps (onGitHub $ initialWorld fx)
+    expectRefused "user01/larp has no branch user01/side: push it first (git push fork user01/side; the tag is made at its tip)" eGone
+    [() | CreatedRelease _ <- callsGone] @?= []
+    -- pushed elsewhere: refused
+    (_, eMoved, _, callsMoved) <- steps pushed {branches = Map.fromList [((forkRepo, BranchName "user01/side"), fx.other)]}
+    expectRefused ("user01/larp has user01/side at " <> renderSha fx.other <> ", not the build's " <> renderSha side) eMoved
+    [() | CreatedRelease _ <- callsMoved] @?= []
+    -- a release of the test tag already there: refused at check
+    let there = pushed {releases = Map.insert forkRepo [preRelease 70 ("test-" <> version) "user01/side"] pushed.releases}
+    (_, eThere, _, _) <- run fx there testerFlags CheckStep
+    expectRefused ("the pre-release test-" <> version <> " is already in user01/larp: remove it first (larp-tools package rm " <> version <> ")") eThere
+    -- positive control: pushed at the commit, nothing there
+    (_, eOk, _, callsOk) <- steps pushed
+    eOk @?= Nothing
+    length [() | CreatedRelease _ <- callsOk] @?= 1
+
+
+releasePrunesOnGitHub :: Assertion
+releasePrunesOnGitHub = withFixture $ \fx -> do
+    side <- sideBranch fx
+    play <- shaOf fx.repo "user01/play"
+    installBuild fx play "clean"
+    let inPlay = "old-" <> T.take 12 (renderSha fx.pr600)
+        onSide = "side-" <> T.take 12 (renderSha side)
+        world0 =
+            (onGitHub base0)
+                { releases = Map.insert forkRepo [preRelease 70 ("test-" <> inPlay) "test/old", preRelease 71 ("test-" <> onSide) "test/side"] base0.releases
+                , tags = Map.fromList [((forkRepo, Tag $ "test-" <> inPlay), fx.pr600), ((forkRepo, Tag $ "test-" <> onSide), side)] <> base0.tags
+                , branches = Map.fromList [((forkRepo, BranchName "test/old"), fx.pr600), ((forkRepo, BranchName "test/side"), side)] <> base0.branches
+                }
+        base0 = initialWorld fx
+    (printedDry, eDry, wDry, _) <- run fx world0 dryFlags AllSteps
+    eDry @?= Nothing
+    assertContains ("release: dry run; it deletes the test build the pre-release test-" <> inPlay <> ", the tag test-" <> inPlay <> ", the branch test/old (its commit is in this play)") (T.unlines printedDry)
+    assertContains ("release: test build the pre-release test-" <> onSide <> " stays: its commit is on another branch") (T.unlines printedDry)
+    (printed, e, w, calls) <- run fx wDry dryFlags {dryRun = False} AllSteps
+    e @?= Nothing
+    [r | DeletedRelease r <- calls] @?= [ReleaseId 70]
+    [t | DeletedTag t <- calls] @?= [Tag $ "test-" <> inPlay]
+    [b | DeletedBranch b <- calls] @?= [BranchName "test/old"]
+    Map.member (forkRepo, BranchName "test/side") w.branches @?= True
+    [r.tag | r <- Map.findWithDefault [] forkRepo w.releases, r.channel == PreRelease] @?= [Tag $ "test-" <> onSide]
+    assertContains ("release: deleted the test build the pre-release test-" <> inPlay <> " (its commit is in this play)\nrelease: deleted the tag test-" <> inPlay <> "\nrelease: deleted the branch test/old") (T.unlines printed)
+
+
+-- | A test build's pre-release on the fork.
+preRelease :: Integer -> Text -> Text -> Release
+preRelease n tag target =
+    Release
+        { releaseId = ReleaseId $ fromInteger n
+        , tag = Tag tag
+        , target
+        , title = "Test build"
+        , body = "B"
+        , author = Login "user01"
+        , publication = Published
+        , channel = PreRelease
+        , assets = []
+        }
+
+
 testerGates :: Assertion
 testerGates = withFixture $ \fx -> do
     side <- sideBranch fx
@@ -917,7 +1024,7 @@ runShifted numberShift fx world flags' step = do
     base <- either (fail . T.unpack) pure $ mkBaseUrl "https://forge.test"
     let settings =
             PublishSettings
-                { site = Site {web = "file://" <> T.pack fx.dir, upstream = upstreamRepo, fork = forkRepo, shift = numberShift}
+                { site = Site {forge = world.forge, web = "file://" <> T.pack fx.dir, upstream = upstreamRepo, fork = forkRepo, shift = numberShift}
                 , baseUrl = base
                 , hostId = HostId "test"
                 , agent = either (error . T.unpack) id $ mkUserAgent "larp-tools/0.1.0"
@@ -948,6 +1055,7 @@ runShifted numberShift fx world flags' step = do
             . runReleaseWritesDisk
             . runPackagesFake
             . runPackageWritesDisk
+            . runRefWritesFake
             . runArchiveProcess
             . runFilesIO
             . runRepoWritesSynced fx.repo

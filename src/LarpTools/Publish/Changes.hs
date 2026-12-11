@@ -414,7 +414,7 @@ ownPull
     -> Sha
     -> ExceptT ChangesError (Eff es) (Maybe PullInfo, Map ForgeNumber PullInfo)
 ownPull input cache branch merged = do
-    found <- forge ("the pull requests from " <> branch) $ listPulls input.site.upstream PullQuery {state = AnyState, poster = Nothing, headBranch = Just (BranchName branch)}
+    found <- fromForge ("the pull requests from " <> branch) $ listPulls input.site.upstream PullQuery {state = AnyState, poster = Nothing, headBranch = Just (BranchName branch)}
     let ours = [p | p <- found, p.author == Login input.owner]
     case filter ((== Open) . (.state)) ours <> ours of
         p : _ -> pure (Just $ pullInfo p, cache)
@@ -448,7 +448,7 @@ fetchPullRaw
     -> ForgeNumber
     -> ExceptT ChangesError (Eff es) ((PullInfo, Bool), Map ForgeNumber PullInfo)
 fetchPullRaw input cache n = do
-    p <- forge ("upstream PR #" <> T.pack (show n.unForgeNumber)) $ getPull input.site.upstream n
+    p <- fromForge ("upstream PR #" <> T.pack (show n.unForgeNumber)) $ getPull input.site.upstream n
     case mirrored p.headLabel of
         Just g | toForge input.site.shift (ImportedNumber g) /= n -> throwE $ Mirrors n p.headLabel
         _ -> pure ()
@@ -640,5 +640,5 @@ git :: Text -> Eff es (Either GitFailure a) -> ExceptT ChangesError (Eff es) a
 git what call = ExceptT $ either (Left . ChangesGit what) Right <$> call
 
 
-forge :: Text -> Eff es (Either ApiFailure a) -> ExceptT ChangesError (Eff es) a
-forge what call = ExceptT $ either (Left . ChangesForge what) Right <$> call
+fromForge :: Text -> Eff es (Either ApiFailure a) -> ExceptT ChangesError (Eff es) a
+fromForge what call = ExceptT $ either (Left . ChangesForge what) Right <$> call

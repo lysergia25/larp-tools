@@ -20,6 +20,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 
 import LarpTools.Assert (assertRight)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types (Sha, mkSha, parseRepoRef)
 import LarpTools.Publish.Facts (decodeFacts, retarget)
 import LarpTools.Publish.Markup (Site (..))
@@ -36,10 +37,11 @@ tests =
         , golden "gtahub" gtahub "a29569d008b4f7c2ad80e21455bd258975bc90af" "E3BFE172EB1C0E5D71B789EFFE1456B963BAD05952EBA7327F606E5959BA116C"
         ]
   where
-    exzotik = Site {web = "https://larp.exzotikfruit.com", upstream = repo "larpcity/larp", fork = repo "user01/larp", shift = noShift}
+    exzotik = Site {forge = Forgejo, web = "https://larp.exzotikfruit.com", upstream = repo "larpcity/larp", fork = repo "user01/larp", shift = noShift}
     gtahub =
         Site
-            { web = "https://git.gtahub.st"
+            { forge = Forgejo
+            , web = "https://git.gtahub.st"
             , upstream = repo "gamingwithhomie69/larpcity"
             , fork = repo "Lysergia/larpcity"
             , shift = either error id $ mkNumberShift 4065 1

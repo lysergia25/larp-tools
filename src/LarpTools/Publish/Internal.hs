@@ -28,6 +28,7 @@ module LarpTools.Publish.Internal
     , utf8
     , showId
     , ownWords
+    , testStore
     ) where
 
 import Control.Monad (unless)
@@ -49,6 +50,7 @@ import LarpTools.Forge.Effect.Downloads (Downloads)
 import LarpTools.Forge.Effect.PackageWrites (PackageWrites)
 import LarpTools.Forge.Effect.Packages (Packages)
 import LarpTools.Forge.Effect.Pulls (Pulls)
+import LarpTools.Forge.Effect.RefWrites (RefWrites)
 import LarpTools.Forge.Effect.Refs (Refs)
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites)
 import LarpTools.Forge.Effect.Releases (Releases)
@@ -65,6 +67,7 @@ import LarpTools.Publish.Step (Step (..))
 import LarpTools.Publish.Tester (testerNameText)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
 import LarpTools.Repo (Repo, RepoWrites)
+import LarpTools.TestStore (TestStore (..))
 
 
 -- | The effects the steps use.
@@ -79,6 +82,7 @@ type Steps es =
     , ReleaseWrites :> es
     , Packages :> es
     , PackageWrites :> es
+    , RefWrites :> es
     , Downloads :> es
     , Git :> es
     )
@@ -203,3 +207,8 @@ showId rid = T.pack $ show rid.unReleaseId
 -- "game", our logins.
 ownWords :: PublishSettings -> Text -> Text -> [Text]
 ownWords s = ownWordProblems [s.owner, s.gitUser.unLogin, s.site.fork.owner.unOwner]
+
+
+-- | Where the host keeps test builds ("LarpTools.TestStore").
+testStore :: PublishSettings -> TestStore
+testStore s = TestStore {forge = s.site.forge, baseUrl = s.baseUrl, fork = s.site.fork}

@@ -23,7 +23,8 @@ token.
   dismiss`.
 - `larp-tools pr open --head BRANCH --base BASE --title T --body FILE
   --commit SHA [--draft] [--dry-run]`: open a pull request from a branch
-  of the fork into upstream (a draft is a `WIP: ` title), after the
+  of the fork into upstream (a draft is a `WIP: ` title on Forgejo, the
+  draft flag on GitHub), after the
   privacy scan and checks that the branch is at SHA and nothing is open
   from it; read back. `pr ready N` makes a draft of ours ready.
 - `larp-tools comment --body FILE [--seen-after TIME] [--dry-run] N`:
@@ -56,13 +57,16 @@ token.
   the installed build (any branch on top of play, built clean) packaged
   as a release would be, its `BUILD.txt` and `INSTALL-UPDATE.txt`
   headed `TEST BUILD (not a release)` with the branch and commit, and
-  uploaded as version `NAME-<commit's 12 digits>` of the fork owner's
-  generic package `larp-test`. No tag, branch or release is made. The
-  upload is downloaded again without the token and compared; the
-  download URL and the quota are printed.
+  kept as version `NAME-<commit's 12 digits>`: on Forgejo of the fork
+  owner's generic package `larp-test` (no tag, branch or release); on
+  GitHub as a pre-release of the fork tagged `test-<version>` at the
+  build's branch, which must be pushed first. The upload is downloaded
+  again without the token and compared; the download URL and the quota
+  are printed.
 - `larp-tools package list` and `package rm [--dry-run] VERSION`: the
-  test builds in the fork owner's registry (with the quota), and
-  removing one (read back as gone).
+  test builds (the fork owner's registry on Forgejo, with the quota; the
+  fork's test pre-releases on GitHub), and removing one (on GitHub with
+  its tag and `test/` branch; read back as gone).
 - `larp-tools log removal [--json] [--before SECS] PLAY_LOG`: read each
   host GPU device removal in a larp play log: the error and its HRESULT,
   how long the submitting thread was between submissions, the

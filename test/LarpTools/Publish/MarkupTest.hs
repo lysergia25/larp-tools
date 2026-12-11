@@ -21,16 +21,21 @@ import Hedgehog qualified as H
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
-import LarpTools.Forge.Types (ForgeNumber (..), RepoRef, parseRepoRef)
+import LarpTools.Forge.Kind (ForgeKind (..))
+import LarpTools.Forge.Types (ForgeNumber (..), RepoRef, Tag (..), parseRepoRef)
 import LarpTools.Publish.Markup
     ( Inline (..)
     , Segment (..)
     , Site (..)
     , bareRefs
+    , branchUrl
     , cleanImported
+    , issueUrl
     , linkSpans
     , markdownToPlain
     , notifyProblems
+    , pullUrl
+    , releaseUrl
     , renderMarkdown
     , renderPlain
     , repoRefs
@@ -42,7 +47,16 @@ tests :: TestTree
 tests =
     testGroup
         "Publish.Markup"
-        [ testCase "a title's @, #N and owner/repo#N become links; brackets become parentheses" $ do
+        [ testCase "links follow the host's forge: Forgejo's /pulls/N and /src/branch/B, GitHub's /pull/N and /tree/B; the rest alike" $ do
+            let gh = testSite {forge = GitHub, web = "https://github.com"}
+                n = ForgeNumber 5
+            pullUrl testSite n @?= "https://forge.example/larpcity/larp/pulls/5"
+            pullUrl gh n @?= "https://github.com/larpcity/larp/pull/5"
+            branchUrl testSite "a/b" @?= "https://forge.example/user01/larp/src/branch/a/b"
+            branchUrl gh "a/b" @?= "https://github.com/user01/larp/tree/a/b"
+            issueUrl gh n @?= "https://github.com/larpcity/larp/issues/5"
+            releaseUrl gh (Tag "v1") @?= "https://github.com/larpcity/larp/releases/tag/v1"
+        , testCase "a title's @, #N and owner/repo#N become links; brackets become parentheses" $ do
             let md = renderMarkdown $ cleanImported testSite "Fix #77 for owner/x#5 (thanks @bob) [wip]"
             md
                 @?= "Fix [#77](https://forge.example/larpcity/larp/issues/77) for [owner/x issue 5](https://github.com/owner/x/issues/5) (thanks bob) (wip)"
@@ -107,7 +121,7 @@ noisyText = Gen.text (Range.linear 0 60) $ Gen.frequency [(6, Gen.element ("#@/[
 
 -- | The fixture host: upstream larpcity/larp, fork user01/larp, no shift.
 testSite :: Site
-testSite = Site {web = "https://forge.example", upstream = repo "larpcity/larp", fork = repo "user01/larp", shift = noShift}
+testSite = Site {forge = Forgejo, web = "https://forge.example", upstream = repo "larpcity/larp", fork = repo "user01/larp", shift = noShift}
 
 
 -- | The same host with gtahub's shift (from 4065, by 1).
