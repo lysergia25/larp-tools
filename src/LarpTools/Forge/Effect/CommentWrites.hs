@@ -39,7 +39,8 @@ createComment :: (CommentWrites :> es) => RepoRef -> ForgeNumber -> Text -> Eff 
 createComment repo number body = send $ CreateComment repo number body
 
 
--- | Write to the forge.
+-- | Write to the forge. Forgejo and GitHub take and answer a comment
+-- alike (@POST .../issues/{number}/comments@).
 runCommentWritesHttp :: (IOE :> es, Log :> es) => Client -> Eff (CommentWrites : es) a -> Eff es a
 runCommentWritesHttp client = interpret_ $ \case
     CreateComment repo number body -> postOne client (commentsPath repo number) (encodeNewComment body) decodeIssueComment

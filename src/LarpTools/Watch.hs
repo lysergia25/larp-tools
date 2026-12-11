@@ -85,6 +85,7 @@ import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
 import LarpTools.Forge.Pull
     ( BranchHead (..)
     , Head (..)
+    , MergeState (..)
     , PrState (..)
     , PullFilter (..)
     , PullQuery (..)
@@ -519,6 +520,8 @@ headMoved input state n ours pull = case headCheck input.watchlist n ours of
 
 
 -- | Our open pull requests' merge lines, and every one's read to remember.
+-- A read the forge has not worked out yet ('MergeNotComputed') is no line
+-- and keeps the read before it.
 mergeLines :: Map.Map ForgeNumber Bool -> [PullRequest] -> ([MergeLine], Map.Map ForgeNumber Bool)
 mergeLines previous open =
     ( [ MergeLine
@@ -528,10 +531,15 @@ mergeLines previous open =
             , mergeability = if Map.lookup p.number previous == Just False then Conflicting else Unknown
             }
       | p <- sortOn (.number) open
-      , not p.mergeable
+      , p.mergeable == HasConflicts
       ]
-    , Map.fromList [(p.number, p.mergeable) | p <- open]
+    , Map.fromList $ concatMap known open
     )
+  where
+    known p = case p.mergeable of
+        MergesCleanly -> [(p.number, True)]
+        HasConflicts -> [(p.number, False)]
+        MergeNotComputed -> [(p.number, b) | Just b <- [Map.lookup p.number previous]]
 
 
 -- | Someone other than us, and not a bot account.
@@ -599,6 +607,7 @@ renderWatch report = T.unlines $ threadLines <> mergeSection
     lineRef ref = case ref.line of
         OnNewLine l -> ref.path <> ":" <> T.pack (show l)
         OnOldLine l -> ref.path <> ":" <> T.pack (show l) <> " (old)"
+        OnFile -> ref.path <> " (file)"
     baseText = \case
         ReviewBase sha -> shortSha sha
         NoteBase p -> T.take 8 $ renderShaPrefix p

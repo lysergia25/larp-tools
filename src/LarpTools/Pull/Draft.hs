@@ -1,5 +1,7 @@
-{- | Draft pull requests. Forgejo has no draft flag to set: a pull request
-is a draft ("work in progress") when its title starts with one of the
+{- | Draft pull requests. GitHub keeps a draft flag, set when the pull
+request is opened and cleared by GraphQL's
+@markPullRequestReadyForReview@. Forgejo has none: a pull request is a
+draft ("work in progress") when its title starts with one of the
 instance's prefixes, by default @WIP:@ and @[WIP]@, compared without
 case (@modules/setting/repository.go@, @models/issues/pull.go@
 @HasWorkInProgressPrefix@). Its @draft@ field is that reading of the
@@ -11,6 +13,7 @@ module LarpTools.Pull.Draft
     ( draftMark
     , draftPrefixes
     , draftTitle
+    , storedTitle
     , hasDraftPrefix
     , readyTitle
     ) where
@@ -19,6 +22,8 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 
 import Data.Text qualified as T
+
+import LarpTools.Forge.Kind (ForgeKind (..))
 
 
 -- | What 'draftTitle' puts before a title.
@@ -34,6 +39,15 @@ draftPrefixes = ["WIP:", "[WIP]"]
 -- | A title the forge reads as a draft.
 draftTitle :: Text -> Text
 draftTitle title = draftMark <> title
+
+
+-- | The title the forge keeps for a new pull request, a draft or not: on
+-- Forgejo a draft's title carries 'draftMark'; GitHub keeps a draft flag
+-- and the title as given.
+storedTitle :: ForgeKind -> Bool -> Text -> Text
+storedTitle kind draft title = case kind of
+    Forgejo | draft -> draftTitle title
+    _ -> title
 
 
 -- | Whether a title starts with a default prefix, as the forge checks:

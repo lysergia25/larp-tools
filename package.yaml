@@ -19,6 +19,7 @@ extra-doc-files:
 extra-source-files:
     - config.example.toml
     - test/fixtures/*
+    - test/fixtures/github/*
     - rust/ab-protocol/fixtures/*
 
 data-files:

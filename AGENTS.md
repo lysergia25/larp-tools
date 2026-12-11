@@ -203,9 +203,11 @@ what checks it:
   conversation comments, one comment by id), `Timeline`, `Releases` (by
   tag, the listing, `releases/latest`), `Refs` (a tag's commit, a
   branch's tip), `Server`, and the writes `ReviewWrites`, `ReleaseWrites`
-  (create, upload, delete an asset, edit title and body), `PullWrites`
-  (open a pull request, edit its title), `CommentWrites` (a conversation
-  comment) and `ReviewerWrites` (ask for reviews, dismiss a review) in
+  (create, upload, delete an asset, edit title and body, delete a
+  release), `PullWrites` (open a pull request, edit its title, mark a
+  draft ready), `CommentWrites` (a conversation comment),
+  `ReviewerWrites` (ask for reviews, dismiss a review) and `RefWrites`
+  (delete a tag, delete a branch) in
   `LarpTools.Forge.Effect.*`, and the package registry's `Packages` (an
   owner's versions of one generic package, one version, the quota) and
   `PackageWrites` (PUT a file as a version, delete a version);
@@ -217,7 +219,22 @@ what checks it:
   size, exists, move, remove, read, fold a file's lines one at a time,
   write, copy and list files, make and remove folders) and `Log` (`LarpTools.Log`). Each has a real
   interpreter (`run*Http`, `runGitProcess`, `runFilesIO`, `runLogStderr`)
-  and a fake in `test/LarpTools/Fake.hs`. Publishing adds `Repo` and
+  and a fake in `test/LarpTools/Fake.hs`. A forge effect's `run*Http`
+  picks its interpreter by the client's forge: `run*Forgejo` or
+  `run*GitHub` (shared plumbing in `LarpTools.Forge.Effect.Internal`).
+  GitHub's answer can take more than one request where its shapes
+  differ: a pull request listing filtered by poster or head branch is a
+  search (`/search/issues`, `searchQuery`) and a read per match kept only
+  when exact; reviews carry no comment count, so their comments are
+  counted; a tag is its git ref, peeled through annotated tags; marking
+  ready reads the `node_id` and posts GraphQL's
+  `markPullRequestReadyForReview`; the timeline takes no time, so its
+  window, a merge's own close (`joinMergeCloses`) and the events no
+  command acts on are applied after reading it. GitHub has no generic
+  package registry: there `Packages` and `PackageWrites` answer
+  `Unsupported` and send nothing. The fake's `World` has a `forge`
+  (`onGitHub`) for the writes whose ways differ (a draft flag, requests
+  outside the reviews, a dismissal's `DISMISSED`). Publishing adds `Repo` and
   `RepoWrites` (`LarpTools.Repo`: one local checkout's history read, and
   the inputs commit, a fetch and a push written) and `Archive`
   (`LarpTools.Archive`: zip and unzip); these have no fake, and their
@@ -249,13 +266,26 @@ what checks it:
   is retried after the stated wait (doubling, twice at most) only when
   the wait is at most two minutes (`rateLimitRetry`), else it fails
   naming when to try again; a write never is (`NotWritten`).
-- `LarpTools.Forge.Wire` decodes JSON into the closed types of
+- `LarpTools.Forge.Wire` decodes Forgejo's JSON, and
+  `LarpTools.Forge.Wire.GitHub` GitHub's, into the same closed types of
   `LarpTools.Forge.Pull`, `.Review`, `.Issue`, `.Timeline`, `.Release` and
-  `.Types`. Timeline types come from Forgejo's own list (`commentStrings`
-  in `models/issues/comment.go`); the ones no command acts on are the
-  closed `OtherKind`, and an unknown type fails by name. A diff-line
-  comment sits on a new-file line (`position`) or a removed one
-  (`original_position`), never both.
+  `.Types` (shared readers in `LarpTools.Forge.Wire.Internal`). Forgejo's
+  timeline types come from its own list (`commentStrings` in
+  `models/issues/comment.go`); the ones no command acts on are the closed
+  `OtherKind`, and an unknown type fails by name. GitHub's list of event
+  names is open (replies carry `added_to_merge_queue` and
+  `auto_merge_enabled`, which its "Issue event types" page does not
+  list), so its decoder reads the events commands act on (`commented`,
+  `reviewed`, `head_ref_force_pushed`, `closed`, `reopened`, `merged`)
+  and leaves the rest out; `committed` entries are left out too (no id,
+  no pusher, the commit's date). A Forgejo diff-line comment sits on a
+  new-file line (`position`) or a removed one (`original_position`),
+  never both; GitHub's on `line` of its `side` from `start_line`
+  (`original_line` once outdated), or on the whole file (`OnFile`).
+  GitHub's pull request says `locked` and `merged_at` (a listing has no
+  `merged` or `mergeable`: `MergeNotComputed`, as is its `null` while it
+  computes); its review state `DISMISSED` keeps no verdict
+  (`DismissedVerdict`); its reviews carry no `stale`.
 - Failures: `ApiFailure` (`LarpTools.Forge.Error`) for every API call;
   each command wraps it in its own error type only where it calls the API.
   A failed write is sorted by `LarpTools.Forge.WriteFailure.classifyWrite`:
@@ -389,7 +419,12 @@ digits, COMMENTS the script's JSON array (`path`, `line`, `side`
   `models/issues/pull.go`), and its `draft` field is that reading. `--draft`
   puts `WIP: ` before the title; `ready` removes a default prefix and the
   spaces after it. The read-back of `draft` catches an instance with
-  other prefixes.
+  other prefixes. GitHub has a draft flag: `--draft` sends `draft: true`
+  with the title as given ("REST API endpoints for pull requests",
+  create), and the REST update has no `draft` field, so `ready` posts
+  GraphQL's `markPullRequestReadyForReview(input: {pullRequestId})` on
+  the pull request's `node_id` ("Mutations", GraphQL reference) and
+  checks the answer's `isDraft` is false.
 - `open`, before any request (`checkText`): the title on one line, no
   spaces around it, no draft prefix of its own; the body one line per
   paragraph; the privacy scan on both. Then (`planOpen`): the branch on
@@ -397,9 +432,11 @@ digits, COMMENTS the script's JSON array (`path`, `line`, `side`
   request from the fork's branch (the forge's `head=` filter matches the
   name in any repository, imports included, so only `FromBranch` heads of
   the fork count). The head goes as `owner:branch`.
-- `ready` (`planReady`): open, ours (`/user`), `draft` true, a default
-  prefix with something after it; the PATCH sends the title only (the
-  forge ignores an empty title silently).
+- `ready` (`planReady`, by the host's forge): open, ours (`/user`),
+  `draft` true; on Forgejo a default prefix with something after it, and
+  the PATCH sends the title only (the forge ignores an empty title
+  silently: `RetitleTo`); on GitHub the flag is cleared
+  (`ClearDraftFlag`). A dry run prints the request it would send.
 - Read-back (`comparePull`): state open, author, head (repository,
   branch, commit), base, title, body (as `normalizeBody`), and `draft`.
 - Output: `PR #N draft|ready SHA BASE URL`. Exits (`pullExitCode`): 1 a
@@ -438,8 +475,17 @@ upstream; both take `--dry-run`.
   request that is stale or dismissed. The pull request must be open; its
   author is refused (the forge says 422). Every refused user is named.
 - Its read-back: each user in the pull request's `requested_reviewers`
-  and their latest verdict a request. `requested_reviewers` alone lists
-  approvers too (`LoadRequestedReviewers`), so it cannot fail for them.
+  and, on Forgejo, their latest verdict a request. Forgejo's
+  `requested_reviewers` alone lists approvers too
+  (`LoadRequestedReviewers`), so it cannot fail for them. GitHub keeps
+  requests out of the reviews and lists only those still asked
+  ("REST API endpoints for review requests": "Once a requested reviewer
+  submits a review, they are no longer considered a requested
+  reviewer"), so there being listed is the read-back. GitHub's
+  `DISMISSED` review (`DismissedVerdict`) counts as a dismissed approval
+  or change request for `--dismissed-by-push`; the live-approval rule
+  stays on GitHub too (whether a request voids an approval there is not
+  documented; not asking keeps it either way).
   Output `REQUESTED USER... URL`.
 - `review dismiss --message FILE PR REVIEW-ID`: only on our open pull
   requests, an approval or change request not yet dismissed (the forge
@@ -447,7 +493,9 @@ upstream; both take `--dry-run`.
   the account: only repository admins may dismiss, `dismissReview` in
   `routers/api/v1/repo/pull_review.go`). The message: not empty, one
   line per paragraph, the privacy scan. Read back `dismissed: true`.
-  Output `DISMISSED ID URL`.
+  On GitHub the dismissal is `PUT .../dismissals` with `event: DISMISS`
+  ("REST API endpoints for pull request reviews"), and the review reads
+  back `DISMISSED`. Output `DISMISSED ID URL`.
 - Exits (`requestExitCode`, `dismissExitCode`): 1 a read failed, 2 usage
   or a bad message, 3 refused (a rule, or the forge; a 403 is "not
   permitted for this account"), 4 privacy, 5 sent and not as asked.
@@ -861,13 +909,18 @@ cabal data file
   resolves the root for the host's forge): no host, query or credentials,
   so it is safe in logs and errors. `LogEvent` holds paths, counts and durations
   only, and download URLs without their query.
-- `NewPull` has no draft field: a draft is its title
-  (`LarpTools.Pull.Draft`).
+- `NewPull` has a title without a draft prefix and a draft flag; the
+  Forgejo encoder writes a draft as its title (`storedTitle`), GitHub's
+  as `draft: true`. `NewRelease` carries its `Channel` (a release is
+  stable, a test build a pre-release).
+- `MergeState` is `MergesCleanly`, `HasConflicts` or `MergeNotComputed`;
+  watch counts only `HasConflicts` reads, and a read not computed keeps
+  the one before.
 - `Verified` (`LarpTools.Release.Checksum`) has no exported constructor:
   only `verifyFile` (a `NonEmpty` of checksum sources, so never none) and
   `promote` make one. `DownloadUrl` is built only by `mkDownloadUrl`
   (https, or loopback http; no user info), and a redirect's target is
-  checked the same way. `NewRelease` has no draft or pre-release field.
+  checked the same way. `NewRelease` has no draft field.
 - `PrState` folds `state` and `merged` (open-and-merged fails decoding);
   `Head` separates branch heads, frozen imports (`refs/pull/N/head`) and
   heads whose repository is gone; `Publication` and `Channel` are the two

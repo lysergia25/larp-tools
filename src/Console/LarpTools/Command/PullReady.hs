@@ -26,7 +26,7 @@ run common options = do
     result <-
         runForge setting.verbosity host client $
             writes $
-                readyPull ReadyInput {upstream = host.repos.upstream, number = options.number, dryRun = options.dryRun}
+                readyPull ReadyInput {forge = host.forge, upstream = host.repos.upstream, number = options.number, dryRun = options.dryRun}
     case result of
         Left failure -> failCommand "pr ready" (describePullError failure) (pullExitCode failure)
         Right outcome -> T.putStr $ renderOutcome outcome

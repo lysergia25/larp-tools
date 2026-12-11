@@ -24,7 +24,8 @@ run common options = do
     client <- writeClient "review request" options.dryRun host
     let input =
             RequestInput
-                { repo = host.repos.upstream
+                { forge = host.forge
+                , repo = host.repos.upstream
                 , number = options.number
                 , users = options.users
                 , dismissedByPush = options.dismissedByPush

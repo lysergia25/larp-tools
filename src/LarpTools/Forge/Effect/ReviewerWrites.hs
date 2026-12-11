@@ -9,6 +9,8 @@ module LarpTools.Forge.Effect.ReviewerWrites
     , requestReviewers
     , dismissReview
     , runReviewerWritesHttp
+    , runReviewerWritesForgejo
+    , runReviewerWritesGitHub
     , runReviewerWritesRefused
     ) where
 
@@ -18,29 +20,32 @@ import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
-import Data.Aeson qualified as Aeson
 import Data.Text qualified as T
 
+import LarpTools.Forge.Effect.Internal (pullSegments, readGitHubReview)
 import LarpTools.Forge.Error (ApiFailure (..))
-import LarpTools.Forge.Http (Client, postOne)
+import LarpTools.Forge.Http (Client, clientForge, postOne, putOne)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Review (Review, ReviewId (..))
-import LarpTools.Forge.Types (ApiPath, ForgeNumber (..), Login, RepoRef, apiPath, repoSegments)
+import LarpTools.Forge.Types (ApiPath, ForgeNumber (..), Login, RepoRef, apiPath)
 import LarpTools.Forge.Wire (decodeReview, encodeDismissal, encodeReviewRequest)
 import LarpTools.Log (Log)
+
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 
 
 -- | The reviewer writes.
 data ReviewerWrites :: Effect where
-    RequestReviewers :: RepoRef -> ForgeNumber -> NonEmpty Login -> ReviewerWrites m (Either ApiFailure [Review])
+    RequestReviewers :: RepoRef -> ForgeNumber -> NonEmpty Login -> ReviewerWrites m (Either ApiFailure ())
     DismissReview :: RepoRef -> ForgeNumber -> ReviewId -> Text -> ReviewerWrites m (Either ApiFailure Review)
 
 
 type instance DispatchOf ReviewerWrites = Dynamic
 
 
--- | Ask users for a review. The forge answers with the requests it made;
--- a user already asked is skipped and missing from the answer.
-requestReviewers :: (ReviewerWrites :> es) => RepoRef -> ForgeNumber -> NonEmpty Login -> Eff es (Either ApiFailure [Review])
+-- | Ask users for a review. A user already asked is skipped; the
+-- read-back of the pull request says who is asked.
+requestReviewers :: (ReviewerWrites :> es) => RepoRef -> ForgeNumber -> NonEmpty Login -> Eff es (Either ApiFailure ())
 requestReviewers repo number users = send $ RequestReviewers repo number users
 
 
@@ -50,14 +55,34 @@ dismissReview :: (ReviewerWrites :> es) => RepoRef -> ForgeNumber -> ReviewId ->
 dismissReview repo number review message = send $ DismissReview repo number review message
 
 
--- | Write to the forge.
+-- | Write to the client's forge.
 runReviewerWritesHttp :: (IOE :> es, Log :> es) => Client -> Eff (ReviewerWrites : es) a -> Eff es a
-runReviewerWritesHttp client = interpret_ $ \case
+runReviewerWritesHttp client = case clientForge client of
+    Forgejo -> runReviewerWritesForgejo client
+    GitHub -> runReviewerWritesGitHub client
+
+
+-- | Write to a Forgejo host. Its answer to a request (the requests made)
+-- is not kept.
+runReviewerWritesForgejo :: (IOE :> es, Log :> es) => Client -> Eff (ReviewerWrites : es) a -> Eff es a
+runReviewerWritesForgejo client = interpret_ $ \case
     RequestReviewers repo number users ->
-        postOne client (requestPath repo number) (encodeReviewRequest $ toList users) $
-            Aeson.withArray "PullReviewList" (traverse decodeReview . toList)
+        postOne client (requestPath repo number) (encodeReviewRequest $ toList users) (const $ pure ())
     DismissReview repo number review message ->
         postOne client (dismissPath repo number review) (encodeDismissal message) decodeReview
+
+
+-- | Write to GitHub: the request answers the pull request (not kept); a
+-- dismissal is a PUT with event @DISMISS@, then the review is read back
+-- whole ("LarpTools.Forge.Effect.Internal").
+runReviewerWritesGitHub :: (IOE :> es, Log :> es) => Client -> Eff (ReviewerWrites : es) a -> Eff es a
+runReviewerWritesGitHub client = interpret_ $ \case
+    RequestReviewers repo number users ->
+        postOne client (requestPath repo number) (encodeReviewRequest $ toList users) (const $ pure ())
+    DismissReview repo number review message ->
+        putOne client (dismissPath repo number review) (GitHub.encodeDismissal message) (const $ pure ()) >>= \case
+            Left failure -> pure $ Left failure
+            Right () -> readGitHubReview client repo number review
 
 
 -- | Send nothing: every write fails as forbidden. A dry run runs with
@@ -77,7 +102,3 @@ requestPath repo number = apiPath $ pullSegments repo number <> ["requested_revi
 dismissPath :: RepoRef -> ForgeNumber -> ReviewId -> ApiPath
 dismissPath repo number review =
     apiPath $ pullSegments repo number <> ["reviews", T.pack $ show review.unReviewId, "dismissals"]
-
-
-pullSegments :: RepoRef -> ForgeNumber -> [Text]
-pullSegments repo number = repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber]

@@ -23,7 +23,7 @@ import Hedgehog.Gen qualified as Gen
 import LarpTools.Assert (assertLeft, assertRight)
 import LarpTools.Fixture (fixtureFile)
 import LarpTools.Forge.Issue (IssueComment (..), Thread (..), ThreadKind (..), ThreadState (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), NewPull (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), NewPull (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), NewRelease (..), Publication (..), Release (..), ReleaseEdit (..), ReleaseId (..))
 import LarpTools.Forge.Review
     ( InlineComment (..)
@@ -86,7 +86,7 @@ tests =
             pull.author @?= Login "author-a"
             pull.state @?= Open
             pull.baseRef @?= BranchName "main"
-            (pull.locked, pull.mergeable) @?= (False, True)
+            (pull.locked, pull.mergeable) @?= (False, MergesCleanly)
             pull.requestedReviewers @?= [Login "reviewer-b"]
             pull.labels @?= [LabelName "cache:none", LabelName "review"]
             case pull.head of
@@ -153,14 +153,15 @@ tests =
                     , "stale" .= False
                     , "dismissed" .= False
                     ]
-        , testProperty "every review state decodes from its wire name" $ property $ do
-            state <- forAll Gen.enumBounded
+        , testProperty "every review state Forgejo has decodes from its wire name" $ property $ do
+            state <- forAll $ Gen.filter (/= DismissedVerdict) Gen.enumBounded
             let wire = case state of
                     Approved -> "APPROVED"
                     ChangesRequested -> "REQUEST_CHANGES"
                     Commented -> "COMMENT"
                     PendingReview -> "PENDING"
                     ReviewRequested -> "REQUEST_REVIEW" :: Text
+                    DismissedVerdict -> "none: GitHub's alone"
                 review =
                     object
                         [ "id" .= (1 :: Int)
@@ -306,7 +307,7 @@ tests =
             sha <- decodeFile "branch.json" decodeBranchCommit
             renderSha sha @?= "2222222222222222222222222222222222222222"
         , testCase "a new release is published and stable, its tag at the branch; an edit sends title and body only" $ do
-            encodeNewRelease NewRelease {tag = Tag "t", target = BranchName "play-x", title = "T", body = "B"}
+            encodeNewRelease NewRelease {tag = Tag "t", target = BranchName "play-x", title = "T", body = "B", channel = Stable}
                 @?= object
                     [ "tag_name" .= ("t" :: Text)
                     , "target_commitish" .= ("play-x" :: Text)
@@ -315,20 +316,32 @@ tests =
                     , "draft" .= False
                     , "prerelease" .= False
                     ]
+            -- a test build's: a pre-release
+            encodeNewRelease NewRelease {tag = Tag "t", target = BranchName "b", title = "T", body = "B", channel = PreRelease}
+                @?= object
+                    [ "tag_name" .= ("t" :: Text)
+                    , "target_commitish" .= ("b" :: Text)
+                    , "name" .= ("T" :: Text)
+                    , "body" .= ("B" :: Text)
+                    , "draft" .= False
+                    , "prerelease" .= True
+                    ]
             encodeReleaseEdit ReleaseEdit {title = "T", body = "B"} @?= object ["name" .= ("T" :: Text), "body" .= ("B" :: Text)]
-        , testCase "a new pull request names its head owner:branch; no draft field (the title carries it)" $
-            encodeNewPull
-                NewPull
-                    { headOwner = Login "me"
-                    , headBranch = BranchName "me/topic"
-                    , base = BranchName "main"
-                    , title = "WIP: T"
-                    , body = "B"
-                    }
+        , testCase "a new pull request names its head owner:branch; no draft field (the title carries it)" $ do
+            let new d = NewPull {headOwner = Login "me", headBranch = BranchName "me/topic", base = BranchName "main", title = "T", body = "B", draft = d}
+            encodeNewPull (new True)
                 @?= object
                     [ "head" .= ("me:me/topic" :: Text)
                     , "base" .= ("main" :: Text)
                     , "title" .= ("WIP: T" :: Text)
+                    , "body" .= ("B" :: Text)
+                    ]
+            -- not a draft (control): the title as given
+            encodeNewPull (new False)
+                @?= object
+                    [ "head" .= ("me:me/topic" :: Text)
+                    , "base" .= ("main" :: Text)
+                    , "title" .= ("T" :: Text)
                     , "body" .= ("B" :: Text)
                     ]
         , testCase "a title edit sends the title only; a comment its body; a request its users; a dismissal its message, priors off" $ do

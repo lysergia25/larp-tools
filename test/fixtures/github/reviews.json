@@ -1,0 +1,128 @@
+[
+ {
+  "id": 6286472854,
+  "node_id": "NODE_29477746b9",
+  "user": {
+   "login": "user-l",
+   "id": 321840784,
+   "node_id": "NODE_1b0a918d47",
+   "avatar_url": "https://avatars.github.test/u/321840784?u=074d10c9cf1641d95e03f2084a9fb3d3b65527a2&v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-l",
+   "html_url": "https://github.test/user-l",
+   "followers_url": "https://api.github.test/users/user-l/followers",
+   "following_url": "https://api.github.test/users/user-l/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-l/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-l/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-l/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-l/orgs",
+   "repos_url": "https://api.github.test/users/user-l/repos",
+   "events_url": "https://api.github.test/users/user-l/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-l/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "state": "COMMENTED",
+  "html_url": "https://github.test/upstream/game/pull/5714#pullrequestreview-6286472854",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/5714",
+  "author_association": "COLLABORATOR",
+  "is_copilot_code_review": false,
+  "copilot_code_review_effort": null,
+  "_links": {
+   "html": {
+    "href": "https://github.test/upstream/game/pull/5714#pullrequestreview-6286472854"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/5714"
+   }
+  },
+  "submitted_at": "2026-12-10T19:09:59Z",
+  "commit_id": "ba0e233872d5c440a46adf9f0725aa5c057e5a44"
+ },
+ {
+  "id": 6286575993,
+  "node_id": "NODE_2ccd68ab67",
+  "user": {
+   "login": "user-l",
+   "id": 321840784,
+   "node_id": "NODE_1b0a918d47",
+   "avatar_url": "https://avatars.github.test/u/321840784?u=074d10c9cf1641d95e03f2084a9fb3d3b65527a2&v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-l",
+   "html_url": "https://github.test/user-l",
+   "followers_url": "https://api.github.test/users/user-l/followers",
+   "following_url": "https://api.github.test/users/user-l/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-l/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-l/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-l/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-l/orgs",
+   "repos_url": "https://api.github.test/users/user-l/repos",
+   "events_url": "https://api.github.test/users/user-l/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-l/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "state": "APPROVED",
+  "html_url": "https://github.test/upstream/game/pull/5714#pullrequestreview-6286575993",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/5714",
+  "author_association": "COLLABORATOR",
+  "is_copilot_code_review": false,
+  "copilot_code_review_effort": null,
+  "_links": {
+   "html": {
+    "href": "https://github.test/upstream/game/pull/5714#pullrequestreview-6286575993"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/5714"
+   }
+  },
+  "submitted_at": "2026-12-10T19:16:49Z",
+  "commit_id": "ba0e233872d5c440a46adf9f0725aa5c057e5a44"
+ },
+ {
+  "id": 6286738396,
+  "node_id": "NODE_d59ca1190f",
+  "user": {
+   "login": "user-n",
+   "id": 356578040,
+   "node_id": "NODE_b9dc127cbb",
+   "avatar_url": "https://avatars.github.test/u/356578040?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-n",
+   "html_url": "https://github.test/user-n",
+   "followers_url": "https://api.github.test/users/user-n/followers",
+   "following_url": "https://api.github.test/users/user-n/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-n/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-n/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-n/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-n/orgs",
+   "repos_url": "https://api.github.test/users/user-n/repos",
+   "events_url": "https://api.github.test/users/user-n/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-n/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "body": "A body.",
+  "state": "COMMENTED",
+  "html_url": "https://github.test/upstream/game/pull/5714#pullrequestreview-6286738396",
+  "pull_request_url": "https://api.github.test/repos/upstream/game/pulls/5714",
+  "author_association": "CONTRIBUTOR",
+  "is_copilot_code_review": false,
+  "copilot_code_review_effort": null,
+  "_links": {
+   "html": {
+    "href": "https://github.test/upstream/game/pull/5714#pullrequestreview-6286738396"
+   },
+   "pull_request": {
+    "href": "https://api.github.test/repos/upstream/game/pulls/5714"
+   }
+  },
+  "submitted_at": "2026-12-10T19:27:19Z",
+  "commit_id": "ba0e233872d5c440a46adf9f0725aa5c057e5a44"
+ }
+]

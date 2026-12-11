@@ -81,13 +81,15 @@ newtype AssetName = AssetName {unAssetName :: Text}
     deriving stock (Eq, Ord, Show)
 
 
--- | A release to create: published, not a pre-release, its tag made by
--- the forge at the target branch's tip.
+-- | A release to create: published, its tag made by the forge at the
+-- target branch's tip; stable (a release) or a pre-release (a test
+-- build).
 data NewRelease = NewRelease
     { tag :: Tag
     , target :: BranchName
     , title :: Text
     , body :: Text
+    , channel :: Channel
     }
     deriving stock (Eq, Show)
 

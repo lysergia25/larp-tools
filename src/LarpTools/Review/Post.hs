@@ -67,6 +67,7 @@ import LarpTools.Forge.Effect.Reviews (Reviews, getReview, listReviewComments, l
 import LarpTools.Forge.Effect.Server (Server, getCurrentUser)
 import LarpTools.Forge.Error (ApiFailure, describeApiFailure)
 import LarpTools.Forge.Issue (IssueComment (..))
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Review
     ( InlineComment (..)
@@ -93,6 +94,7 @@ import LarpTools.Forge.Types
     , shaHasPrefix
     )
 import LarpTools.Forge.Wire (encodeNewReview, encodeSubmission)
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 import LarpTools.Review.Activity (ActivityItem (..), activityItems, describeActivity, reviewsToRead, unreadActivity)
 import LarpTools.Review.Comments (DraftComment (..), commentLabel)
 import LarpTools.Review.Diff
@@ -481,17 +483,21 @@ describePostReviewError = \case
 
 
 -- | A posted review as @STATE URL@; a dry run as the requests it would
--- send.
-renderOutcome :: PostOutcome -> Text
-renderOutcome = \case
+-- send to the forge.
+renderOutcome :: ForgeKind -> PostOutcome -> Text
+renderOutcome forge = \case
     Posted review -> reviewStateName review.state <> " " <> review.url <> "\n"
     WouldPost plan ->
         T.unlines
             [ "dry run: every check passed; nothing was sent. It would send:"
             , "POST /repos/" <> renderRepoRef plan.repo <> "/pulls/" <> number plan <> "/reviews"
-            , json $ encodeNewReview plan.review
-            , "POST /repos/" <> renderRepoRef plan.repo <> "/pulls/" <> number plan <> "/reviews/<the new review's id>"
-            , json $ encodeSubmission plan.event plan.review.body
+            , json $ case forge of
+                Forgejo -> encodeNewReview plan.review
+                GitHub -> GitHub.encodeNewReview plan.review
+            , "POST /repos/" <> renderRepoRef plan.repo <> "/pulls/" <> number plan <> "/reviews/<the new review's id>" <> (if forge == GitHub then "/events" else "")
+            , json $ case forge of
+                Forgejo -> encodeSubmission plan.event plan.review.body
+                GitHub -> GitHub.encodeSubmission plan.event plan.review.body
             ]
   where
     number plan = tshow plan.number.unForgeNumber

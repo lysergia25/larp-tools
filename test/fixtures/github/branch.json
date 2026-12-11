@@ -1,0 +1,99 @@
+{
+ "name": "main",
+ "commit": {
+  "sha": "0892dc2e1f08e39cccb1cf9d0efb20a7cf2f5543",
+  "node_id": "NODE_eb7490e856",
+  "commit": {
+   "author": {
+    "name": "A Person",
+    "email": "person@example.invalid",
+    "date": "2026-12-11T05:39:49Z"
+   },
+   "committer": {
+    "name": "A Person",
+    "email": "person@example.invalid",
+    "date": "2026-12-11T05:39:49Z"
+   },
+   "message": "A commit message.",
+   "tree": {
+    "sha": "31da42f5711b072399b37cbad0518f97472ee051",
+    "url": "https://api.github.test/repos/upstream/game/git/trees/31da42f5711b072399b37cbad0518f97472ee051"
+   },
+   "url": "https://api.github.test/repos/upstream/game/git/commits/0892dc2e1f08e39cccb1cf9d0efb20a7cf2f5543",
+   "comment_count": 0,
+   "verification": {
+    "verified": true,
+    "reason": "valid",
+    "signature": "A signature.",
+    "payload": "A payload.",
+    "verified_at": "2026-12-11T05:39:50Z"
+   }
+  },
+  "url": "https://api.github.test/repos/upstream/game/commits/0892dc2e1f08e39cccb1cf9d0efb20a7cf2f5543",
+  "html_url": "https://github.test/upstream/game/commit/0892dc2e1f08e39cccb1cf9d0efb20a7cf2f5543",
+  "comments_url": "https://api.github.test/repos/upstream/game/commits/0892dc2e1f08e39cccb1cf9d0efb20a7cf2f5543/comments",
+  "author": {
+   "login": "fork-owner",
+   "id": 367628169,
+   "node_id": "NODE_265010484b",
+   "avatar_url": "https://avatars.github.test/u/367628169?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/fork-owner",
+   "html_url": "https://github.test/fork-owner",
+   "followers_url": "https://api.github.test/users/fork-owner/followers",
+   "following_url": "https://api.github.test/users/fork-owner/following{/other_user}",
+   "gists_url": "https://api.github.test/users/fork-owner/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/fork-owner/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/fork-owner/subscriptions",
+   "organizations_url": "https://api.github.test/users/fork-owner/orgs",
+   "repos_url": "https://api.github.test/users/fork-owner/repos",
+   "events_url": "https://api.github.test/users/fork-owner/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/fork-owner/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "committer": {
+   "login": "user-y",
+   "id": 19864447,
+   "node_id": "NODE_927ecf2017",
+   "avatar_url": "https://avatars.github.test/u/19864447?v=4",
+   "gravatar_id": "",
+   "url": "https://api.github.test/users/user-y",
+   "html_url": "https://github.test/user-y",
+   "followers_url": "https://api.github.test/users/user-y/followers",
+   "following_url": "https://api.github.test/users/user-y/following{/other_user}",
+   "gists_url": "https://api.github.test/users/user-y/gists{/gist_id}",
+   "starred_url": "https://api.github.test/users/user-y/starred{/owner}{/repo}",
+   "subscriptions_url": "https://api.github.test/users/user-y/subscriptions",
+   "organizations_url": "https://api.github.test/users/user-y/orgs",
+   "repos_url": "https://api.github.test/users/user-y/repos",
+   "events_url": "https://api.github.test/users/user-y/events{/privacy}",
+   "received_events_url": "https://api.github.test/users/user-y/received_events",
+   "type": "User",
+   "user_view_type": "public",
+   "site_admin": false
+  },
+  "parents": [
+   {
+    "sha": "e508116a464c8d7b901183f61e3d4b396e704c82",
+    "url": "https://api.github.test/repos/upstream/game/commits/e508116a464c8d7b901183f61e3d4b396e704c82",
+    "html_url": "https://github.test/upstream/game/commit/e508116a464c8d7b901183f61e3d4b396e704c82"
+   }
+  ]
+ },
+ "_links": {
+  "self": "https://api.github.test/repos/upstream/game/branches/main",
+  "html": "https://github.test/upstream/game/tree/main"
+ },
+ "protected": true,
+ "protection": {
+  "enabled": false,
+  "required_status_checks": {
+   "enforcement_level": "off",
+   "contexts": [],
+   "checks": []
+  }
+ },
+ "protection_url": "https://api.github.test/repos/upstream/game/branches/main/protection"
+}

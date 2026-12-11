@@ -5,6 +5,7 @@ the wire's fields (open and merged, say) refused at decoding.
 module LarpTools.Forge.Pull
     ( PullRequest (..)
     , PrState (..)
+    , MergeState (..)
     , Head (..)
     , BranchHead (..)
     , PullFilter (..)
@@ -41,14 +42,26 @@ data PullRequest = PullRequest
     -- (@github-bot/gh-<N>@).
     , baseRef :: BranchName
     , locked :: Bool
-    , mergeable :: Bool
-    -- ^ The forge's last read; a conflict is two false reads in a row.
+    , mergeable :: MergeState
+    -- ^ The forge's last read; a conflict is two conflicting reads in a
+    -- row.
     , requestedReviewers :: [Login]
     , labels :: [LabelName]
     , url :: Text
     -- ^ The pull request on the web.
     }
     deriving stock (Eq, Show)
+
+
+-- | Whether a pull request merges into its base, as the forge last
+-- worked it out.
+data MergeState
+    = MergesCleanly
+    | HasConflicts
+    | -- | Not worked out yet: GitHub answers @null@ while it computes, and
+      -- its listings do not say.
+      MergeNotComputed
+    deriving stock (Eq, Show, Bounded, Enum)
 
 
 -- | Whether a pull request is open, closed unmerged, or merged.
@@ -102,7 +115,8 @@ data PullQuery = PullQuery
 
 
 -- | A pull request to open from a branch of the host's fork into its
--- upstream. The forge has no draft field: a draft is a title with a
+-- upstream, as a draft or not. GitHub takes a draft flag; Forgejo has
+-- none, and its interpreter sends a draft as a title with a
 -- work-in-progress prefix ("LarpTools.Pull.Draft").
 data NewPull = NewPull
     { headOwner :: Login
@@ -111,6 +125,8 @@ data NewPull = NewPull
     , headBranch :: BranchName
     , base :: BranchName
     , title :: Text
+    -- ^ Without a draft prefix.
     , body :: Text
+    , draft :: Bool
     }
     deriving stock (Eq, Show)

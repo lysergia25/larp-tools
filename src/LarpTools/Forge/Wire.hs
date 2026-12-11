@@ -38,14 +38,10 @@ module LarpTools.Forge.Wire
     , encodeDismissal
     ) where
 
-import Control.Monad (when)
 import Data.Aeson (Object, Value (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (Parser)
-import Data.Foldable (toList)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import Data.Time (UTCTime)
-import Numeric.Natural (Natural)
 
 import Data.Aeson qualified as Aeson (eitherDecodeStrict)
 import Data.Aeson.Types qualified as Aeson
@@ -59,10 +55,12 @@ import LarpTools.Forge.Issue
     , ThreadKind (..)
     , ThreadState (..)
     )
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..), Quota (..), QuotaLimit (..))
 import LarpTools.Forge.Pull
     ( BranchHead (..)
     , Head (..)
+    , MergeState (..)
     , NewPull (..)
     , PrState (..)
     , PullRequest (..)
@@ -103,16 +101,14 @@ import LarpTools.Forge.Types
     , ForgeNumber (..)
     , LabelName (..)
     , Login (..)
-    , Owner (..)
-    , RepoName (..)
-    , RepoRef (..)
     , ServerVersion (..)
     , Sha
     , Tag (..)
     , TeamName (..)
-    , mkSha
     , renderSha
     )
+import LarpTools.Forge.Wire.Internal (decodeLogin, decodeRepoRef, decodeSha, decodeTime, natural, nullableList)
+import LarpTools.Pull.Draft (storedTitle)
 import LarpTools.Review.Diff
     ( Side (..)
     , positionExtraLines
@@ -136,7 +132,7 @@ decodePull = withObject "PullRequest" $ \o -> do
     headLabel <- o .: "head" >>= withObject "head" (\h -> fromMaybe "" <$> h .:? "label")
     baseRef <- o .: "base" >>= withObject "base" (fmap BranchName . (.: "ref"))
     locked <- o .: "is_locked"
-    mergeable <- o .: "mergeable"
+    mergeable <- (\m -> if m then MergesCleanly else HasConflicts) <$> o .: "mergeable"
     requestedReviewers <- nullableList o "requested_reviewers" decodeLogin
     labels <- nullableList o "labels" $ withObject "Label" $ fmap LabelName . (.: "name")
     url <- o .: "html_url"
@@ -184,14 +180,6 @@ decodeHead = withObject "head" $ \o -> do
             Just r -> do
                 repoRef <- decodeRepoRef r
                 pure $ FromBranch BranchHead {repo = repoRef, branch = BranchName ref, sha}
-
-
--- | A repository object's owner and name.
-decodeRepoRef :: Value -> Parser RepoRef
-decodeRepoRef = withObject "Repository" $ \o -> do
-    owner <- o .: "owner" >>= decodeLogin
-    name <- o .: "name"
-    pure RepoRef {owner = Owner owner.unLogin, name = RepoName name}
 
 
 -- | One review (@GET /repos/{owner}/{repo}/pulls/{index}/reviews@).
@@ -396,14 +384,6 @@ decodeBranchCommit = withObject "Branch" $ \o -> do
     withObject "PayloadCommit" (\c -> c .: "id" >>= decodeSha) commit
 
 
--- | A user object's login (@GET /user@, authors, reviewers).
-decodeLogin :: Value -> Parser Login
-decodeLogin = withObject "User" $ \o -> do
-    login <- o .: "login"
-    when (T.null login) $ fail "login: empty"
-    pure $ Login login
-
-
 -- | @GET /version@.
 decodeServerVersion :: Value -> Parser ServerVersion
 decodeServerVersion = withObject "ServerVersion" $ fmap ServerVersion . (.: "version")
@@ -437,33 +417,6 @@ decodeQuota = withObject "QuotaInfo" $ \o -> do
         limit <- r .: "limit"
         subjects <- nullableList r "subjects" Aeson.parseJSON
         pure QuotaLimit {limit, subjects}
-
-
--- | A time in the forge's RFC 3339 form.
-decodeTime :: Text -> Parser UTCTime
-decodeTime = Aeson.parseJSON . String
-
-
--- | A count or line number, refusing a negative value by field name.
-natural :: Aeson.Key -> Integer -> Parser Natural
-natural key n
-    | n < 0 = fail $ show key <> ": negative value " <> show n
-    | otherwise = pure $ fromInteger n
-
-
--- | A full commit id.
-decodeSha :: Text -> Parser Sha
-decodeSha = either (fail . T.unpack) pure . mkSha
-
-
--- | A list field the forge may send as @null@ (Go's nil slice) or leave
--- out: both mean empty.
-nullableList :: Object -> Aeson.Key -> (Value -> Parser a) -> Parser [a]
-nullableList o key decode =
-    o .:? key >>= \case
-        Nothing -> pure []
-        Just (Array items) -> traverse decode $ toList items
-        Just other -> Aeson.typeMismatch "array or null" other
 
 
 -- | An event's spelling on the wire: Forgejo's @ReviewStateType@
@@ -510,8 +463,8 @@ encodeSubmission :: ReviewEvent -> Text -> Value
 encodeSubmission event body = object ["event" .= eventWire event, "body" .= body]
 
 
--- | @POST /repos/{owner}/{repo}/releases@: published and stable, the tag
--- made at the target branch's tip.
+-- | @POST /repos/{owner}/{repo}/releases@: published, stable or a
+-- pre-release, the tag made at the target branch's tip.
 encodeNewRelease :: NewRelease -> Value
 encodeNewRelease new =
     object
@@ -520,7 +473,7 @@ encodeNewRelease new =
         , "name" .= new.title
         , "body" .= new.body
         , "draft" .= False
-        , "prerelease" .= False
+        , "prerelease" .= (new.channel == PreRelease)
         ]
 
 
@@ -533,13 +486,13 @@ encodeReleaseEdit edit = object ["name" .= edit.title, "body" .= edit.body]
 -- | @POST /repos/{owner}/{repo}/pulls@ (Forgejo's
 -- @CreatePullRequestOption@): the head as @owner:branch@, which the forge
 -- resolves to that user's fork of the base repository. The option has no
--- draft field; the title carries it.
+-- draft field; the title carries it ('forgejoTitle').
 encodeNewPull :: NewPull -> Value
 encodeNewPull new =
     object
         [ "head" .= (new.headOwner.unLogin <> ":" <> new.headBranch.unBranchName)
         , "base" .= new.base.unBranchName
-        , "title" .= new.title
+        , "title" .= storedTitle Forgejo new.draft new.title
         , "body" .= new.body
         ]
 

@@ -8,6 +8,8 @@ module LarpTools.Forge.Effect.ReviewWrites
     , createPendingReview
     , submitReview
     , runReviewWritesHttp
+    , runReviewWritesForgejo
+    , runReviewWritesGitHub
     , runReviewWritesRefused
     ) where
 
@@ -15,14 +17,19 @@ import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
+import Data.Aeson qualified as Aeson
 import Data.Text qualified as T
 
+import LarpTools.Forge.Effect.Internal (readGitHubReview)
 import LarpTools.Forge.Error (ApiFailure (..))
-import LarpTools.Forge.Http (Client, postOne)
+import LarpTools.Forge.Http (Client, clientForge, postOne)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Review (NewReview, Review, ReviewEvent, ReviewId (..))
 import LarpTools.Forge.Types (ApiPath, ForgeNumber (..), RepoRef, apiPath, repoSegments)
 import LarpTools.Forge.Wire (decodeReview, encodeNewReview, encodeSubmission)
 import LarpTools.Log (Log)
+
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 
 
 -- | The review writes.
@@ -48,13 +55,37 @@ submitReview
 submitReview repo number review event body = send $ SubmitReview repo number review event body
 
 
--- | Write to the forge.
+-- | Write to the client's forge.
 runReviewWritesHttp :: (IOE :> es, Log :> es) => Client -> Eff (ReviewWrites : es) a -> Eff es a
-runReviewWritesHttp client = interpret_ $ \case
+runReviewWritesHttp client = case clientForge client of
+    Forgejo -> runReviewWritesForgejo client
+    GitHub -> runReviewWritesGitHub client
+
+
+-- | Write to a Forgejo host.
+runReviewWritesForgejo :: (IOE :> es, Log :> es) => Client -> Eff (ReviewWrites : es) a -> Eff es a
+runReviewWritesForgejo client = interpret_ $ \case
     CreatePendingReview repo number review ->
         postOne client (reviewsPath repo number []) (encodeNewReview review) decodeReview
     SubmitReview repo number review event body ->
         postOne client (reviewsPath repo number [T.pack $ show review.unReviewId]) (encodeSubmission event body) decodeReview
+
+
+-- | Write to GitHub: a review created without an event is pending; it is
+-- submitted at @reviews/{id}/events@. Each answer is read back whole
+-- (with its comment count), as Forgejo answers.
+runReviewWritesGitHub :: (IOE :> es, Log :> es) => Client -> Eff (ReviewWrites : es) a -> Eff es a
+runReviewWritesGitHub client = interpret_ $ \case
+    CreatePendingReview repo number review ->
+        postOne client (reviewsPath repo number []) (GitHub.encodeNewReview review) reviewIdOf >>= \case
+            Left failure -> pure $ Left failure
+            Right rid -> readGitHubReview client repo number rid
+    SubmitReview repo number review event body ->
+        postOne client (reviewsPath repo number [T.pack $ show review.unReviewId, "events"]) (GitHub.encodeSubmission event body) (const $ pure ()) >>= \case
+            Left failure -> pure $ Left failure
+            Right () -> readGitHubReview client repo number review
+  where
+    reviewIdOf = Aeson.withObject "PullRequestReview" $ fmap ReviewId . (Aeson..: "id")
 
 
 -- | Send nothing: every write fails as forbidden. A dry run runs with

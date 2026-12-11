@@ -13,10 +13,18 @@ dismissed. The pull request must be open, and its author is never asked
 (the forge refuses).
 
 The read-back reads the pull request's @requested_reviewers@ and the
-reviews. The first alone cannot fail for a user who approved: the forge
-lists there everyone whose latest verdict stands, approvals included
-(@LoadRequestedReviewers@, @models/issues/pull.go@), so each user's
-latest verdict must also be a request.
+reviews. On Forgejo the first alone cannot fail for a user who approved:
+the forge lists there everyone whose latest verdict stands, approvals
+included (@LoadRequestedReviewers@, @models/issues/pull.go@), so each
+user's latest verdict must also be a request. GitHub keeps requests out
+of the reviews and lists in @requested_reviewers@ only those still asked
+("Once a requested reviewer submits a review, they are no longer
+considered a requested reviewer", "REST API endpoints for review
+requests"), so there being listed is the read-back. GitHub's dismissed
+review keeps no verdict ('DismissedVerdict'); it counts as a dismissed
+approval or change request. The live-approval rule stays on GitHub too:
+whether a request there voids an approval is not documented, and not
+asking keeps the approval either way.
 -}
 module LarpTools.Review.Request
     ( -- * Input and outcome
@@ -61,6 +69,7 @@ import LarpTools.Forge.Effect.Pulls (Pulls, getPull)
 import LarpTools.Forge.Effect.ReviewerWrites (ReviewerWrites, requestReviewers)
 import LarpTools.Forge.Effect.Reviews (Reviews, listReviews)
 import LarpTools.Forge.Error (ApiFailure, describeApiFailure)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Pull (PrState (..), PullRequest (..))
 import LarpTools.Forge.Review (Review (..), ReviewId (..), ReviewState (..), Reviewer (..), reviewStateName)
 import LarpTools.Forge.Types (ForgeNumber (..), Login (..), RepoRef, renderRepoRef)
@@ -70,7 +79,9 @@ import LarpTools.Forge.WriteFailure (WriteFailure, classifyWrite, describeWriteF
 
 -- | Whom to ask, and the checks' settings.
 data RequestInput = RequestInput
-    { repo :: RepoRef
+    { forge :: ForgeKind
+    -- ^ How the read-back finds the requests.
+    , repo :: RepoRef
     , number :: ForgeNumber
     , users :: NonEmpty Login
     , dismissedByPush :: Bool
@@ -92,7 +103,8 @@ data RequestOutcome
 
 -- | The request to send.
 data RequestPlan = RequestPlan
-    { repo :: RepoRef
+    { forge :: ForgeKind
+    , repo :: RepoRef
     , number :: ForgeNumber
     , users :: NonEmpty Login
     }
@@ -134,7 +146,7 @@ latestVerdict user reviews =
             [ r
             | r <- reviews
             , r.reviewer == ByUser user
-            , r.state `elem` [Approved, ChangesRequested, ReviewRequested]
+            , r.state `elem` [Approved, ChangesRequested, ReviewRequested, DismissedVerdict]
             ]
 
 
@@ -156,7 +168,7 @@ requestVerdict :: Bool -> Maybe Review -> Either Refusal ()
 requestVerdict dismissedByPush latest
     | dismissedByPush = case latest of
         Just r
-            | r.state `elem` [Approved, ChangesRequested]
+            | r.state `elem` [Approved, ChangesRequested, DismissedVerdict]
             , r.stale || r.dismissed ->
                 Right ()
         other -> Left $ NotDismissedByPush $ fmap (\r -> (r.reviewId, r.state)) other
@@ -175,7 +187,7 @@ planRequest input pull reviews = do
     unless (pull.state == Open) $ Left $ NotOpen pull.state
     case NE.nonEmpty [(user, why) | user <- toList input.users, Left why <- [refusal user]] of
         Just refused -> Left $ Refused refused
-        Nothing -> Right RequestPlan {repo = input.repo, number = input.number, users = input.users}
+        Nothing -> Right RequestPlan {forge = input.forge, repo = input.repo, number = input.number, users = input.users}
   where
     refusal user
         | user == pull.author = Left IsAuthor
@@ -191,16 +203,18 @@ data RequestMismatch
     deriving stock (Eq, Show)
 
 
--- | Each user is listed as a requested reviewer and their latest verdict
--- is a request.
+-- | Each user is listed as a requested reviewer and, on Forgejo, their
+-- latest verdict is a request.
 compareRequested :: RequestPlan -> PullRequest -> [Review] -> [RequestMismatch]
 compareRequested plan pull reviews = concatMap check $ toList plan.users
   where
     check user =
         [NotListed user | user `notElem` pull.requestedReviewers]
-            <> case (.state) <$> latestVerdict user reviews of
-                Just ReviewRequested -> []
-                other -> [NotRequested user other]
+            <> case plan.forge of
+                GitHub -> []
+                Forgejo -> case (.state) <$> latestVerdict user reviews of
+                    Just ReviewRequested -> []
+                    other -> [NotRequested user other]
 
 
 -- | Why nothing was asked, or why what was asked needs a person.

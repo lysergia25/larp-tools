@@ -10,8 +10,12 @@ module LarpTools.Forge.Effect.Issues
     , listIssueComments
     , getIssueComment
     , runIssuesHttp
+    , runIssuesForgejo
+    , runIssuesGitHub
     ) where
 
+import Data.Aeson (Value)
+import Data.Aeson.Types (Parser)
 import Data.Time (UTCTime)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
@@ -19,11 +23,14 @@ import Effectful.Dispatch.Dynamic (interpret_, send)
 import Data.Text qualified as T
 
 import LarpTools.Forge.Error (ApiFailure)
-import LarpTools.Forge.Http (Client, getOne, getPages, timeParam)
+import LarpTools.Forge.Http (Client, clientForge, getOne, getPages, timeParam)
 import LarpTools.Forge.Issue (CommentId (..), IssueComment, Thread)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types (ForgeNumber (..), RepoRef, apiPath, repoSegments)
 import LarpTools.Forge.Wire (decodeIssueComment, decodeThread)
 import LarpTools.Log (Log)
+
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 
 
 -- | The thread operations.
@@ -58,17 +65,36 @@ getIssueComment :: (Issues :> es) => RepoRef -> CommentId -> Eff es (Either ApiF
 getIssueComment repo comment = send $ GetIssueComment repo comment
 
 
--- | Answer from the forge.
+-- | Answer from the client's forge.
 runIssuesHttp :: (IOE :> es, Log :> es) => Client -> Eff (Issues : es) a -> Eff es a
-runIssuesHttp client = interpret_ $ \case
+runIssuesHttp client = case clientForge client of
+    Forgejo -> runIssuesForgejo client
+    GitHub -> runIssuesGitHub client
+
+
+-- | Answer from a Forgejo host.
+runIssuesForgejo :: (IOE :> es, Log :> es) => Client -> Eff (Issues : es) a -> Eff es a
+runIssuesForgejo client = interpretIssues client decodeThread
+
+
+-- | Answer from GitHub: the same paths and comment shape; a thread says
+-- @locked@ where Forgejo says @is_locked@.
+runIssuesGitHub :: (IOE :> es, Log :> es) => Client -> Eff (Issues : es) a -> Eff es a
+runIssuesGitHub client = interpretIssues client GitHub.decodeThread
+
+
+-- | The requests both forges answer alike, with the forge's thread
+-- decoder.
+interpretIssues :: (IOE :> es, Log :> es) => Client -> (Value -> Parser Thread) -> Eff (Issues : es) a -> Eff es a
+interpretIssues client thread = interpret_ $ \case
     GetThread repo number ->
-        getOne client (apiPath $ repoSegments repo <> ["issues", T.pack $ show number.unForgeNumber]) [] decodeThread
+        getOne client (apiPath $ repoSegments repo <> ["issues", T.pack $ show number.unForgeNumber]) [] thread
     ListUpdatedSince repo since ->
         getPages
             client
             (apiPath $ repoSegments repo <> ["issues"])
             [("state", "all"), ("since", timeParam since)]
-            decodeThread
+            thread
     ListIssueComments repo number ->
         getPages
             client

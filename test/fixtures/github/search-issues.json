@@ -1,0 +1,91 @@
+{
+ "total_count": 1,
+ "incomplete_results": false,
+ "items": [
+  {
+   "url": "https://api.github.test/repos/upstream/game/issues/5811",
+   "repository_url": "https://api.github.test/repos/upstream/game",
+   "labels_url": "https://api.github.test/repos/upstream/game/issues/5811/labels{/name}",
+   "comments_url": "https://api.github.test/repos/upstream/game/issues/5811/comments",
+   "events_url": "https://api.github.test/repos/upstream/game/issues/5811/events",
+   "html_url": "https://github.test/upstream/game/pull/5811",
+   "id": 6935830288,
+   "node_id": "NODE_a617902b55",
+   "number": 5811,
+   "title": "A title.",
+   "user": {
+    "login": "fork-owner",
+    "id": 367628169,
+    "node_id": "NODE_265010484b",
+    "avatar_url": "https://avatars.github.test/u/367628169?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.test/users/fork-owner",
+    "html_url": "https://github.test/fork-owner",
+    "followers_url": "https://api.github.test/users/fork-owner/followers",
+    "following_url": "https://api.github.test/users/fork-owner/following{/other_user}",
+    "gists_url": "https://api.github.test/users/fork-owner/gists{/gist_id}",
+    "starred_url": "https://api.github.test/users/fork-owner/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.test/users/fork-owner/subscriptions",
+    "organizations_url": "https://api.github.test/users/fork-owner/orgs",
+    "repos_url": "https://api.github.test/users/fork-owner/repos",
+    "events_url": "https://api.github.test/users/fork-owner/events{/privacy}",
+    "received_events_url": "https://api.github.test/users/fork-owner/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+   },
+   "labels": [
+    {
+     "id": 13363971733,
+     "node_id": "NODE_8d503950eb",
+     "url": "https://api.github.test/repos/upstream/game/labels/cache:none",
+     "name": "label-x",
+     "color": "0E8A16",
+     "default": false,
+     "description": "A description.",
+     "archived_at": null,
+     "archived_by": null
+    }
+   ],
+   "state": "closed",
+   "locked": false,
+   "assignees": [],
+   "milestone": null,
+   "comments": 3,
+   "created_at": "2026-12-11T03:05:26Z",
+   "updated_at": "2026-12-11T05:40:59Z",
+   "closed_at": "2026-12-11T04:11:04Z",
+   "assignee": null,
+   "author_association": "CONTRIBUTOR",
+   "issue_field_values": [],
+   "type": null,
+   "active_lock_reason": null,
+   "draft": false,
+   "pull_request": {
+    "url": "https://api.github.test/repos/upstream/game/pulls/5811",
+    "html_url": "https://github.test/upstream/game/pull/5811",
+    "diff_url": "https://github.test/upstream/game/pull/5811.diff",
+    "patch_url": "https://github.test/upstream/game/pull/5811.patch",
+    "merged_at": "2026-12-11T04:11:04Z"
+   },
+   "body": "A body.",
+   "reactions": {
+    "url": "https://api.github.test/repos/upstream/game/issues/5811/reactions",
+    "total_count": 0,
+    "+1": 0,
+    "-1": 0,
+    "laugh": 0,
+    "hooray": 0,
+    "confused": 0,
+    "heart": 0,
+    "rocket": 0,
+    "eyes": 0
+   },
+   "timeline_url": "https://api.github.test/repos/upstream/game/issues/5811/timeline",
+   "performed_via_github_app": null,
+   "state_reason": null,
+   "score": 1.0
+  }
+ ],
+ "search_type": "lexical"
+}

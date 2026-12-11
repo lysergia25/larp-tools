@@ -7,20 +7,28 @@ module LarpTools.Forge.Effect.Reviews
     , getReview
     , listReviewComments
     , runReviewsHttp
+    , runReviewsForgejo
+    , runReviewsGitHub
     ) where
 
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
+import LarpTools.Forge.Effect.Internal (readGitHubReview)
 import LarpTools.Forge.Error (ApiFailure)
-import LarpTools.Forge.Http (Client, getOne, getPages)
+import LarpTools.Forge.Http (Client, clientForge, getOne, getPages)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Review (Review, ReviewComment, ReviewId (..))
-import LarpTools.Forge.Types (ForgeNumber (..), RepoRef, apiPath, repoSegments)
+import LarpTools.Forge.Types (ApiPath, ForgeNumber (..), RepoRef, apiPath, repoSegments)
 import LarpTools.Forge.Wire (decodeReview, decodeReviewComment)
 import LarpTools.Log (Log)
+
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 
 
 -- | The review reads.
@@ -50,15 +58,41 @@ listReviewComments
 listReviewComments repo number review = send $ ListReviewComments repo number review
 
 
--- | Answer from the forge.
+-- | Answer from the client's forge.
 runReviewsHttp :: (IOE :> es, Log :> es) => Client -> Eff (Reviews : es) a -> Eff es a
-runReviewsHttp client = interpret_ $ \case
+runReviewsHttp client = case clientForge client of
+    Forgejo -> runReviewsForgejo client
+    GitHub -> runReviewsGitHub client
+
+
+-- | Answer from a Forgejo host.
+runReviewsForgejo :: (IOE :> es, Log :> es) => Client -> Eff (Reviews : es) a -> Eff es a
+runReviewsForgejo client = interpret_ $ \case
     ListReviews repo number -> getPages client (reviewsPath repo number []) [] decodeReview
     GetReview repo number review -> getOne client (reviewsPath repo number [idText review]) [] decodeReview
     ListReviewComments repo number review ->
         getPages client (reviewsPath repo number [idText review, "comments"]) [] decodeReviewComment
-  where
-    reviewsPath repo number rest =
-        apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber, "reviews"] <> rest
-    idText :: ReviewId -> Text
-    idText = T.pack . show . (.unReviewId)
+
+
+-- | Answer from GitHub, whose reviews carry no count of their diff-line
+-- comments: the listing counts the pull request's comments by review
+-- (one more listing), and one review its own. Review requests are not
+-- reviews on GitHub: they are the pull request's @requested_reviewers@.
+runReviewsGitHub :: (IOE :> es, Log :> es) => Client -> Eff (Reviews : es) a -> Eff es a
+runReviewsGitHub client = interpret_ $ \case
+    ListReviews repo number -> runExceptT $ do
+        owners <- ExceptT $ getPages client (apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber, "comments"]) [] GitHub.decodeReviewCommentCount
+        let counts = Map.fromListWith (+) [(r, 1) | Just r <- owners]
+        ExceptT $ getPages client (reviewsPath repo number []) [] $ GitHub.decodeReview (\r -> Map.findWithDefault 0 r counts)
+    GetReview repo number review -> readGitHubReview client repo number review
+    ListReviewComments repo number review ->
+        getPages client (reviewsPath repo number [idText review, "comments"]) [] GitHub.decodeReviewComment
+
+
+reviewsPath :: RepoRef -> ForgeNumber -> [Text] -> ApiPath
+reviewsPath repo number rest =
+    apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber, "reviews"] <> rest
+
+
+idText :: ReviewId -> Text
+idText = T.pack . show . (.unReviewId)

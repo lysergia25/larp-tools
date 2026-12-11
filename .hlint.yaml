@@ -6,3 +6,5 @@
     - {name: [Console.**], within: [Console.**, Main]}
     - {name: [LarpTools.Cli.Internal, LarpTools.Cli.Internal.**], within: [LarpTools.Cli, LarpTools.Cli.**]}
     - {name: [LarpTools.Publish.Internal, LarpTools.Publish.Internal.**], within: [LarpTools.Publish, LarpTools.Publish.**]}
+    - {name: [LarpTools.Forge.Wire.Internal, LarpTools.Forge.Wire.Internal.**], within: [LarpTools.Forge.Wire, LarpTools.Forge.Wire.**]}
+    - {name: [LarpTools.Forge.Effect.Internal, LarpTools.Forge.Effect.Internal.**], within: [LarpTools.Forge.Effect, LarpTools.Forge.Effect.**]}

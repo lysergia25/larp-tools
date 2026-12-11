@@ -40,4 +40,4 @@ run common options = do
     result <- runForge setting.verbosity host client $ writes $ dismiss input
     case result of
         Left failure -> failCommand "review dismiss" (describeDismissError failure) (dismissExitCode failure)
-        Right outcome -> T.putStr $ renderDismissOutcome outcome
+        Right outcome -> T.putStr $ renderDismissOutcome host.forge outcome

@@ -54,6 +54,7 @@ import LarpTools.Forge.Effect.ReviewWrites (runReviewWritesHttp)
 import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
 import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Pull (PrState (..), PullRequest (locked))
 import LarpTools.Forge.Review
     ( NewReview (..)
@@ -227,7 +228,7 @@ ported =
         [ testCase "post-review-ok" $ do
             (result, _, calls) <- post okWorld bodyOnly
             outcome <- assertRight result
-            renderOutcome outcome @?= "COMMENTED https://forge.test/review/100\n"
+            renderOutcome Forgejo outcome @?= "COMMENTED https://forge.test/review/100\n"
             [new.commit | CreatedReview _ new <- calls] @?= [headSha]
             [e | SubmittedReview _ _ e <- calls] @?= [Comment]
         , testCase "post-review-head-moved" $ do
@@ -257,7 +258,7 @@ ported =
             input <- withComments bodyOnly {event = Approve, dryRun = False}
             (result, world, calls) <- post okWorld input
             outcome <- assertRight result
-            renderOutcome outcome @?= "APPROVED https://forge.test/review/100\n"
+            renderOutcome Forgejo outcome @?= "APPROVED https://forge.test/review/100\n"
             [() | GotDiff _ <- calls] @?= [()]
             [length new.comments | CreatedReview _ new <- calls] @?= [3]
             -- What the forge holds afterwards: the three comments where planned.
@@ -416,7 +417,7 @@ guards =
             case outcome of
                 WouldPost plan -> length plan.review.comments @?= 3
                 other -> assertFailure $ "expected a dry run, got " <> show other
-            let text = renderOutcome outcome
+            let text = renderOutcome Forgejo outcome
             assertContains "\"event\":\"PENDING\"" text
             assertContains "\"event\":\"COMMENT\"" text
         ]
@@ -458,7 +459,7 @@ throughTheServer =
                     _ -> assertFailure "expected two POSTs"
                 pure r
             outcome <- assertRight result
-            renderOutcome outcome @?= "COMMENTED https://forge.test/review/100\n"
+            renderOutcome Forgejo outcome @?= "COMMENTED https://forge.test/review/100\n"
         , testCase "a POST that gets 503 is not retried" $ do
             diff <- fixtureFile "pull.diff"
             handler <- newForge diff True

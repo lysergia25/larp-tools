@@ -9,20 +9,30 @@ module LarpTools.Forge.Effect.Pulls
     , listPulls
     , getDiff
     , runPullsHttp
+    , runPullsForgejo
+    , runPullsGitHub
+    , searchQuery
     ) where
 
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Data.List (sortOn)
+import Data.Ord (Down (..))
 import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
 import Data.Text qualified as T
 
+import LarpTools.Forge.Effect.Internal (numberText)
 import LarpTools.Forge.Error (ApiFailure)
-import LarpTools.Forge.Http (Client, getOne, getPages, getText)
-import LarpTools.Forge.Pull (PullFilter (..), PullQuery (..), PullRequest)
-import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), RepoRef, apiPath, repoSegments)
+import LarpTools.Forge.Http (Client, clientForge, getOne, getPages, getSearchPages, getText)
+import LarpTools.Forge.Kind (ForgeKind (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), RepoRef, apiPath, renderRepoRef, repoSegments)
 import LarpTools.Forge.Wire (decodePull)
 import LarpTools.Log (Log)
+
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 
 
 -- | The pull request operations.
@@ -51,11 +61,18 @@ getDiff :: (Pulls :> es) => RepoRef -> ForgeNumber -> Eff es (Either ApiFailure 
 getDiff repo number = send $ GetDiff repo number
 
 
--- | Answer from the forge.
+-- | Answer from the client's forge.
 runPullsHttp :: (IOE :> es, Log :> es) => Client -> Eff (Pulls : es) a -> Eff es a
-runPullsHttp client = interpret_ $ \case
+runPullsHttp client = case clientForge client of
+    Forgejo -> runPullsForgejo client
+    GitHub -> runPullsGitHub client
+
+
+-- | Answer from a Forgejo host.
+runPullsForgejo :: (IOE :> es, Log :> es) => Client -> Eff (Pulls : es) a -> Eff es a
+runPullsForgejo client = interpret_ $ \case
     GetPull repo number ->
-        getOne client (apiPath $ repoSegments repo <> ["pulls", T.pack $ show number.unForgeNumber]) [] decodePull
+        getOne client (apiPath $ repoSegments repo <> ["pulls", numberText number]) [] decodePull
     ListPulls repo query ->
         getPages
             client
@@ -66,9 +83,65 @@ runPullsHttp client = interpret_ $ \case
             )
             decodePull
     GetDiff repo number ->
-        getText client (apiPath $ repoSegments repo <> ["pulls", T.pack (show number.unForgeNumber) <> ".diff"]) Nothing
+        getText client (apiPath $ repoSegments repo <> ["pulls", numberText number <> ".diff"]) Nothing
+
+
+-- | Answer from GitHub. A listing filtered by poster or head branch is a
+-- search (the pulls listing filters neither: its @head@ needs the
+-- owner), each match then read whole (a search item is an issue, and a
+-- read carries @mergeable@) and kept only when it matches exactly (the
+-- search's @head:@ matches names by their words); newest first, as the
+-- listing. The diff is the pull request asked for as
+-- @application/vnd.github.diff@.
+runPullsGitHub :: (IOE :> es, Log :> es) => Client -> Eff (Pulls : es) a -> Eff es a
+runPullsGitHub client = interpret_ $ \case
+    GetPull repo number -> getOne client (pullPath repo number) [] GitHub.decodePull
+    ListPulls repo query
+        | Nothing <- query.poster
+        , Nothing <- query.headBranch ->
+            getPages client (apiPath $ repoSegments repo <> ["pulls"]) [("state", stateParam query.state)] GitHub.decodePull
+        | otherwise -> runExceptT $ do
+            numbers <- ExceptT $ getSearchPages client (apiPath ["search", "issues"]) [("q", searchQuery repo query)] GitHub.decodeSearchNumber
+            pulls <- mapM (\n -> ExceptT $ getOne client (pullPath repo n) [] GitHub.decodePull) numbers
+            pure $ sortOn (Down . (.number)) $ filter (matches query) pulls
+    GetDiff repo number -> getText client (pullPath repo number) (Just "application/vnd.github.diff")
   where
-    stateParam = \case
-        OnlyOpen -> "open"
-        OnlyClosed -> "closed"
-        AnyState -> "all"
+    pullPath repo number = apiPath $ repoSegments repo <> ["pulls", numberText number]
+
+
+-- | GitHub's search for a pull request listing's filters: the
+-- repository, pull requests only, the state, the author, the head
+-- branch's name.
+searchQuery :: RepoRef -> PullQuery -> Text
+searchQuery repo query =
+    T.unwords $
+        ["repo:" <> renderRepoRef repo, "is:pr"]
+            <> case query.state of
+                OnlyOpen -> ["is:open"]
+                OnlyClosed -> ["is:closed"]
+                AnyState -> []
+            <> ["author:" <> p.unLogin | Just p <- [query.poster]]
+            <> ["head:" <> b.unBranchName | Just b <- [query.headBranch]]
+
+
+-- | Whether a pull request matches the query's filters exactly.
+matches :: PullQuery -> PullRequest -> Bool
+matches query p = stateOk && posterOk && headOk
+  where
+    stateOk = case query.state of
+        OnlyOpen -> p.state == Open
+        OnlyClosed -> p.state /= Open
+        AnyState -> True
+    posterOk = maybe True (== p.author) query.poster
+    headOk = maybe True (\b -> headBranchOf p.head == Just b) query.headBranch
+    headBranchOf = \case
+        FromBranch h -> Just h.branch
+        HeadRepoGone b _ -> Just b
+        FrozenImport _ -> Nothing
+
+
+stateParam :: PullFilter -> Text
+stateParam = \case
+    OnlyOpen -> "open"
+    OnlyClosed -> "closed"
+    AnyState -> "all"

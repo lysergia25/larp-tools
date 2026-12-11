@@ -46,6 +46,23 @@ extra-source-files:
     test/fixtures/shader-info-programs.txt
     test/fixtures/tag.json
     test/fixtures/timeline.json
+    test/fixtures/github/branch.json
+    test/fixtures/github/issue-comments.json
+    test/fixtures/github/issue.json
+    test/fixtures/github/issues.json
+    test/fixtures/github/pull-draft.json
+    test/fixtures/github/pull-open.json
+    test/fixtures/github/pull.json
+    test/fixtures/github/pulls.json
+    test/fixtures/github/release-test.json
+    test/fixtures/github/release.json
+    test/fixtures/github/review-comments.json
+    test/fixtures/github/reviews.json
+    test/fixtures/github/search-issues.json
+    test/fixtures/github/tag-ref.json
+    test/fixtures/github/timeline.json
+    test/fixtures/github/user.json
+    test/fixtures/github/versions.json
     rust/ab-protocol/fixtures/shader-info.jsonl
 extra-doc-files:
     AGENTS.md
@@ -101,12 +118,14 @@ library
       LarpTools.Files
       LarpTools.Forge.Effect.CommentWrites
       LarpTools.Forge.Effect.Downloads
+      LarpTools.Forge.Effect.Internal
       LarpTools.Forge.Effect.Issues
       LarpTools.Forge.Effect.Packages
       LarpTools.Forge.Effect.PackageWrites
       LarpTools.Forge.Effect.Pulls
       LarpTools.Forge.Effect.PullWrites
       LarpTools.Forge.Effect.Refs
+      LarpTools.Forge.Effect.RefWrites
       LarpTools.Forge.Effect.Releases
       LarpTools.Forge.Effect.ReleaseWrites
       LarpTools.Forge.Effect.ReviewerWrites
@@ -131,6 +150,8 @@ library
       LarpTools.Forge.Transport
       LarpTools.Forge.Types
       LarpTools.Forge.Wire
+      LarpTools.Forge.Wire.GitHub
+      LarpTools.Forge.Wire.Internal
       LarpTools.Forge.WriteFailure
       LarpTools.Git
       LarpTools.Input
@@ -276,7 +297,9 @@ test-suite larp-tools-test
       LarpTools.Fake
       LarpTools.Fixture
       LarpTools.Forge.EffectsTest
+      LarpTools.Forge.GitHubEffectsTest
       LarpTools.Forge.GitHubHttpTest
+      LarpTools.Forge.GitHubWireTest
       LarpTools.Forge.Http.RetryTest
       LarpTools.Forge.Http.StatusTest
       LarpTools.Forge.Http.TransportTest

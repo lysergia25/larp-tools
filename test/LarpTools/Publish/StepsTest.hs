@@ -38,11 +38,11 @@ import LarpTools.Fake (FakeCall (..), FakeForge, StoredVersion (..), World (..),
 import LarpTools.Files (runFilesIO)
 import LarpTools.Forge.Effect.Downloads (Downloads (..), fetchBytes, hashDownload)
 import LarpTools.Forge.Effect.PackageWrites (PackageWrites (..), deletePackageVersion, putPackageFile)
-import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites (..), createRelease, deleteAsset, editRelease, uploadAsset)
+import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites (..), createRelease, deleteAsset, deleteRelease, editRelease, uploadAsset)
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
 import LarpTools.Forge.Package (PackageVersion (..), Quota (..), QuotaLimit (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), Publication (..), Release (..), ReleaseId (..))
 import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Owner (..), RepoRef, Sha, Tag (..), mkBaseUrl, mkSha, mkUserAgent, packagesPath, parseRepoRef, renderSha)
 import LarpTools.Forge.WriteFailure (WriteFailure (..))
@@ -420,7 +420,7 @@ numbers = withFixture $ \fx -> do
             , headLabel = label
             , baseRef = BranchName "main"
             , locked = False
-            , mergeable = True
+            , mergeable = MergesCleanly
             , requestedReviewers = []
             , labels = []
             , url = ""
@@ -852,7 +852,7 @@ worldServing fx zipBytes =
             , headLabel = author <> ":" <> branch
             , baseRef = BranchName "main"
             , locked = False
-            , mergeable = True
+            , mergeable = MergesCleanly
             , requestedReviewers = []
             , labels = []
             , url = ""
@@ -1004,6 +1004,7 @@ runReleaseWritesDisk = interpret_ $ \case
         runReleaseWritesFake $ uploadAsset repo rid name file
     DeleteAsset repo rid aid -> runReleaseWritesFake $ deleteAsset repo rid aid
     EditRelease repo rid edit -> runReleaseWritesFake $ editRelease repo rid edit
+    DeleteRelease repo rid -> runReleaseWritesFake $ deleteRelease repo rid
 
 
 -- | The fake registry's writes; an upload reads the file from disk.

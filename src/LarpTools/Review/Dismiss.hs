@@ -51,10 +51,12 @@ import LarpTools.Forge.Effect.ReviewerWrites (ReviewerWrites, dismissReview)
 import LarpTools.Forge.Effect.Reviews (Reviews, getReview)
 import LarpTools.Forge.Effect.Server (Server, getCurrentUser)
 import LarpTools.Forge.Error (ApiFailure, describeApiFailure)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Pull (PrState (..), PullRequest (..))
 import LarpTools.Forge.Review (Review (..), ReviewId (..), ReviewState (..), reviewStateName)
 import LarpTools.Forge.Types (ForgeNumber (..), Login (..), RepoRef, renderRepoRef)
 import LarpTools.Forge.Wire (encodeDismissal)
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 import LarpTools.Forge.WriteFailure (WriteFailure, classifyWrite, describeWriteFailure, writeExitCode)
 import LarpTools.Review.Privacy (PrivacyHit, Term, describeHit, scan)
 import LarpTools.Review.Wrap (WrappedLine, describeWrapped, wrappedLines)
@@ -128,8 +130,8 @@ planDismiss :: DismissInput -> Login -> PullRequest -> Review -> Either DismissE
 planDismiss input me pull review = do
     unless (pull.state == Open) $ Left $ NotOpen pull.state
     unless (pull.author == me) $ Left $ NotOurs pull.author
-    unless (review.state `elem` [Approved, ChangesRequested]) $ Left $ NotAVerdict review.state
     when review.dismissed $ Left AlreadyDismissed
+    unless (review.state `elem` [Approved, ChangesRequested]) $ Left $ NotAVerdict review.state
     Right DismissPlan {repo = input.repo, number = input.number, review = input.review, message = input.message}
 
 
@@ -193,18 +195,21 @@ describeDismissError = \case
 
 -- | Dismissed as @DISMISSED ID URL@; a dry run as the request it would
 -- send.
-renderDismissOutcome :: DismissOutcome -> Text
-renderDismissOutcome = \case
+renderDismissOutcome :: ForgeKind -> DismissOutcome -> Text
+renderDismissOutcome forge = \case
     Dismissed review -> "DISMISSED " <> T.pack (show review.reviewId.unReviewId) <> " " <> review.url <> "\n"
     WouldDismiss plan ->
         T.unlines
             [ "dry run: every check passed; nothing was sent. It would send:"
-            , "POST /repos/"
+            , (if forge == GitHub then "PUT" else "POST")
+                <> " /repos/"
                 <> renderRepoRef plan.repo
                 <> "/pulls/"
                 <> T.pack (show plan.number.unForgeNumber)
                 <> "/reviews/"
                 <> T.pack (show plan.review.unReviewId)
                 <> "/dismissals"
-            , TE.decodeUtf8With TE.lenientDecode $ LBS.toStrict $ Aeson.encode $ encodeDismissal plan.message
+            , TE.decodeUtf8With TE.lenientDecode $ LBS.toStrict $ Aeson.encode $ case forge of
+                Forgejo -> encodeDismissal plan.message
+                GitHub -> GitHub.encodeDismissal plan.message
             ]

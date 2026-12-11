@@ -10,6 +10,7 @@ history ('commits'), so release commands run end to end in memory.
 module LarpTools.Fake
     ( World (..)
     , emptyWorld
+    , onGitHub
     , FakeCall (..)
     , FakeForge
     , runFake
@@ -25,6 +26,7 @@ module LarpTools.Fake
     , runReleasesFake
     , runRefsFake
     , runReleaseWritesFake
+    , runRefWritesFake
     , runPackagesFake
     , runPackageWritesFake
     , runDownloadsFake
@@ -64,6 +66,7 @@ import LarpTools.Forge.Effect.PackageWrites (PackageWrites (..))
 import LarpTools.Forge.Effect.Packages (Packages (..))
 import LarpTools.Forge.Effect.PullWrites (PullWrites (..))
 import LarpTools.Forge.Effect.Pulls (Pulls (..))
+import LarpTools.Forge.Effect.RefWrites (RefWrites (..))
 import LarpTools.Forge.Effect.Refs (Refs (..))
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites (..))
 import LarpTools.Forge.Effect.Releases (Releases (..))
@@ -75,8 +78,9 @@ import LarpTools.Forge.Effect.Timeline (Timeline (..))
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
 import LarpTools.Forge.Issue (CommentId (..), IssueComment (..), Thread (..))
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..), Quota, packageFileUrl)
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), NewPull (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), NewPull (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
 import LarpTools.Forge.Release
     ( Asset (..)
     , AssetId (..)
@@ -106,6 +110,7 @@ import LarpTools.Forge.Types
     ( BaseUrl
     , BranchName (..)
     , ForgeNumber (..)
+    , HostId (..)
     , Login (..)
     , Owner (..)
     , RepoRef (..)
@@ -122,13 +127,18 @@ import LarpTools.Git (Git (..), GitFailure (..))
 import LarpTools.IOProblem (IOProblem (..))
 import LarpTools.Log (Log (..), LogEvent)
 import LarpTools.Pull.Draft (hasDraftPrefix)
+
+import LarpTools.Forge.Pull qualified as P (PullRequest (..))
+import LarpTools.Pull.Draft qualified as Draft
 import LarpTools.Release.Sha256 (sha256Strict)
 import LarpTools.Review.Diff (Side (..), positionExtraLines, positionLine, positionPath, positionSide)
 
 
 -- | What the fake forge and git remotes hold.
 data World = World
-    { pulls :: Map RepoRef [PullRequest]
+    { forge :: ForgeKind
+    -- ^ Which forge's ways the writes follow: drafts, review requests.
+    , pulls :: Map RepoRef [PullRequest]
     , diffs :: Map (RepoRef, ForgeNumber) Text
     , reviews :: Map (RepoRef, ForgeNumber) [Review]
     , reviewComments :: Map (RepoRef, ForgeNumber, ReviewId) [ReviewComment]
@@ -196,7 +206,8 @@ data WriteQuirk
 emptyWorld :: World
 emptyWorld =
     World
-        { pulls = Map.empty
+        { forge = Forgejo
+        , pulls = Map.empty
         , diffs = Map.empty
         , reviews = Map.empty
         , reviewComments = Map.empty
@@ -220,6 +231,12 @@ emptyWorld =
         , failOn = const Nothing
         , quirks = []
         }
+
+
+-- | The world following GitHub's ways (drafts as a flag, review requests
+-- outside the reviews).
+onGitHub :: World -> World
+onGitHub world = world {forge = GitHub}
 
 
 -- | Which operation the code under test asked for, in order.
@@ -259,6 +276,10 @@ data FakeCall
     | AskedQuota
     | PutPackage PackageName PackageVersion Text
     | DeletedPackageVersion PackageName PackageVersion
+    | MarkedReady ForgeNumber
+    | DeletedRelease ReleaseId
+    | DeletedTag Tag
+    | DeletedBranch BranchName
     deriving stock (Eq, Show)
 
 
@@ -399,6 +420,7 @@ runReviewWritesFake = interpret_ $ \case
                         | ShiftComment i `elem` world.quirks = case line of
                             OnNewLine l -> OnNewLine (l + 1)
                             OnOldLine l -> OnOldLine (l + 1)
+                            OnFile -> OnFile
                         | otherwise = line
                 modify $ \w ->
                     w
@@ -434,9 +456,10 @@ runReviewWritesFake = interpret_ $ \case
 
 -- | Write pull requests as the forge does: an open one is refused (409)
 -- when an open one from the same branch into the same base exists, and
--- needs the head owner's branch and the base branch; its draft reading
--- comes from the title. An empty title edit is ignored, as the forge
--- ignores it.
+-- needs the head owner's branch and the base branch. On Forgejo a draft
+-- is sent as a prefixed title and read from the title; on GitHub it is a
+-- flag, which only marking ready clears. An empty title edit is ignored,
+-- as Forgejo ignores it.
 runPullWritesFake :: (FakeForge es) => Eff (PullWrites : es) a -> Eff es a
 runPullWritesFake = interpret_ $ \case
     CreatePull repo new -> fakeWrite (CreatedPull new) $ \world -> do
@@ -453,7 +476,7 @@ runPullWritesFake = interpret_ $ \case
                 | any (sameHead fork) existing -> Left $ Rejected path 409 "pull request already exists for these targets"
                 | otherwise -> do
                     let number = ForgeNumber $ 1 + maximum (99 : [n | p <- concat (Map.elems world.pulls), let ForgeNumber n = p.number])
-                        title = storedTitle world new.title
+                        title = keptTitle world $ Draft.storedTitle world.forge new.draft new.title
                         pull =
                             PullRequest
                                 { number
@@ -461,12 +484,14 @@ runPullWritesFake = interpret_ $ \case
                                 , body = new.body
                                 , author = me
                                 , state = Open
-                                , draft = readsAsDraft world title
+                                , draft = case world.forge of
+                                    Forgejo -> readsAsDraft world title
+                                    GitHub -> new.draft
                                 , head = FromBranch BranchHead {repo = fork, branch = new.headBranch, sha = tip}
                                 , headLabel = ""
                                 , baseRef = new.base
                                 , locked = False
-                                , mergeable = True
+                                , mergeable = MergesCleanly
                                 , requestedReviewers = []
                                 , labels = []
                                 , url = "https://forge.test/pulls/" <> numberText number
@@ -479,13 +504,22 @@ runPullWritesFake = interpret_ $ \case
                 _ -> False
     EditPullTitle repo number title -> fakeWrite (EditedPullTitle number title) $ \world ->
         withPull repo number [] world $ \pull ->
-            let stored = storedTitle world title
+            let stored = keptTitle world title
+                edited :: PullRequest
                 edited
                     | T.null title = pull
-                    | otherwise = pull {title = stored, draft = readsAsDraft world stored}
+                    | otherwise = case world.forge of
+                        Forgejo -> pull {P.title = stored, P.draft = readsAsDraft world stored}
+                        GitHub -> pull {P.title = stored}
              in Right (edited, replacePull repo edited world)
+    MarkReady repo number -> fakeWrite (MarkedReady number) $ \world -> case world.forge of
+        Forgejo -> Left $ Unsupported (HostId "fake") "Forgejo has no draft flag"
+        GitHub ->
+            withPull repo number [] world $ \pull ->
+                let ready = pull {P.draft = False}
+                 in Right (ready, replacePull repo ready world)
   where
-    storedTitle world title = last $ title : [t | StorePullTitleAs t <- world.quirks]
+    keptTitle world title = last $ title : [t | StorePullTitleAs t <- world.quirks]
     readsAsDraft world title = NoDraftPrefixes `notElem` world.quirks && hasDraftPrefix title
 
 
@@ -515,9 +549,9 @@ runCommentWritesFake = interpret_ $ \case
 
 
 -- | Ask for and dismiss reviews as the forge does. A request validates
--- every user first (the author is refused, 422), then adds a request for
--- each user whose latest verdict is not one already, and lists them as
--- requested. A dismissal takes an approval or change request on an open
+-- every user first (the author is refused, 422), then lists each as
+-- requested and, on Forgejo, adds a request (a review) for each user
+-- whose latest verdict is not one already. A dismissal takes an approval or change request on an open
 -- pull request (403 otherwise).
 runReviewerWritesFake :: (FakeForge es) => Eff (ReviewerWrites : es) a -> Eff es a
 runReviewerWritesFake = interpret_ $ \case
@@ -554,10 +588,11 @@ runReviewerWritesFake = interpret_ $ \case
             case () of
                 _
                     | pull.author `elem` toListNE users -> Left $ Rejected path 422 "poster of pr can't be reviewer"
-                    | RequestsIgnored `elem` world.quirks -> Right (made, world)
+                    | RequestsIgnored `elem` world.quirks -> Right ((), world)
+                    | world.forge == GitHub -> Right ((), replacePull repo listed world)
                     | otherwise ->
                         Right
-                            ( made
+                            ( ()
                             , (replacePull repo listed world)
                                 { reviews = Map.insert (repo, number) (existing <> made) world.reviews
                                 }
@@ -571,12 +606,14 @@ runReviewerWritesFake = interpret_ $ \case
                 [] -> Left $ NotFound path
             case () of
                 _
-                    | review.state `notElem` [Approved, ChangesRequested] ->
+                    | review.state `notElem` [Approved, ChangesRequested] || review.dismissed ->
                         Left $ Forbidden path "not need to dismiss this review because it's type is not Approve or change request"
                     | pull.state /= Open -> Left $ Forbidden path "not allow to dismiss a review on a closed pull request"
                     | DismissalsIgnored `elem` world.quirks -> Right (review, world)
                     | otherwise -> do
-                        let dismissed = review {dismissed = True}
+                        let dismissed = case world.forge of
+                                Forgejo -> review {dismissed = True}
+                                GitHub -> review {dismissed = True, state = DismissedVerdict}
                         Right
                             ( dismissed
                             , world {reviews = Map.insert (repo, number) (map (\r -> if r.reviewId == rid then dismissed else r) existing) world.reviews}
@@ -699,7 +736,7 @@ runReleaseWritesFake = interpret_ $ \case
                             , body = storedBody world new.body
                             , author = fromRight (Login "nobody") world.user
                             , publication = Published
-                            , channel = Stable
+                            , channel = new.channel
                             , assets = []
                             }
                 Right
@@ -732,6 +769,15 @@ runReleaseWritesFake = interpret_ $ \case
             if any ((== aid) . (.assetId)) release.assets
                 then Right ((), replaceRelease repo release {assets = filter ((/= aid) . (.assetId)) release.assets} world)
                 else Left $ NotFound $ apiPath $ repoSegments repo <> ["releases", idText rid, "assets", T.pack $ show aid.unAssetId]
+    DeleteRelease repo rid -> write (DeletedRelease rid) $ \world ->
+        withRelease repo rid world $ \release ->
+            Right
+                ( ()
+                , world
+                    { releases = Map.adjust (filter ((/= rid) . (.releaseId))) repo world.releases
+                    , downloads = foldr (Map.delete . (.download)) world.downloads release.assets
+                    }
+                )
     EditRelease repo rid edit -> write (EditedRelease rid edit) $ \world ->
         withRelease repo rid world $ \release ->
             let Release {releaseId, tag, target, author, publication, channel, assets} = release
@@ -756,6 +802,20 @@ runReleaseWritesFake = interpret_ $ \case
         world {releases = Map.adjust (map $ \r -> if r.releaseId == release.releaseId then release else r) repo world.releases}
     assetsPath repo rid = apiPath $ repoSegments repo <> ["releases", idText rid, "assets"]
     idText rid = T.pack $ show rid.unReleaseId
+
+
+-- | Delete the world's tags and branches; one that is not there is
+-- 'NotFound' (GitHub answers 422 there; either way nothing is deleted).
+runRefWritesFake :: (FakeForge es) => Eff (RefWrites : es) a -> Eff es a
+runRefWritesFake = interpret_ $ \case
+    DeleteTag repo tag -> fakeWrite (DeletedTag tag) $ \world ->
+        if Map.member (repo, tag) world.tags
+            then Right ((), world {tags = Map.delete (repo, tag) world.tags})
+            else Left $ NotFound $ apiPath $ repoSegments repo <> ["tags", tag.unTag]
+    DeleteBranch repo branch -> fakeWrite (DeletedBranch branch) $ \world ->
+        if Map.member (repo, branch) world.branches
+            then Right ((), world {branches = Map.delete (repo, branch) world.branches})
+            else Left $ NotFound $ apiPath $ repoSegments repo <> ["branches", branch.unBranchName]
 
 
 -- | Answer from the world's registry, as the forge does: an owner's

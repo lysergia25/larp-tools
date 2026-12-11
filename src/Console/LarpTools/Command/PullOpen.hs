@@ -29,7 +29,8 @@ run common options = do
     client <- writeClient "pr open" options.dryRun host
     let input =
             OpenInput
-                { upstream = host.repos.upstream
+                { forge = host.forge
+                , upstream = host.repos.upstream
                 , fork = host.repos.fork
                 , headBranch = options.headBranch
                 , commit = options.commit

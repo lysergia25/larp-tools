@@ -7,13 +7,16 @@ landed as planned.
 scan and the body has one line per paragraph (before any request); the
 branch is on the fork at the commit given; the base branch is on the
 upstream; and no open pull request comes from that branch already. Then
-it opens the pull request (a draft is a title with
-'LarpTools.Pull.Draft.draftMark') and reads it back: number, head, base,
-title, body, the forge's draft reading, state and author.
+it opens the pull request and reads it back: number, head, base,
+title, body, the forge's draft reading, state and author. A draft is
+GitHub's draft flag, or on Forgejo a title with
+'LarpTools.Pull.Draft.draftMark' ('storedTitle').
 
-@pr ready@ checks the pull request is open, ours, and a draft by a
-default prefix, then sends the title without it and reads back the title
-and the draft reading (and that nothing else moved).
+@pr ready@ checks the pull request is open, ours, and a draft, then
+clears the draft: on GitHub its flag (GraphQL's
+@markPullRequestReadyForReview@), on Forgejo by sending the title
+without its default prefix; and reads back the title and the draft
+reading (and that nothing else moved).
 
 Every decision is pure ('checkText', 'planOpen', 'planReady',
 'comparePull'); the commands gather, decide, then carry out.
@@ -33,6 +36,7 @@ module LarpTools.Pull.Open
     , OpenPlan (..)
     , planOpen
     , ReadyPlan (..)
+    , ReadyStep (..)
     , planReady
     , Expected (..)
     , PullMismatch (..)
@@ -59,11 +63,12 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TE
 
 import LarpTools.Body (normalizeBody)
-import LarpTools.Forge.Effect.PullWrites (PullWrites, createPull, editPullTitle)
+import LarpTools.Forge.Effect.PullWrites (PullWrites, createPull, editPullTitle, markReady)
 import LarpTools.Forge.Effect.Pulls (Pulls, getPull, listPulls)
 import LarpTools.Forge.Effect.Refs (Refs, getBranchCommit)
 import LarpTools.Forge.Effect.Server (Server, getCurrentUser)
 import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Pull
     ( BranchHead (..)
     , Head (..)
@@ -84,15 +89,18 @@ import LarpTools.Forge.Types
     , renderSha
     )
 import LarpTools.Forge.Wire (encodeNewPull, encodeTitleEdit)
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 import LarpTools.Forge.WriteFailure (WriteFailure, classifyWrite, describeWriteFailure, writeExitCode)
-import LarpTools.Pull.Draft (draftTitle, hasDraftPrefix, readyTitle)
+import LarpTools.Pull.Draft (hasDraftPrefix, readyTitle, storedTitle)
 import LarpTools.Review.Privacy (PrivacyHit, Term, describeHit, scan, scanTitle)
 import LarpTools.Review.Wrap (WrappedLine, describeWrapped, wrappedLines)
 
 
 -- | What @pr open@ opens, and the checks' settings.
 data OpenInput = OpenInput
-    { upstream :: RepoRef
+    { forge :: ForgeKind
+    -- ^ How the host marks a draft.
+    , upstream :: RepoRef
     -- ^ Where the pull request goes.
     , fork :: RepoRef
     -- ^ Where its branch is.
@@ -113,7 +121,9 @@ data OpenInput = OpenInput
 
 -- | What @pr ready@ changes.
 data ReadyInput = ReadyInput
-    { upstream :: RepoRef
+    { forge :: ForgeKind
+    -- ^ How the host marks a draft.
+    , upstream :: RepoRef
     , number :: ForgeNumber
     , dryRun :: Bool
     }
@@ -153,8 +163,8 @@ openPull input = runExceptT $ do
             readBack plan.upstream created.number plan.expected
 
 
--- | Turn a draft of ours into a ready pull request: check, send the new
--- title, read back.
+-- | Turn a draft of ours into a ready pull request: check, clear the
+-- draft, read back.
 readyPull
     :: (Pulls :> es, Server :> es, PullWrites :> es)
     => ReadyInput
@@ -166,7 +176,10 @@ readyPull input = runExceptT $ do
     if input.dryRun
         then pure $ WouldReady plan
         else do
-            _ <- ExceptT $ either (Left . WriteFailed . classifyWrite) Right <$> editPullTitle plan.upstream plan.number plan.title
+            let write = case plan.step of
+                    RetitleTo title -> editPullTitle plan.upstream plan.number title
+                    ClearDraftFlag -> markReady plan.upstream plan.number
+            _ <- ExceptT $ either (Left . WriteFailed . classifyWrite) Right <$> write
             readBack plan.upstream plan.number plan.expected
 
 
@@ -227,7 +240,8 @@ data OpenFacts = OpenFacts
 
 -- | The pull request to open, and what it must read back as.
 data OpenPlan = OpenPlan
-    { upstream :: RepoRef
+    { forge :: ForgeKind
+    , upstream :: RepoRef
     , new :: NewPull
     , expected :: Expected
     }
@@ -246,24 +260,25 @@ planOpen input facts = do
     case NE.nonEmpty [p.number | p <- facts.fromHead, fromOurBranch p] of
         Just open -> Left $ AlreadyOpen open
         Nothing -> Right ()
-    let title = if input.draft then draftTitle input.title else input.title
     Right
         OpenPlan
-            { upstream = input.upstream
+            { forge = input.forge
+            , upstream = input.upstream
             , new =
                 NewPull
                     { headOwner = Login input.fork.owner.unOwner
                     , headBranch = input.headBranch
                     , base = input.base
-                    , title
+                    , title = input.title
                     , body = input.body
+                    , draft = input.draft
                     }
             , expected =
                 Expected
                     { author = facts.me
                     , head = FromBranch BranchHead {repo = input.fork, branch = input.headBranch, sha = input.commit}
                     , base = input.base
-                    , title
+                    , title = storedTitle input.forge input.draft input.title
                     , body = input.body
                     , draft = input.draft
                     }
@@ -274,31 +289,47 @@ planOpen input facts = do
         _ -> False
 
 
--- | The title to send, and what the pull request must read back as.
+-- | How a draft becomes ready, and what the pull request must read back
+-- as.
 data ReadyPlan = ReadyPlan
-    { upstream :: RepoRef
+    { forge :: ForgeKind
+    , upstream :: RepoRef
     , number :: ForgeNumber
-    , title :: Text
+    , step :: ReadyStep
     , expected :: Expected
     }
     deriving stock (Eq, Show)
 
 
--- | The ready title, or why not: the pull request is open, ours, a draft
--- in the forge's reading, and its title starts with a default prefix and
--- has something after it.
+-- | The write that clears a draft.
+data ReadyStep
+    = -- | Forgejo: the title without its draft prefix.
+      RetitleTo Text
+    | -- | GitHub: clear the draft flag.
+      ClearDraftFlag
+    deriving stock (Eq, Show)
+
+
+-- | The ready step, or why not: the pull request is open, ours, and a
+-- draft in the forge's reading; on Forgejo its title starts with a
+-- default prefix and has something after it.
 planReady :: ReadyInput -> Login -> PullRequest -> Either PullError ReadyPlan
 planReady input me pull = do
     unless (pull.state == Open) $ Left $ NotOpen pull.state
     unless (pull.author == me) $ Left $ NotOurs pull.author
     unless pull.draft $ Left NotADraft
-    title <- maybe (Left $ UnknownDraftPrefix pull.title) Right $ readyTitle pull.title
-    when (T.null title) $ Left $ UnknownDraftPrefix pull.title
+    (step, title) <- case input.forge of
+        GitHub -> Right (ClearDraftFlag, pull.title)
+        Forgejo -> do
+            title <- maybe (Left $ UnknownDraftPrefix pull.title) Right $ readyTitle pull.title
+            when (T.null title) $ Left $ UnknownDraftPrefix pull.title
+            Right (RetitleTo title, title)
     Right
         ReadyPlan
-            { upstream = input.upstream
+            { forge = input.forge
+            , upstream = input.upstream
             , number = input.number
-            , title
+            , step
             , expected =
                 Expected
                     { author = pull.author
@@ -464,14 +495,22 @@ renderOutcome = \case
         T.unlines
             [ "dry run: every check passed; nothing was sent. It would send:"
             , "POST /repos/" <> renderRepoRef plan.upstream <> "/pulls"
-            , json $ encodeNewPull plan.new
+            , json $ case plan.forge of
+                Forgejo -> encodeNewPull plan.new
+                GitHub -> GitHub.encodeNewPull plan.new
             ]
     WouldReady plan ->
-        T.unlines
-            [ "dry run: every check passed; nothing was sent. It would send:"
-            , "PATCH /repos/" <> renderRepoRef plan.upstream <> "/pulls/" <> T.pack (show plan.number.unForgeNumber)
-            , json $ encodeTitleEdit plan.title
-            ]
+        T.unlines $
+            "dry run: every check passed; nothing was sent. It would send:"
+                : case plan.step of
+                    RetitleTo title ->
+                        [ "PATCH /repos/" <> renderRepoRef plan.upstream <> "/pulls/" <> T.pack (show plan.number.unForgeNumber)
+                        , json $ encodeTitleEdit title
+                        ]
+                    ClearDraftFlag ->
+                        [ "POST /graphql markPullRequestReadyForReview for " <> renderRepoRef plan.upstream <> "#" <> T.pack (show plan.number.unForgeNumber)
+                        , GitHub.readyMutation
+                        ]
   where
     json = TE.decodeUtf8With TE.lenientDecode . LBS.toStrict . Aeson.encode
     headSha = \case

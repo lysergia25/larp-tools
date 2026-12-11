@@ -65,6 +65,10 @@ data ReviewState
     | -- | Started and not yet submitted; only its author sees it.
       PendingReview
     | ReviewRequested
+    | -- | An approval or change request since dismissed: GitHub keeps
+      -- only that (its @DISMISSED@), not which it was. Forgejo keeps the
+      -- state and sets 'dismissed'.
+      DismissedVerdict
     deriving stock (Eq, Show, Bounded, Enum)
 
 
@@ -97,10 +101,11 @@ newtype ReviewCommentId = ReviewCommentId {unReviewCommentId :: Natural}
 
 
 -- | Where a diff-line comment sits: a line of the new file, or of the old
--- one (a removed line).
+-- one (a removed line), or (on GitHub) the whole file.
 data PostedLine
     = OnNewLine Natural
     | OnOldLine Natural
+    | OnFile
     deriving stock (Eq, Show)
 
 
@@ -113,6 +118,7 @@ reviewStateName = \case
     Commented -> "COMMENTED"
     PendingReview -> "PENDING"
     ReviewRequested -> "REVIEW_REQUESTED"
+    DismissedVerdict -> "DISMISSED"
 
 
 -- | What a posted review says.

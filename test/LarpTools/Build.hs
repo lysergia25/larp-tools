@@ -22,7 +22,7 @@ import Numeric.Natural (Natural)
 import Data.Text qualified as T
 
 import LarpTools.Forge.Issue (CommentId (..), IssueComment (..), Thread (..), ThreadKind (..), ThreadState (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Review
     ( PostedLine
     , Review (..)
@@ -80,7 +80,7 @@ pull n author state headSha mergeable =
         , headLabel = ""
         , baseRef = BranchName "main"
         , locked = False
-        , mergeable
+        , mergeable = if mergeable then MergesCleanly else HasConflicts
         , requestedReviewers = []
         , labels = []
         , url = "https://forge.test/pulls/" <> T.pack (show n)

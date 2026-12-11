@@ -9,7 +9,9 @@ import LarpTools.ConfigTest qualified
 import LarpTools.CpuTest qualified
 import LarpTools.DoctorTest qualified
 import LarpTools.Forge.EffectsTest qualified
+import LarpTools.Forge.GitHubEffectsTest qualified
 import LarpTools.Forge.GitHubHttpTest qualified
+import LarpTools.Forge.GitHubWireTest qualified
 import LarpTools.Forge.Http.RetryTest qualified
 import LarpTools.Forge.Http.StatusTest qualified
 import LarpTools.Forge.Http.TransportTest qualified
@@ -67,6 +69,8 @@ main =
             , LarpTools.Forge.Http.TransportTest.tests
             , LarpTools.Forge.HttpTest.tests
             , LarpTools.Forge.GitHubHttpTest.tests
+            , LarpTools.Forge.GitHubWireTest.tests
+            , LarpTools.Forge.GitHubEffectsTest.tests
             , LarpTools.Forge.EffectsTest.tests
             , LarpTools.DoctorTest.tests
             , LarpTools.WatchTest.tests

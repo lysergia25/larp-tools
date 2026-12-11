@@ -183,6 +183,7 @@ planCreate input facts = case (facts.existing, facts.tagCommit, facts.branchComm
                 , target = input.branch
                 , title = input.wanted.title
                 , body = input.wanted.body
+                , channel = Stable
                 }
 
 

@@ -10,6 +10,7 @@ module LarpTools.Review.RequestTest
     ( tests
     ) where
 
+import Control.Monad (void)
 import Data.IORef (IORef, modifyIORef, newIORef, readIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
@@ -36,6 +37,7 @@ import LarpTools.Fake
     , World (..)
     , WriteQuirk (..)
     , emptyWorld
+    , onGitHub
     , runFake
     , runLogCollect
     , runPullsFake
@@ -49,6 +51,7 @@ import LarpTools.Forge.Effect.ReviewerWrites (runReviewerWritesHttp)
 import LarpTools.Forge.Effect.Reviews (runReviewsHttp)
 import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Pull (PrState (..), PullRequest (..))
 import LarpTools.Forge.Review (Review (..), ReviewId (..), ReviewState (..), Reviewer (..))
 import LarpTools.Forge.Types (ForgeNumber (..), Login (..), RepoRef, Sha, TeamName (..), apiPath)
@@ -89,8 +92,48 @@ tests =
         , properties
         , requestScenarios
         , dismissScenarios
+        , gitHubScenarios
         , throughTheServer
         ]
+
+
+-- | On GitHub (the fake following its ways): requests are not reviews,
+-- so being listed is the read-back; a dismissed review is
+-- @DISMISSED@, a dismissed verdict.
+gitHubScenarios :: TestTree
+gitHubScenarios =
+    testGroup
+        "on GitHub (fake)"
+        [ testCase "asked: listed as requested, no review made; the read-back passes" $ do
+            (result, world, calls) <- requestOn (onGitHub okWorld) ghRequest
+            outcome <- assertRight result
+            renderRequestOutcome outcome @?= "REQUESTED alice bob https://forge.test/pulls/7\n"
+            sends calls @?= 1
+            Map.findWithDefault [] (upstreamRepo, n7) world.reviews @?= []
+        , testCase "the same world read back as Forgejo's would fail (control): its latest verdict is no request" $ do
+            (result, _, _) <- requestOn (onGitHub okWorld) requestInput
+            assertLeft result >>= \case
+                ReadBackMismatch ms -> ms @?= [NotRequested alice Nothing, NotRequested (Login "bob") Nothing]
+                other -> assertFailure $ "expected a read-back mismatch, got " <> show other
+        , testCase "a DISMISSED review is a dismissed verdict: re-asked with --dismissed-by-push; a live approval still refused" $ do
+            let dismissedOne = (reviewBy 5 "alice" DismissedVerdict (Just headSha) (utc 9 0)) {dismissed = True}
+                world = (onGitHub okWorld) {reviews = Map.fromList [((upstreamRepo, n7), [dismissedOne])]}
+            (asked, _, _) <- requestOn world ghRequest {RQ.users = alice :| [], RQ.dismissedByPush = True}
+            void $ assertRight asked
+            let live = (onGitHub okWorld) {reviews = Map.fromList [((upstreamRepo, n7), [reviewBy 5 "alice" Approved (Just headSha) (utc 9 0)])]}
+            (refused, _, calls) <- requestOn live ghRequest {RQ.users = alice :| []}
+            assertLeft refused >>= (@?= Refused ((alice, LiveApproval (ReviewId 5)) :| []))
+            sends calls @?= 0
+        , testCase "dismissing on GitHub: the review reads back DISMISSED; dismissing it again is refused" $ do
+            (result, world, _) <- dismissOn (onGitHub ourWorld) dismissInput
+            void $ assertRight result
+            map (\r -> (r.state, r.dismissed)) (Map.findWithDefault [] (upstreamRepo, n7) world.reviews) @?= [(DismissedVerdict, True)]
+            (again, _, calls) <- dismissOn world dismissInput
+            assertLeft again >>= (@?= AlreadyDismissed)
+            dismissals calls @?= 0
+        ]
+  where
+    ghRequest = requestInput {RQ.forge = GitHub}
 
 
 rule :: TestTree
@@ -150,7 +193,7 @@ properties =
   where
     -- The rule as written in the brief, by a fold rather than a sort.
     model flag history =
-        let verdicts = [r | r <- history, r.reviewer == ByUser alice, r.state `elem` [Approved, ChangesRequested, ReviewRequested]]
+        let verdicts = [r | r <- history, r.reviewer == ByUser alice, r.state `elem` [Approved, ChangesRequested, ReviewRequested, DismissedVerdict]]
             latest = foldr (\r acc -> maybe (Just r) (\a -> Just $ if r.reviewId > a.reviewId then r else a) acc) Nothing verdicts
          in case (flag, latest) of
                 (False, Just r) | r.state == Approved, not (r.stale || r.dismissed) -> Left $ LiveApproval r.reviewId
@@ -235,7 +278,7 @@ dismissScenarios =
         [ testCase "an approval on our open pull request: dismissed, read back so" $ do
             (result, _, calls) <- dismissOn ourWorld dismissInput
             outcome <- assertRight result
-            renderDismissOutcome outcome @?= "DISMISSED 5 https://forge.test/r/5\n"
+            renderDismissOutcome Forgejo outcome @?= "DISMISSED 5 https://forge.test/r/5\n"
             [(rid, m) | DismissedReview _ rid m <- calls] @?= [(ReviewId 5, dismissInput.message)]
         , testCase "not ours, closed, a comment review, already dismissed: refused, nothing sent" $
             mapM_
@@ -273,7 +316,7 @@ dismissScenarios =
             outcome <- assertRight result
             dismissals calls @?= 0
             case outcome of
-                WouldDismiss _ -> assertContains "\"priors\":false" $ renderDismissOutcome outcome
+                WouldDismiss _ -> assertContains "\"priors\":false" $ renderDismissOutcome Forgejo outcome
                 other -> assertFailure $ show other
         ]
   where
@@ -398,7 +441,7 @@ ourWorld =
 
 
 requestInput :: RequestInput
-requestInput = RequestInput {repo = upstreamRepo, number = n7, users = alice :| [Login "bob"], dismissedByPush = False, dryRun = False}
+requestInput = RequestInput {forge = Forgejo, repo = upstreamRepo, number = n7, users = alice :| [Login "bob"], dismissedByPush = False, dryRun = False}
 
 
 dismissInput :: DismissInput

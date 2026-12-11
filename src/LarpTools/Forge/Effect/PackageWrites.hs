@@ -9,6 +9,7 @@ module LarpTools.Forge.Effect.PackageWrites
     , putPackageFile
     , deletePackageVersion
     , runPackageWritesHttp
+    , runPackageWritesForgejo
     , runPackageWritesRefused
     ) where
 
@@ -16,8 +17,10 @@ import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
+import LarpTools.Forge.Effect.Internal (unsupported)
 import LarpTools.Forge.Error (ApiFailure (..))
-import LarpTools.Forge.Http (Client, deleteOne, putFile)
+import LarpTools.Forge.Http (Client, clientForge, deleteOne, putFile)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Package (PackageName (..), PackageVersion (..), packageFilePath)
 import LarpTools.Forge.Types (ApiPath, Owner (..), apiPath)
 import LarpTools.Log (Log)
@@ -44,9 +47,22 @@ deletePackageVersion :: (PackageWrites :> es) => Owner -> PackageName -> Package
 deletePackageVersion owner name version = send $ DeletePackageVersion owner name version
 
 
--- | Write to the forge.
+-- | Write to the client's forge; GitHub has no generic packages, so
+-- there every write is 'Unsupported' (nothing is sent).
 runPackageWritesHttp :: (IOE :> es, Log :> es) => Client -> Eff (PackageWrites : es) a -> Eff es a
-runPackageWritesHttp client = interpret_ $ \case
+runPackageWritesHttp client = case clientForge client of
+    Forgejo -> runPackageWritesForgejo client
+    GitHub -> interpret_ $ \case
+        PutPackageFile {} -> pure none
+        DeletePackageVersion {} -> pure none
+  where
+    none :: Either ApiFailure a
+    none = unsupported client "GitHub has no generic package registry; test builds are pre-releases there"
+
+
+-- | Write to a Forgejo host.
+runPackageWritesForgejo :: (IOE :> es, Log :> es) => Client -> Eff (PackageWrites : es) a -> Eff es a
+runPackageWritesForgejo client = interpret_ $ \case
     PutPackageFile owner name version file path -> putFile client (packageFilePath owner name version file) path
     DeletePackageVersion owner name version -> deleteOne client (versionPath owner name version)
 

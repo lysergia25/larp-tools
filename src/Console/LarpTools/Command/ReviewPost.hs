@@ -62,4 +62,4 @@ run common options = do
     result <- runForge setting.verbosity host client $ writes $ postReview input
     case result of
         Left failure -> failCommand "review post" (describePostReviewError failure) (postExitCode failure)
-        Right outcome -> T.putStr $ renderOutcome outcome
+        Right outcome -> T.putStr $ renderOutcome host.forge outcome

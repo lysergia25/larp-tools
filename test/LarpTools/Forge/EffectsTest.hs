@@ -243,7 +243,7 @@ tests =
             real @?= fake world (runIssuesFake program)
             take 1 (fst real) @?= [Right one]
         , testCase "the new writes: a missing target is NotFound at the write's own path, as the fake says" $ do
-            let new = NewPull {headOwner = Login "me", headBranch = BranchName "b", base = BranchName "main", title = "T", body = "B"}
+            let new = NewPull {headOwner = Login "me", headBranch = BranchName "b", base = BranchName "main", title = "T", body = "B", draft = False}
                 programs :: (PullWrites :> es, CommentWrites :> es, ReviewerWrites :> es) => Eff es [Either ApiFailure ()]
                 programs =
                     sequence

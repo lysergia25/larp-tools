@@ -26,7 +26,7 @@ import Data.Text qualified as T
 
 import LarpTools.Fixture (jsonReply)
 import LarpTools.Forge.Issue (CommentId (..), IssueComment (..), Thread (..), ThreadKind (..), ThreadState (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Review (Review (..), ReviewId (..), ReviewState (..), Reviewer (..))
 import LarpTools.Forge.Types
     ( BranchName (..)
@@ -54,7 +54,7 @@ pullReply p =
         , "merged" .= (p.state == Merged)
         , "draft" .= p.draft
         , "is_locked" .= p.locked
-        , "mergeable" .= p.mergeable
+        , "mergeable" .= (p.mergeable == MergesCleanly)
         , "requested_reviewers" .= map user p.requestedReviewers
         , "labels" .= [object ["name" .= l.unLabelName] | l <- p.labels]
         , "html_url" .= p.url
@@ -85,6 +85,7 @@ reviewReply r =
             Commented -> "COMMENT"
             PendingReview -> "PENDING"
             ReviewRequested -> "REQUEST_REVIEW"
+            DismissedVerdict -> "none: Forgejo has no such state"
         , "commit_id" .= maybe "" renderSha r.commit
         , "stale" .= r.stale
         , "dismissed" .= r.dismissed

@@ -288,7 +288,7 @@ decisions =
         "decisions"
         [ testCase "planCreate: nothing of the name yet and the branch at the commit: the release to create" $
             planCreate createInput (CreateFacts Nothing Nothing (Just first'))
-                @?= Right NewRelease {tag = theTag, target = snapshot, title = theTitle, body = notes}
+                @?= Right NewRelease {tag = theTag, target = snapshot, title = theTitle, body = notes, channel = Stable}
         , testCase "planCreate refuses a release or tag of the name, and a branch missing or elsewhere" $ do
             planCreate createInput (CreateFacts (Just decoy) Nothing (Just first')) @?= Left (ReleaseExists decoy.releaseId)
             planCreate createInput (CreateFacts Nothing (Just base) (Just first')) @?= Left (TagExists base)

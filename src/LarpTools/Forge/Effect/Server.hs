@@ -6,16 +6,21 @@ module LarpTools.Forge.Effect.Server
     , getServerVersion
     , getCurrentUser
     , runServerHttp
+    , runServerForgejo
+    , runServerGitHub
     ) where
 
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
 import LarpTools.Forge.Error (ApiFailure)
-import LarpTools.Forge.Http (Client, getOne)
+import LarpTools.Forge.Http (Client, clientForge, getOne)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types (Login, ServerVersion, apiPath)
 import LarpTools.Forge.Wire (decodeLogin, decodeServerVersion)
 import LarpTools.Log (Log)
+
+import LarpTools.Forge.Wire.GitHub qualified as GitHub
 
 
 -- | The host-level operations.
@@ -37,8 +42,23 @@ getCurrentUser :: (Server :> es) => Eff es (Either ApiFailure Login)
 getCurrentUser = send GetCurrentUser
 
 
--- | Answer from the forge.
+-- | Answer from the client's forge.
 runServerHttp :: (IOE :> es, Log :> es) => Client -> Eff (Server : es) a -> Eff es a
-runServerHttp client = interpret_ $ \case
+runServerHttp client = case clientForge client of
+    Forgejo -> runServerForgejo client
+    GitHub -> runServerGitHub client
+
+
+-- | Answer from a Forgejo host.
+runServerForgejo :: (IOE :> es, Log :> es) => Client -> Eff (Server : es) a -> Eff es a
+runServerForgejo client = interpret_ $ \case
     GetServerVersion -> getOne client (apiPath ["version"]) [] decodeServerVersion
+    GetCurrentUser -> getOne client (apiPath ["user"]) [] decodeLogin
+
+
+-- | Answer from GitHub, which has no server version: the REST API
+-- versions it serves (@GET /versions@) stand for it.
+runServerGitHub :: (IOE :> es, Log :> es) => Client -> Eff (Server : es) a -> Eff es a
+runServerGitHub client = interpret_ $ \case
+    GetServerVersion -> getOne client (apiPath ["versions"]) [] GitHub.decodeVersions
     GetCurrentUser -> getOne client (apiPath ["user"]) [] decodeLogin
