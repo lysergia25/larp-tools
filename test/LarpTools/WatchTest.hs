@@ -59,7 +59,7 @@ import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
-import LarpTools.Forge.Pull (PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull (MergeState (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Review (PostedLine (..), Review (..), ReviewId (..), ReviewState (..))
 import LarpTools.Forge.Timeline (Push (..), TimelineEntry, TimelineEvent (..), TimelineId (..))
 import LarpTools.Forge.Transport (Transport (..), TransportProblem (..))
@@ -449,6 +449,15 @@ scenarios =
             r3.merges @?= []
             (r4, _, _) <- check (world False) baseInput s3
             map (.mergeability) r4.merges @?= [Unknown]
+        , testCase "a read not worked out yet (GitHub's null) is no line and keeps the read before it" $ do
+            let world m = baseWorld {pulls = Map.fromList [(upstream, [(pull 5 "me" Open (fullSha "aa") False) {mergeable = m}])]}
+            (r1, s1, _) <- check (world HasConflicts) baseInput emptyState
+            map (.mergeability) r1.merges @?= [Unknown]
+            (r2, s2, _) <- check (world MergeNotComputed) baseInput s1
+            r2.merges @?= []
+            -- the conflicting read before it still counts (control: two in a row)
+            (r3, _, _) <- check (world HasConflicts) baseInput s2
+            map (.mergeability) r3.merges @?= [Conflicting]
         , testCase "an entry in two checks' windows is reported once; a new one still is" $ do
             let world extra =
                     baseWorld

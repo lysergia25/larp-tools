@@ -278,6 +278,17 @@ writes =
             case [Aeson.decode r.body | r <- seen, r.method == "POST"] of
                 [Just (Aeson.Object o)] -> KeyMap.lookup "variables" o @?= Just (Aeson.object ["id" Aeson..= nodeIdOf draftRaw])
                 other -> assertFailure $ "expected one GraphQL body, got " <> show other
+        , testCase "markReady: an answer that is still a draft fails as GraphQL's, nothing more read" $ do
+            draftRaw <- gh "pull-draft.json"
+            let handler r = pure $ case drop 1 r.path of
+                    ["graphql"] -> ok "{\"data\":{\"markPullRequestReadyForReview\":{\"pullRequest\":{\"isDraft\":true}}}}"
+                    ["v3", "repos", "upstream", "game", "pulls", "5721"] -> ok draftRaw
+                    _ -> missing
+            (result, seen) <- viaServerSeen handler $ \c -> runPullWritesHttp c $ markReady repo (ForgeNumber 5721)
+            case result of
+                Left (GraphQLErrors _ _) -> pure ()
+                other -> assertFailure $ "expected GraphQLErrors, got " <> show (fmap (.number) other)
+            length seen @?= 2
         , testCase "a review request and a dismissal: () and the PUT with DISMISS, the review read back" $ do
             reviewsRaw <- gh "reviews.json"
             openRaw <- gh "pull-open.json"

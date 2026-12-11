@@ -52,6 +52,7 @@ import LarpTools.Forge.Http.Status (Reply (..), rateLimitOf)
 import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.RateLimit (LimitKind (..), RateLimit (..), rateLimitRetry)
 import LarpTools.Forge.Types (ApiPath, HttpMethod (..), apiPath, graphqlPath, mkBaseUrl, uploadsPath)
+import LarpTools.Forge.WriteFailure (WriteFailure (..), classifyWrite, writeExitCode)
 import LarpTools.Log (Log, LogEvent (..))
 
 
@@ -210,6 +211,10 @@ rateLimits =
                     RateLimited _ limit -> limit.kind @?= SecondaryLimit
                     other -> assertFailure $ "expected RateLimited, got " <> show other
                 seen >>= (@?= 1) . length
+        , testCase "a rate-limited write was not written: exit 3, not the maybe-written 5" $ do
+            let limited = classifyWrite $ RateLimited user (RateLimit SecondaryLimit t0)
+            limited @?= NotWritten (RateLimited user (RateLimit SecondaryLimit t0))
+            writeExitCode limited @?= 3
         , testCase "a spent hourly limit fails at once, naming when to try again" $
             withFixture (\_ -> pure $ jsonReply status403 [("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1767229200")] "{}") $ \port seen -> do
                 (clock, slept) <- fakeClock

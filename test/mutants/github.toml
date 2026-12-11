@@ -1,0 +1,283 @@
+# The GitHub forge (the host's kind and token source, the client's
+# GitHub ways, the GitHub wire and interpreters, test builds as
+# pre-releases, the commands' GitHub paths) against the suite: each
+# mutant flips one guard the new tests cover.
+# Run from anywhere: larp-tools mutate test/mutants/github.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+# --- the config's token source
+[[mutant]]
+id = "gh-user-on-forgejo"
+file = "src/LarpTools/Config.hs"
+from = "| forge /= GitHub -> Left"
+to = "| False -> Left"
+
+[[mutant]]
+id = "token-from-with-gh"
+file = "src/LarpTools/Config.hs"
+from = "| Just _ <- tokenFrom -> Left"
+to = "| Just _ <- (Nothing :: Maybe ()) -> Left"
+
+# --- gh and the token
+[[mutant]]
+id = "gh-keeps-gh-token"
+file = "src/LarpTools/Config/Token.hs"
+from = "T.pack k `notElem` ghTokenVariables"
+to = "True"
+
+[[mutant]]
+id = "gh-may-prompt"
+file = "src/LarpTools/Config/Token.hs"
+from = "(\"GH_PROMPT_DISABLED\", \"1\") : kept"
+to = "kept"
+
+[[mutant]]
+id = "github-token-scheme"
+file = "src/LarpTools/Config/Token.hs"
+from = "GitHub -> \"Bearer\""
+to = "GitHub -> \"token\""
+
+# --- the client
+[[mutant]]
+id = "write-spacing"
+file = "src/LarpTools/Forge/Http.hs"
+from = "m /= HttpGet -> max 1 spacing"
+to = "m /= HttpGet -> max 0 spacing"
+
+[[mutant]]
+id = "github-page-param"
+file = "src/LarpTools/Forge/Http.hs"
+from = "GitHub -> [(\"per_page\", size)]"
+to = "GitHub -> [(\"limit\", size)]"
+
+[[mutant]]
+id = "no-version-header"
+file = "src/LarpTools/Forge/Http.hs"
+from = "GitHub -> header \"X-GitHub-Api-Version\" \"2022-11-28\""
+to = "GitHub -> mempty"
+
+[[mutant]]
+id = "uploads-host"
+file = "src/LarpTools/Forge/Http.hs"
+from = "onHost \"uploads.github.com\" []"
+to = "onHost \"api.github.com\" []"
+
+[[mutant]]
+id = "github-accept"
+file = "src/LarpTools/Forge/Http.hs"
+from = "GitHub -> \"application/vnd.github+json\""
+to = "GitHub -> \"application/json\""
+
+# --- rate limits and paging
+[[mutant]]
+id = "retry-writes"
+file = "src/LarpTools/Forge/RateLimit.hs"
+from = "| method /= HttpGet = Nothing"
+to = "| False = Nothing"
+
+[[mutant]]
+id = "retry-long-waits"
+file = "src/LarpTools/Forge/RateLimit.hs"
+from = "| wait > maxRateLimitWait = Nothing"
+to = "| False = Nothing"
+
+[[mutant]]
+id = "retry-no-doubling"
+file = "src/LarpTools/Forge/RateLimit.hs"
+from = "wait = stated * 2 ^ retried"
+to = "wait = stated"
+
+[[mutant]]
+id = "rate-limit-429"
+file = "src/LarpTools/Forge/Http/Status.hs"
+from = "`notElem` [403, 429] = Nothing"
+to = "`notElem` [403] = Nothing"
+
+[[mutant]]
+id = "rate-limit-not-written"
+file = "src/LarpTools/Forge/WriteFailure.hs"
+from = "RateLimited _ _ -> NotWritten failure"
+to = "RateLimited _ _ -> MaybeWritten failure"
+
+[[mutant]]
+id = "search-incomplete"
+file = "src/LarpTools/Forge/Http/Paging.hs"
+from = "if incomplete"
+to = "if incomplete && False"
+
+[[mutant]]
+id = "search-total"
+file = "src/LarpTools/Forge/Http/Paging.hs"
+from = "total = bodyTotal <|>"
+to = "total = Nothing <|>"
+
+# --- the GitHub wire
+[[mutant]]
+id = "merged-by-merged-at"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "if isJust mergedAt then Merged else Closed"
+to = "Closed"
+
+[[mutant]]
+id = "mergeable-null"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "Nothing -> MergeNotComputed"
+to = "Nothing -> MergesCleanly"
+
+[[mutant]]
+id = "dismissed-state"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "\"DISMISSED\" -> pure DismissedVerdict"
+to = "\"DISMISSED\" -> pure Commented"
+
+[[mutant]]
+id = "dismissed-flag"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "dismissed = state == DismissedVerdict"
+to = "dismissed = False"
+
+[[mutant]]
+id = "comment-range-start"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "let firstLine = fromMaybe lastLine start"
+to = "let firstLine = lastLine"
+
+[[mutant]]
+id = "comment-left-side"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "\"LEFT\" -> pure $ OnOldLine firstLine"
+to = "\"LEFT\" -> pure $ OnNewLine firstLine"
+
+[[mutant]]
+id = "timeline-close-dropped"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "\"closed\" -> Just <$> entry o \"created_at\" \"actor\" StateClosed"
+to = "\"closed\" -> pure Nothing"
+
+[[mutant]]
+id = "merge-close-kept"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "mergeClose e = e.event == StateClosed"
+to = "mergeClose e = e.event == StateReopened"
+
+[[mutant]]
+id = "approve-spelling"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "Approve -> \"APPROVE\""
+to = "Approve -> \"APPROVED\""
+
+[[mutant]]
+id = "range-start-line"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "(if extra > 0 then"
+to = "(if False then"
+
+[[mutant]]
+id = "draft-flag-sent"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = ", \"draft\" .= new.draft"
+to = ", \"draft\" .= False"
+
+[[mutant]]
+id = "release-latest"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "then \"false\" else \"true\" :: Text"
+to = "then \"false\" else \"false\" :: Text"
+
+# --- the GitHub interpreters
+[[mutant]]
+id = "search-match-exact"
+file = "src/LarpTools/Forge/Effect/Pulls.hs"
+from = "headOk = maybe True (\\b -> headBranchOf p.head == Just b) query.headBranch"
+to = "headOk = True"
+
+[[mutant]]
+id = "timeline-window"
+file = "src/LarpTools/Forge/Effect/Timeline.hs"
+from = "fmap (filter ((>= since) . (.at)) . GitHub.joinMergeCloses . catMaybes)"
+to = "fmap (filter (const True) . GitHub.joinMergeCloses . catMaybes)"
+
+[[mutant]]
+id = "review-counts"
+file = "src/LarpTools/Forge/Effect/Reviews.hs"
+from = "GitHub.decodeReview (\\r -> Map.findWithDefault 0 r counts)"
+to = "GitHub.decodeReview (const 0)"
+
+[[mutant]]
+id = "still-draft-passes"
+file = "src/LarpTools/Forge/Effect/PullWrites.hs"
+from = "when stillDraft $ throwE"
+to = "when False $ throwE"
+
+[[mutant]]
+id = "branch-ref-segments"
+file = "src/LarpTools/Forge/Effect/RefWrites.hs"
+from = "\"heads\" : T.splitOn \"/\" branch.unBranchName"
+to = "[\"heads\", branch.unBranchName]"
+
+# --- the commands
+[[mutant]]
+id = "ready-retitles-on-github"
+file = "src/LarpTools/Pull/Open.hs"
+from = "GitHub -> Right (ClearDraftFlag, pull.title)"
+to = "GitHub -> Right (RetitleTo pull.title, pull.title)"
+
+[[mutant]]
+id = "forgejo-draft-title"
+file = "src/LarpTools/Pull/Draft.hs"
+from = "Forgejo | draft -> draftTitle title"
+to = "Forgejo | False -> draftTitle title"
+
+[[mutant]]
+id = "request-readback-github"
+file = "src/LarpTools/Review/Request.hs"
+from = "                GitHub -> []"
+to = "                GitHub -> [NotListed user]"
+
+[[mutant]]
+id = "dismissed-by-push"
+file = "src/LarpTools/Review/Request.hs"
+from = "r.state `elem` [Approved, ChangesRequested, DismissedVerdict]"
+to = "r.state `elem` [Approved, ChangesRequested]"
+
+[[mutant]]
+id = "conflicts-only"
+file = "src/LarpTools/Watch.hs"
+from = ", p.mergeable == HasConflicts"
+to = ", p.mergeable /= MergesCleanly"
+
+# --- test builds
+[[mutant]]
+id = "prerelease-only"
+file = "src/LarpTools/TestStore.hs"
+from = "r <- rs, r.channel == PreRelease,"
+to = "r <- rs,"
+
+[[mutant]]
+id = "test-branch-only"
+file = "src/LarpTools/TestStore.hs"
+from = "_ | not (\"test/\" `T.isPrefixOf` r.target) ->"
+to = "_ | False ->"
+
+[[mutant]]
+id = "branch-at-tag-commit"
+file = "src/LarpTools/TestStore.hs"
+from = "(Just c, Just tip) | c == tip -> Right branch"
+to = "(Just _, Just _) -> Right branch"
+
+[[mutant]]
+id = "branch-gate-on-github"
+file = "src/LarpTools/Publish/Steps/Upload.hs"
+from = "gate = s.site.forge == GitHub"
+to = "gate = False"
+
+[[mutant]]
+id = "github-pull-link"
+file = "src/LarpTools/Publish/Markup.hs"
+from = "GitHub -> \"/pull/\""
+to = "GitHub -> \"/pulls/\""
