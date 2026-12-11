@@ -6,11 +6,13 @@ verdicts.
 module LarpTools.Forge.Http.Paging
     ( Page (..)
     , decodePage
+    , decodeSearchPage
     , PageStep (..)
     , pageStep
     ) where
 
-import Data.Aeson (Value (..))
+import Control.Applicative ((<|>))
+import Data.Aeson (Value (..), withObject, (.:))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
 import Data.Foldable (toList)
@@ -39,6 +41,9 @@ data Page a = Page
     -- @x-total-count@ counts.
     , nulls :: Int
     -- ^ @null@ entries, skipped.
+    , total :: Maybe Int
+    -- ^ The listing's size as the body states it (a search's
+    -- @total_count@); a listing's header states it otherwise.
     }
     deriving stock (Eq, Show)
 
@@ -51,7 +56,7 @@ decodePage path decode body = do
     values <- first (Undecodable path) $ Aeson.eitherDecode body >>= parseEither slotsOf
     let present = mapMaybe nonNull values
     entries <- first (Undecodable path) $ traverse (parseEither decode) present
-    pure Page {entries, slots = length values, nulls = length values - length present}
+    pure Page {entries, slots = length values, nulls = length values - length present, total = Nothing}
   where
     slotsOf = \case
         Null -> pure []
@@ -59,6 +64,25 @@ decodePage path decode body = do
     nonNull = \case
         Null -> Nothing
         v -> Just v
+
+
+-- | Decode a page of GitHub's search API: an object with @total_count@,
+-- @incomplete_results@ and the @items@. A search that timed out
+-- (@incomplete_results: true@) may miss matches, so it fails.
+decodeSearchPage :: ApiPath -> (Value -> Parser a) -> LBS.ByteString -> Either ApiFailure (Page a)
+decodeSearchPage path decode body = do
+    (count, incomplete, items) <-
+        first (Undecodable path) $
+            Aeson.eitherDecode body
+                >>= parseEither
+                    ( withObject "SearchResult" $ \o ->
+                        (,,) <$> o .: "total_count" <*> o .: "incomplete_results" <*> o .: "items"
+                    )
+    if incomplete
+        then Left $ PagingBroken path SearchIncomplete
+        else do
+            entries <- first (Undecodable path) $ traverse (parseEither decode) items
+            pure Page {entries, slots = length items, nulls = 0, total = Just count}
 
 
 -- | Where a listing goes after a page.
@@ -70,13 +94,15 @@ data PageStep
 
 -- | Judge a page from its headers: the API root links may stay under, the
 -- pages fetched so far (this one included), how many slots this page
--- held and how many all pages so far held. The listing ends at a page with
--- no @rel="next"@ link, where the count must equal @x-total-count@; a next
--- link is followed only when the page held something, the count has not
--- passed the total, and the link stays under the API root and goes to a
--- page not fetched yet.
-pageStep :: URI -> [URI] -> Int -> Int -> ResponseHeaders -> Either PagingProblem PageStep
-pageStep apiRoot fetched onPage received headers = case nextLink headers of
+-- held and how many all pages so far held, and the total the body states
+-- if it states one. The listing ends at a page with no @rel="next"@ link,
+-- where the count must equal the total (the body's, else
+-- @x-total-count@; GitHub's listings state none); a next link is followed
+-- only when the page held something, the count has not passed the total,
+-- and the link stays under the API root and goes to a page not fetched
+-- yet.
+pageStep :: URI -> [URI] -> Int -> Int -> Maybe Int -> ResponseHeaders -> Either PagingProblem PageStep
+pageStep apiRoot fetched onPage received bodyTotal headers = case nextLink headers of
     Nothing -> case total of
         Just expected | expected /= received -> Left $ CountMismatch expected received
         _ -> Right LastPage
@@ -87,7 +113,7 @@ pageStep apiRoot fetched onPage received headers = case nextLink headers of
         | next `elem` fetched -> Left $ RepeatedLink $ URI.render next
         | otherwise -> Right $ NextPage next
   where
-    total = lookup "x-total-count" headers >>= readMaybe . BC.unpack
+    total = bodyTotal <|> (lookup "x-total-count" headers >>= readMaybe . BC.unpack)
     withinApi link =
         URI.uriScheme apiRoot == URI.uriScheme link
             && URI.uriAuthority apiRoot == URI.uriAuthority link

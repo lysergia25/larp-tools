@@ -38,8 +38,9 @@ import LarpTools.Config
     , selectHost
     , spacingSeconds
     )
-import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
+import LarpTools.Config.Token (EnvVar (..), GhAccount (..), TokenOrigin (..), TokenSource (..))
 import LarpTools.Cpu.CoreChoice (CoreChoice (..), renderCoreChoice)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types
     ( BranchName (..)
     , HostId (..)
@@ -61,19 +62,24 @@ tests =
             text <- T.readFile "config.example.toml"
             config <- assertRight $ parseConfig text
             defaultHostId config.hosts @?= HostId "exzotik"
-            fmap (.hostId) (hostList config.hosts) @?= HostId "exzotik" :| [HostId "gtahub"]
+            fmap (.hostId) (hostList config.hosts) @?= HostId "exzotik" :| [HostId "github", HostId "gtahub"]
             exzotik <- assertRight $ selectHost Nothing config.hosts
             exzotik.hostId @?= HostId "exzotik"
             renderBaseUrl exzotik.baseUrl @?= "https://larp.exzotikfruit.com"
-            exzotik.tokenEnv @?= EnvVar "LARP_TOKEN"
-            exzotik.tokenFrom @?= FromEnv :| [FromZshrcLocal]
+            exzotik.forge @?= Forgejo
+            exzotik.tokenSource @?= FromEnvVar (EnvVar "LARP_TOKEN") (FromEnv :| [FromZshrcLocal])
             exzotik.userAgent @?= defaultUserAgent
             exzotik.spacing @?= minimumSpacing
             exzotik.repos.upstream @?= repo "larpcity/larp"
             exzotik.repos.fork @?= repo "user01/larp"
             gtahub <- assertRight $ selectHost (Just $ HostId "gtahub") config.hosts
             renderBaseUrl gtahub.baseUrl @?= "https://git.gtahub.st"
-            gtahub.tokenEnv @?= EnvVar "GTAHUB_TOKEN"
+            gtahub.tokenSource @?= FromEnvVar (EnvVar "GTAHUB_TOKEN") (FromEnv :| [FromZshrcLocal])
+            githubHost <- assertRight $ selectHost (Just $ HostId "github") config.hosts
+            githubHost.forge @?= GitHub
+            githubHost.tokenSource @?= FromGh GhAccount {hostname = "github.com", user = "lysergia25"}
+            githubHost.repos.fork @?= repo "lysergia25/larp"
+            githubHost.gitUser @?= Login "lysergia25"
             gtahub.repos.upstream @?= repo "gamingwithhomie69/larpcity"
             gtahub.repos.fork @?= repo "Lysergia/larpcity"
             exzotik.forkRemote @?= Just "exzotik"
@@ -178,6 +184,24 @@ tests =
             _ <- assertLeft $ parseConfig $ withUrl "https://forge.test/sub"
             _ <- assertRight $ parseConfig $ withUrl "http://127.0.0.1:8080"
             void (assertRight (parseConfig $ withUrl "https://forge.test/"))
+        , testCase "a host's token source is one of token-env or gh-user, gh only on github" $ do
+            -- positive controls: each source alone
+            envHost <- onlyHost minimal
+            envHost.forge @?= Forgejo
+            envHost.tokenSource @?= FromEnvVar (EnvVar "T") (FromEnv :| [])
+            ghHost <- onlyHost github
+            ghHost.forge @?= GitHub
+            ghHost.tokenSource @?= FromGh GhAccount {hostname = "forge.test", user = "me"}
+            -- both, neither, gh on a forgejo host, token-from with gh-user
+            assertLeft (parseConfig $ T.replace "gh-user = \"me\"" "gh-user = \"me\"\ntoken-env = \"T\"" github) >>= assertContains "not both" . T.unlines
+            assertLeft (parseConfig $ T.replace "gh-user = \"me\"" "" github) >>= assertContains "give token-env" . T.unlines
+            assertLeft (parseConfig $ T.replace "kind = \"github\"" "kind = \"forgejo\"" github) >>= assertContains "only a github host" . T.unlines
+            assertLeft (parseConfig $ T.replace "gh-user = \"me\"" "gh-user = \"me\"\ntoken-from = [\"env\"]" github) >>= assertContains "token-from goes with token-env" . T.unlines
+            assertLeft (parseConfig $ T.replace "gh-user = \"me\"" "gh-user = \"m e\"" github) >>= assertContains "gh-user: not a user name" . T.unlines
+            assertLeft (parseConfig $ T.replace "kind = \"github\"" "kind = \"gitlab\"" github) >>= assertContains "kind" . T.unlines
+            -- a github host may still read a variable
+            envOnGithub <- onlyHost $ T.replace "gh-user = \"me\"" "token-env = \"GH\"" github
+            envOnGithub.tokenSource @?= FromEnvVar (EnvVar "GH") (FromEnv :| [])
         , testCase "token-from refuses an empty list and unknown origins" $ do
             _ <- assertLeft $ parseConfig $ withHost "token-from = []"
             errs <- assertLeft $ parseConfig $ withHost "token-from = [\"keyring\"]"
@@ -217,6 +241,11 @@ minimal =
         , "upstream = \"o/u\""
         , "fork = \"o/f\""
         ]
+
+
+-- | 'minimal' as a GitHub host whose token gh holds.
+github :: Text
+github = T.replace "token-env = \"T\"" "kind = \"github\"\ngh-user = \"me\"" minimal
 
 
 -- | 'minimal' and a second host, @k@.

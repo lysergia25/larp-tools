@@ -1,27 +1,34 @@
 {- | Turn a reply's status, headers and body into an 'ApiFailure', or
 'Nothing' for a success. A Cloudflare challenge is checked before the
 status, since it arrives as a 403 or 503 that would otherwise read as the
-forge's own.
+forge's own; so is a rate limit, which GitHub answers with 403 or 429.
 -}
 module LarpTools.Forge.Http.Status
     ( Reply (..)
     , classify
     , isChallenge
+    , rateLimitOf
     ) where
 
 import Data.Aeson (withObject, (.:))
 import Data.Aeson.Types (parseMaybe)
 import Data.Text (Text)
+import Data.Time (UTCTime, addUTCTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Network.HTTP.Types (ResponseHeaders)
+import Text.Read (readMaybe)
 
 import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as LBS
 import Data.CaseInsensitive qualified as CI
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TE
 
 import LarpTools.Forge.Error (ApiFailure (..))
+import LarpTools.Forge.RateLimit (LimitKind (..), RateLimit (..))
 import LarpTools.Forge.Types (ApiPath, HostId)
 
 
@@ -34,11 +41,12 @@ data Reply = Reply
     deriving stock (Show)
 
 
--- | The failure a reply stands for, if any. Redirects count as failures:
--- API requests do not follow them.
-classify :: HostId -> ApiPath -> Reply -> Maybe ApiFailure
-classify host path reply
+-- | The failure a reply received at the time stands for, if any.
+-- Redirects count as failures: API requests do not follow them.
+classify :: UTCTime -> HostId -> ApiPath -> Reply -> Maybe ApiFailure
+classify now host path reply
     | isChallenge reply = Just $ ChallengeBlocked host
+    | Just limit <- rateLimitOf now reply = Just $ RateLimited path limit
     | code >= 200 && code < 300 = Nothing
     | code == 401 = Just $ Unauthorized path
     | code == 403 = Just $ Forbidden path message
@@ -70,6 +78,26 @@ isChallenge reply = mitigated || (html && markers)
         any
             (`BS.isInfixOf` LBS.toStrict reply.body)
             ["/cdn-cgi/challenge-platform/", "_cf_chl_opt"]
+
+
+-- | The rate limit a 403 or 429 received at the time reports, if it is
+-- one: @retry-after@ seconds if given; else, with
+-- @x-ratelimit-remaining: 0@, the @x-ratelimit-reset@ time; else, for a
+-- 429 or a message naming a secondary rate limit, a minute. A 403 that
+-- says none of this is the forge's own refusal.
+rateLimitOf :: UTCTime -> Reply -> Maybe RateLimit
+rateLimitOf now reply
+    | reply.status `notElem` [403, 429] = Nothing
+    | Just seconds <- number "retry-after" =
+        Just RateLimit {kind = SecondaryLimit, retryAt = addUTCTime (fromInteger seconds) now}
+    | number "x-ratelimit-remaining" == Just 0
+    , Just reset <- number "x-ratelimit-reset" =
+        Just RateLimit {kind = if secondary then SecondaryLimit else PrimaryLimit, retryAt = posixSecondsToUTCTime (fromInteger reset)}
+    | reply.status == 429 || secondary = Just RateLimit {kind = SecondaryLimit, retryAt = addUTCTime 60 now}
+    | otherwise = Nothing
+  where
+    number name = lookup name reply.headers >>= readMaybe . BC.unpack
+    secondary = "secondary rate limit" `T.isInfixOf` T.toLower (forgeMessage reply.body)
 
 
 -- | The forge's JSON error message, or the start of the body as text.

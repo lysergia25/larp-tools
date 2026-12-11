@@ -11,6 +11,7 @@ import Data.Text (Text)
 
 import Data.Text qualified as T
 
+import LarpTools.Forge.RateLimit (RateLimit, describeRateLimit)
 import LarpTools.Forge.Transport (Transport, describeTransport)
 import LarpTools.Forge.Types
     ( ApiPath
@@ -39,6 +40,14 @@ data ApiFailure
     | PagingBroken ApiPath PagingProblem
     | -- | No reply: the connection failed below HTTP.
       Network ApiPath Transport
+    | -- | GitHub refused the request for a rate limit (403 or 429).
+      RateLimited ApiPath RateLimit
+    | -- | A GraphQL answer that holds errors (with HTTP 200), their
+      -- messages.
+      GraphQLErrors ApiPath [Text]
+    | -- | The host's forge has no such operation, such as a generic
+      -- package registry on GitHub: what, and on which host.
+      Unsupported HostId Text
     deriving stock (Eq, Show)
 
 
@@ -53,6 +62,9 @@ data PagingProblem
       EmptyPageWithNext
     | -- | A next link to a page already fetched.
       RepeatedLink Text
+    | -- | A search answered @incomplete_results: true@: it timed out and
+      -- some matches may be missing.
+      SearchIncomplete
     deriving stock (Eq, Show)
 
 
@@ -74,6 +86,9 @@ describeApiFailure = \case
     Undecodable path why -> at path $ "reply did not decode: " <> T.pack why
     PagingBroken path problem -> at path $ "paging broken: " <> describePaging problem
     Network path transport -> at path $ describeTransport transport
+    RateLimited path limit -> at path $ describeRateLimit limit
+    GraphQLErrors path messages -> at path $ "GraphQL errors: " <> T.intercalate "; " messages
+    Unsupported host what -> "host " <> host.unHostId <> ": " <> what
   where
     at path msg = renderApiPath path <> ": " <> msg
     describePaging = \case
@@ -82,5 +97,6 @@ describeApiFailure = \case
         ForeignLink link -> "next link leaves the API: " <> link
         EmptyPageWithNext -> "an empty page links to another"
         RepeatedLink link -> "next link repeats a page: " <> link
+        SearchIncomplete -> "the search timed out (incomplete_results); try again"
     tshow :: (Show a) => a -> Text
     tshow = T.pack . show

@@ -25,9 +25,10 @@ import Console.LarpTools.Stack (clientFor, hostToken, runForge)
 import LarpTools.Archive (runArchiveProcess)
 import LarpTools.Cli.Types (Common, PublishOptions (..))
 import LarpTools.Config (Config (..), HostConfig (..), PublishConfig (..), Repos (..))
-import LarpTools.Config.Token (gitAuth)
+import LarpTools.Config.Token (gitAuth, sourceVariables)
 import LarpTools.Forge.Effect.PackageWrites (PackageWrites, runPackageWritesHttp, runPackageWritesRefused)
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites, runReleaseWritesHttp, runReleaseWritesRefused)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types (HostId (..), Login (..), renderBaseUrl)
 import LarpTools.Log (Log)
 import LarpTools.Publish (PublishFlags (..), PublishInput (..), PublishSettings (..), describePublishError, publishExitCode, runPublish)
@@ -58,7 +59,10 @@ run common options = do
                 , agent = host.userAgent
                 , gitUser = host.gitUser
                 , forkRemote = remote
-                , pushAuth = gitAuth web host.gitUser.unLogin <$> token
+                , pushAuth = case host.forge of
+                    Forgejo -> gitAuth web host.gitUser.unLogin <$> token
+                    -- Pushes to GitHub go over ssh; the token never reaches git.
+                    GitHub -> Nothing
                 , repo = pc.checkout
                 , out
                 , listFile = maybe pc.playList (cwd </>) options.list
@@ -97,8 +101,8 @@ run common options = do
     (printed, failure) <-
         runForge setting.verbosity host client
             . runArchiveProcess
-            . runRepoWritesProcess pushes pc.checkout [host.tokenEnv]
-            . runRepoProcess pc.checkout [host.tokenEnv]
+            . runRepoWritesProcess pushes pc.checkout (sourceVariables host.tokenSource)
+            . runRepoProcess pc.checkout (sourceVariables host.tokenSource)
             . releaseWrites
             . packageWrites
             $ runPublish input

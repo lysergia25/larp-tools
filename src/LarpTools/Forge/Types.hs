@@ -9,6 +9,7 @@ module LarpTools.Forge.Types
     , BaseUrl
     , mkBaseUrl
     , baseUri
+    , baseHost
     , renderBaseUrl
     , UserAgent
     , mkUserAgent
@@ -44,9 +45,13 @@ module LarpTools.Forge.Types
       -- * API requests
     , HttpMethod (..)
     , ApiPath
+    , ApiRoot (..)
     , apiPath
     , packagesPath
-    , apiPathSegments
+    , uploadsPath
+    , graphqlPath
+    , apiPathRoot
+    , apiPathPieces
     , renderApiPath
     ) where
 
@@ -66,8 +71,9 @@ newtype HostId = HostId {unHostId :: Text}
     deriving stock (Eq, Show)
 
 
--- | A forge's web root, such as @https://larp.exzotikfruit.com@. Its API is
--- under @/api/v1@ and its repositories under @/owner/name.git@.
+-- | A forge's web root, such as @https://larp.exzotikfruit.com@ or
+-- @https://github.com@. Its repositories are under @/owner/name.git@; where
+-- its API is depends on the forge ("LarpTools.Forge.Http").
 newtype BaseUrl = BaseUrl URI
     deriving stock (Eq, Show)
 
@@ -98,6 +104,11 @@ mkBaseUrl raw = do
 -- | The URL as a 'URI', for building requests under it.
 baseUri :: BaseUrl -> URI
 baseUri (BaseUrl uri) = uri
+
+
+-- | The URL's host name, such as @github.com@.
+baseHost :: BaseUrl -> Text
+baseHost (BaseUrl uri) = either (const "") (URI.unRText . URI.authHost) $ URI.uriAuthority uri
 
 
 -- | The URL as configured.
@@ -272,25 +283,30 @@ data HttpMethod
     deriving stock (Eq, Show, Bounded, Enum)
 
 
--- | A path on the forge, as segments: under the API root (@/api/v1@), or
--- under the package registry's (@/api/packages@), where package files are
--- uploaded and downloaded. It holds no host, query or credentials, so it
--- is safe in logs and errors.
+-- | A path on the forge, as segments under one of its API roots. It holds
+-- no host, query or credentials, so it is safe in logs and errors; the
+-- client resolves the root for the host's forge.
 data ApiPath = ApiPath ApiRoot [Text]
     deriving stock (Eq, Show)
 
 
 -- | Which root a path is under.
 data ApiRoot
-    = V1Root
-    | PackagesRoot
-    deriving stock (Eq, Show)
+    = -- | The REST API: @/api/v1@ on Forgejo, @api.github.com@ on GitHub.
+      RestRoot
+    | -- | Forgejo's package registry, @/api/packages@.
+      PackagesRoot
+    | -- | GitHub's upload host, @uploads.github.com@ (release assets).
+      UploadsRoot
+    | -- | GitHub's GraphQL endpoint, @api.github.com/graphql@.
+      GraphQLRoot
+    deriving stock (Eq, Show, Bounded, Enum)
 
 
--- | A path under @/api/v1@ from its segments, such as
+-- | A path under the REST API from its segments, such as
 -- @["repos", "larpcity", "larp"]@.
 apiPath :: [Text] -> ApiPath
-apiPath = ApiPath V1Root
+apiPath = ApiPath RestRoot
 
 
 -- | A path under @/api/packages@ from its segments, such as
@@ -299,20 +315,35 @@ packagesPath :: [Text] -> ApiPath
 packagesPath = ApiPath PackagesRoot
 
 
--- | Every segment from the host's root, for building a request.
-apiPathSegments :: ApiPath -> [Text]
-apiPathSegments (ApiPath root segments) = rootSegments root <> segments
-  where
-    rootSegments = \case
-        V1Root -> ["api", "v1"]
-        PackagesRoot -> ["api", "packages"]
+-- | A path on GitHub's upload host, such as
+-- @["repos", "owner", "name", "releases", "1", "assets"]@.
+uploadsPath :: [Text] -> ApiPath
+uploadsPath = ApiPath UploadsRoot
 
 
--- | @/repos/larpcity/larp@ for a path under the API root;
--- @/api/packages/...@ for one under the registry's.
+-- | GitHub's GraphQL endpoint.
+graphqlPath :: ApiPath
+graphqlPath = ApiPath GraphQLRoot []
+
+
+-- | The root a path is under.
+apiPathRoot :: ApiPath -> ApiRoot
+apiPathRoot (ApiPath root _) = root
+
+
+-- | The path's segments below its root.
+apiPathPieces :: ApiPath -> [Text]
+apiPathPieces (ApiPath _ segments) = segments
+
+
+-- | @/repos/larpcity/larp@ for a path under the REST API;
+-- @/api/packages/...@ under the registry's root, @uploads:/repos/...@ on
+-- the upload host, @/graphql@ for GraphQL.
 renderApiPath :: ApiPath -> Text
-renderApiPath (ApiPath root segments) = T.concat $ map ("/" <>) $ prefix <> segments
+renderApiPath (ApiPath root segments) = prefix <> T.concat (map ("/" <>) segments)
   where
     prefix = case root of
-        V1Root -> []
-        PackagesRoot -> ["api", "packages"]
+        RestRoot -> ""
+        PackagesRoot -> "/api/packages"
+        UploadsRoot -> "uploads:"
+        GraphQLRoot -> "/graphql"

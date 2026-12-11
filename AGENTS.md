@@ -1,7 +1,8 @@
 # larp-tools
 
-Tooling for working on larp: a Haskell client for the Forgejo host that
-serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
+Tooling for working on larp: a Haskell client for the forges that serve
+larp (Forgejo and GitHub), and the Rust A/B tools (`rust/`). Nix builds
+and checks both.
 
 - Repository: this checkout; remote `origin` is
   `https://larp.exzotikfruit.com/user01/larp-tools.git` (Forgejo).
@@ -9,17 +10,24 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
   `default-host`; `--host ID` picks another for one run. Today `exzotik`
   (`https://larp.exzotikfruit.com`: upstream `larpcity/larp`, the owner's
   fork `user01/larp`) is the default, and `gtahub` (`https://git.gtahub.st`:
-  upstream `gamingwithhomie69/larpcity`, fork `Lysergia/larpcity`) is the
-  other. API under `/api/v1` on each.
+  upstream `gamingwithhomie69/larpcity`, fork `Lysergia/larpcity`) is another;
+  the API is under `/api/v1` on each. `github` (`kind = "github"`,
+  `https://github.com`: upstream `larpcity/larp`, fork `lysergia25/larp`)
+  is a GitHub host: API at `https://api.github.com`, the token from gh.
 - `README.md` is for people installing and running the tool; keep its
   command list and install steps current too.
 - Keep this file current in the same commit as any change it describes.
 
 ## Rules
 
-- The token is never shown. It lives in an environment variable named by
-  the config (`LARP_TOKEN`), never in the config, argv, a log, an error or
-  test output. In code it exists only as `Token`
+- The token is never shown. It comes from one source per host
+  (`TokenSource`, `LarpTools.Config.Token`): an environment variable
+  named by the config (`token-env`, such as `LARP_TOKEN`), or on a GitHub
+  host the GitHub CLI's stored login (`gh-user`: `gh auth token --hostname
+  H --user U`, an argv, no shell, no prompt, no `GH_TOKEN`, once per
+  command); never in the config, argv, a log, an error or test output.
+  When gh is missing or not logged in, the command stops naming `gh auth
+  login`. In code the token exists only as `Token`
   (`LarpTools.Config.Token`), which has no `Show`, `Eq` or JSON instance;
   its uses are `authorization`, a header req redacts when a request is
   shown, and `gitAuth`, the push's `http.<forge>/.extraHeader`, which
@@ -29,14 +37,23 @@ serves larp, and the Rust A/B tools (`rust/`). Nix builds and checks both.
   Cloudflare in front of the host challenges curl's default agent, no
   agent, and browser agents (`cf-mitigated: challenge`, HTTP 403). Never
   send a browser-like agent; config validation refuses one.
-- Forgejo only: one host per run, one `ForgeNumber`. No GitHub API.
-  gtahub renumbered imported pull requests and issues from GitHub's #4065
+- Two forges, chosen per host by `kind` (`LarpTools.Forge.Kind`:
+  `forgejo`, the default, or `github`); one host per run, one
+  `ForgeNumber`. Each effect has an interpreter per forge, and the client
+  knows the forge's roots, auth scheme (`token` or `Bearer`), headers and
+  paging. Git pushes to GitHub go over ssh (the host's `fork-remote`); the
+  token never reaches git there. If a month passes with no write to a
+  Forgejo host, the Forgejo interpreters are deleted (the owner's
+  tripwire, 2026-12-11). gtahub renumbered imported pull requests and issues from GitHub's #4065
   on by +1 (exzotik keeps GitHub's numbers): a host's `number-shift`
   (`LarpTools.Publish.Numbers`) says so, and `toForge` is the one place an
   imported number (a local `upstream-pr/N` ref, a `harden-N` branch, the
   switches file, `#N` in imported text) becomes the host's.
 - Writes to the forge (POST, PATCH, PUT, DELETE) need the owner's go. Live
-  checks are GETs, few, spaced at least 0.3 s apart.
+  checks are GETs, few, spaced at least 0.3 s apart (on GitHub a write
+  waits at least a second after the previous request, as GitHub's best
+  practices ask). Live write checks on GitHub go to
+  `lysergia25/larp-tools` only, and are cleaned up.
 - The CLI is one typed definition per command; no parallel untyped
   records. The command line's types (`Invocation`: the shared options in
   one `Common` record, and the `Command`) are `LarpTools.Cli.Types`.
@@ -206,20 +223,32 @@ what checks it:
   (`LarpTools.Archive`: zip and unzip); these have no fake, and their
   tests run the real programs on scratch repositories and folders.
 - `LarpTools.Forge.Http` makes every request: a GET (or a write: POST,
-  PATCH, DELETE, a multipart upload) under `/api/v1`, or a file PUT
-  under the registry's `/api/packages` (`putFile`), spaced by an
-  injected `Clock`, no redirect followed, every reply classified by
+  PATCH, PUT, DELETE, a multipart or raw upload, a GraphQL mutation)
+  under one of the forge's roots (`rootsFor`: Forgejo's `/api/v1` and
+  `/api/packages`; GitHub's `api.github.com`, `uploads.github.com` and
+  `/graphql`, or GitHub Enterprise's `/api/v3` layout on another host,
+  which the tests use), with the forge's `Accept` (and on GitHub
+  `X-GitHub-Api-Version: 2022-11-28`), spaced by an injected `Clock`
+  (`requestSpacing`), no redirect followed, every reply classified by
   `LarpTools.Forge.Http.Status.classify` before decoding. `download` is
   the other kind: a public URL with the User-Agent and the spacing but no
   token, following up to five redirects, each to an https URL (loopback
   http for tests); its log event drops the query (a storage host's
   redirect may carry a signature there).
   Listings follow `Link: rel="next"` only under the API root and check the
-  count against `x-total-count`; the verdict per page is the pure
+  count against the stated total (`x-total-count` on Forgejo, a search's
+  `total_count` on GitHub, whose listings state none; a search that timed
+  out is refused); Forgejo pages by `limit`/`page` (50), GitHub by
+  `per_page` (100). The verdict per page is the pure
   `LarpTools.Forge.Http.Paging.pageStep`, and request spacing the pure
   `nextStart`. `LarpTools.Forge.Http.Retry` decides
   retries: reads only, gateway errors and broken connections, never a
-  challenge.
+  challenge. GitHub's rate limits (`LarpTools.Forge.RateLimit`; a 403 or
+  429 with `retry-after`, or `x-ratelimit-remaining: 0` and
+  `x-ratelimit-reset`, or a bare 429: a minute) are `RateLimited`; a read
+  is retried after the stated wait (doubling, twice at most) only when
+  the wait is at most two minutes (`rateLimitRetry`), else it fails
+  naming when to try again; a write never is (`NotWritten`).
 - `LarpTools.Forge.Wire` decodes JSON into the closed types of
   `LarpTools.Forge.Pull`, `.Review`, `.Issue`, `.Timeline`, `.Release` and
   `.Types`. Timeline types come from Forgejo's own list (`commentStrings`
@@ -824,8 +853,12 @@ cabal data file
   validating constructors (`mkUserAgent`; `mkBaseUrl`, https or a loopback
   host; `mkSha`, full ids only; `parseRepoRef`; `spacing-ms`, at least
   300).
-- `ApiPath` holds path segments only, under the API root or the package
-  registry's (`apiPath`, `packagesPath`): no host, query or credentials,
+- `TokenSource` is one of `FromEnvVar` (a variable and where to look) or
+  `FromGh` (gh's account); the parser refuses both, neither, `gh-user`
+  on a Forgejo host and `token-from` with `gh-user`.
+- `ApiPath` holds path segments only, under one of the forge's roots
+  (`apiPath`, `packagesPath`, `uploadsPath`, `graphqlPath`; the client
+  resolves the root for the host's forge): no host, query or credentials,
   so it is safe in logs and errors. `LogEvent` holds paths, counts and durations
   only, and download URLs without their query.
 - `NewPull` has no draft field: a draft is its title

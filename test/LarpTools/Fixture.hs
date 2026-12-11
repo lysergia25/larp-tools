@@ -10,6 +10,8 @@ module LarpTools.Fixture
     , withFixtureOwnPort
     , testClient
     , testClientWith
+    , testClientOf
+    , fakeClock
     , testToken
     , testTokenText
     , jsonReply
@@ -21,7 +23,7 @@ import Control.Retry (constantDelay, limitRetries)
 import Data.ByteString (ByteString)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text (Text)
-import Data.Time (NominalDiffTime)
+import Data.Time (NominalDiffTime, UTCTime (..), addUTCTime, fromGregorian)
 import Network.HTTP.Types (Header, Method, ResponseHeaders, Status, hContentType)
 import Network.Wai (Application, Response, pathInfo, rawQueryString, requestHeaders, requestMethod, responseLBS, strictRequestBody)
 import Network.Wai.Handler.Warp (testWithApplication)
@@ -32,7 +34,8 @@ import Data.Text.Encoding qualified as TE
 
 import LarpTools.Config (defaultUserAgent)
 import LarpTools.Config.Token (Token, tokenFromBytes)
-import LarpTools.Forge.Http (Client, ClientSettings (..), Clock, newClient, systemClock)
+import LarpTools.Forge.Http (Client, ClientSettings (..), Clock (..), newClient, systemClock)
+import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Types (HostId (..), mkBaseUrl)
 
 
@@ -102,7 +105,14 @@ testClient port token = testClientWith port token 0 systemClock
 
 -- | 'testClient' with a spacing and a clock.
 testClientWith :: Int -> Maybe Token -> NominalDiffTime -> Clock -> IO Client
-testClientWith port token spacing clock = do
+testClientWith = testClientOf Forgejo
+
+
+-- | A client of a forge for a fixture's port. A GitHub client's roots on
+-- the loopback host are GitHub Enterprise's (@/api/v3@, @/api/uploads@,
+-- @/api/graphql@).
+testClientOf :: ForgeKind -> Int -> Maybe Token -> NominalDiffTime -> Clock -> IO Client
+testClientOf forge port token spacing clock = do
     baseUrl <-
         either (fail . T.unpack) pure $
             mkBaseUrl $
@@ -110,6 +120,7 @@ testClientWith port token spacing clock = do
     newClient
         ClientSettings
             { hostId = HostId "fixture"
+            , forge
             , baseUrl
             , userAgent = defaultUserAgent
             , token
@@ -117,6 +128,22 @@ testClientWith port token spacing clock = do
             , clock
             , retryPolicy = constantDelay 0 <> limitRetries 2
             }
+
+
+-- | A clock that never waits: 'sleep' moves its time on and records how
+-- long it was asked to wait.
+fakeClock :: IO (Clock, IO [NominalDiffTime])
+fakeClock = do
+    time <- newTVarIO $ UTCTime (fromGregorian 2026 1 1) 0
+    sleeps <- newTVarIO []
+    let clock =
+            Clock
+                { now = readTVarIO time
+                , sleep = \d -> atomically $ do
+                    modifyTVar' time (addUTCTime d)
+                    modifyTVar' sleeps (d :)
+                }
+    pure (clock, reverse <$> readTVarIO sleeps)
 
 
 -- | A reply with a JSON content type.

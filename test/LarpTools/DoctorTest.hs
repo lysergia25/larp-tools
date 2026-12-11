@@ -15,7 +15,7 @@ import Data.Text qualified as T
 
 import LarpTools.Assert (assertContains, assertRight)
 import LarpTools.Config (Config (..), HostConfig (..), Repos (..), parseConfig, selectHost)
-import LarpTools.Config.Token (EnvVar (..), TokenError (..), TokenOrigin (..))
+import LarpTools.Config.Token (EnvVar (..), TokenError (..), TokenFound (..), TokenOrigin (..))
 import LarpTools.Doctor
     ( Check (..)
     , DoctorInput (..)
@@ -87,7 +87,7 @@ tests =
             map (isPass . (.outcome)) (checks report) @?= [True, True, False, True, True, True]
         ]
   where
-    found = TokenFound FromEnv
+    found = TokenFound $ FoundInEnv (EnvVar "T") FromEnv
     isPass = \case
         Pass _ -> True
         _ -> False

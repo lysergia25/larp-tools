@@ -26,7 +26,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 
 import LarpTools.Config (HostConfig (..), Repos (..))
-import LarpTools.Config.Token (EnvVar (..), TokenError, TokenOrigin, describeTokenError, renderTokenOrigin)
+import LarpTools.Config.Token (TokenError, TokenFound, describeTokenError, describeTokenFound)
 import LarpTools.Forge.Effect.Server (Server, getCurrentUser, getServerVersion)
 import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
 import LarpTools.Forge.Types
@@ -54,7 +54,7 @@ data DoctorInput = DoctorInput
 
 -- | Whether a token was found; the token itself is never part of a report.
 data TokenStatus
-    = TokenFound TokenOrigin
+    = TokenFound TokenFound
     | TokenMissing (NonEmpty TokenError)
     deriving stock (Eq, Show)
 
@@ -127,8 +127,7 @@ checks report =
                 <> ", user agent "
                 <> renderUserAgent host.userAgent
     , Check "token" $ case report.input.token of
-        TokenFound origin ->
-            Pass $ host.tokenEnv.unEnvVar <> " found (" <> renderTokenOrigin origin <> "; not shown)"
+        TokenFound found -> Pass $ describeTokenFound found
         TokenMissing errs -> Fail $ T.intercalate "; " $ map describeTokenError $ NE.toList errs
     , Check "git" $ case report.git of
         Right sha -> Pass $ renderRepoRef host.repos.fork <> " HEAD " <> renderSha sha

@@ -47,6 +47,8 @@ data LogEvent
       Spaced NominalDiffTime
     | -- | A request was retried this many times before its final answer.
       Retried ApiPath Int
+    | -- | A read hit GitHub's rate limit and waits this long to try again.
+      RateLimitWait ApiPath NominalDiffTime
     | -- | A download (no token) is about to go out, to this URL: the
       -- asset's public address, or where its host redirected.
       DownloadSent Text
@@ -81,6 +83,7 @@ renderLogEvent =
         NullsSkipped path count -> renderApiPath path <> ": skipped " <> tshow count <> " null entries"
         Spaced wait -> "waited " <> tshow wait <> " between requests"
         Retried path count -> renderApiPath path <> ": retried " <> tshow count <> " times"
+        RateLimitWait path wait -> renderApiPath path <> ": rate limited; waiting " <> tshow wait <> " to try again"
         DownloadSent url -> "download " <> url
   where
     methodName = \case

@@ -7,13 +7,22 @@ default-host = "exzotik"
 # One table per forge host; the table's name is the host's id, which
 # --host and error messages use.
 [hosts.exzotik]
-# The forge's web root: https, no path. The API is <url>/api/v1.
+# Optional. The forge the host runs: "forgejo" (the default) or "github".
+# kind = "forgejo"
+# The forge's web root: https, no path. On Forgejo the API is
+# <url>/api/v1; on https://github.com it is https://api.github.com.
 url = "https://larp.exzotikfruit.com"
-# The variable that holds the API token. The token never goes in this file.
+# Where the API token comes from, one of two ways; it never goes in this
+# file. The variable that holds it:
 token-env = "LARP_TOKEN"
 # Where to look for that variable, in order: this process's environment
 # ("env"), then what ~/.zshrc.local exports ("zshrc-local").
 token-from = ["env", "zshrc-local"]
+# Or, on a github host instead of token-env: the account whose token the
+# GitHub CLI holds (`gh auth token --hostname <url's host> --user
+# <gh-user>`, run once per command, never with a prompt; log in first with
+# `gh auth login`).
+# gh-user = "lysergia25"
 # Optional. Must be larp-tools/<version>; the default is this build's version.
 # user-agent = "larp-tools/0.1.0"
 # Optional. The least time between two requests, in ms; at least 300.
@@ -47,6 +56,18 @@ number-shift = { from = 4065, by = 1 }
 [hosts.gtahub.repos]
 upstream = "gamingwithhomie69/larpcity"
 fork = "Lysergia/larpcity"
+
+# A GitHub host: the token from gh, pushes over ssh (fork-remote is an ssh
+# remote; the token never reaches git), test builds as pre-releases.
+[hosts.github]
+kind = "github"
+url = "https://github.com"
+gh-user = "lysergia25"
+fork-remote = "github"
+
+[hosts.github.repos]
+upstream = "larpcity/larp"
+fork = "lysergia25/larp"
 
 # Needed by `review post`, `pr open`, `comment` and `review dismiss`, which
 # refuse to run without it. Text that must never appear in what they post

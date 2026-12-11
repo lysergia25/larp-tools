@@ -1,4 +1,4 @@
-{- | The tool's configuration: the Forgejo hosts, each with the two
+{- | The tool's configuration: the forge hosts (Forgejo or GitHub), each with the two
 repositories the work concerns there, and which host a run uses by
 default; read from a TOML file. Every value is validated as it is read,
 and unknown keys are refused, so a typo fails at start rather than
@@ -61,8 +61,9 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
-import LarpTools.Config.Token (EnvVar (..), TokenOrigin (..))
+import LarpTools.Config.Token (EnvVar (..), GhAccount (..), TokenOrigin (..), TokenSource (..))
 import LarpTools.Cpu.CoreChoice (CoreChoice (..), parseCoreChoice)
+import LarpTools.Forge.Kind (ForgeKind (..), parseForgeKind)
 import LarpTools.Forge.Types
     ( BaseUrl
     , BranchName (..)
@@ -71,6 +72,7 @@ import LarpTools.Forge.Types
     , Owner (..)
     , RepoRef (..)
     , UserAgent
+    , baseHost
     , mkBaseUrl
     , mkUserAgent
     , parseRepoRef
@@ -204,12 +206,12 @@ knownIds byId = "known hosts: " <> T.intercalate ", " (Map.keys byId)
 data HostConfig = HostConfig
     { hostId :: HostId
     -- ^ The table's key; error messages use it.
+    , forge :: ForgeKind
+    -- ^ The software the host runs (@kind@; Forgejo by default).
     , baseUrl :: BaseUrl
-    , tokenEnv :: EnvVar
-    -- ^ The variable that holds the token; the token itself is never in
-    -- the file.
-    , tokenFrom :: NonEmpty TokenOrigin
-    -- ^ Where to look for that variable, in order.
+    , tokenSource :: TokenSource
+    -- ^ Where the token comes from (@token-env@ and @token-from@, or
+    -- @gh-user@); the token itself is never in the file.
     , userAgent :: UserAgent
     , spacing :: Spacing
     , repos :: Repos
@@ -366,7 +368,7 @@ publishTable = do
     switches <- reqKeyOf "switches" path
     playedInstall <- optKeyOf "played-install" path
     out <- optKeyOf "out" path
-    branchOwner <- reqKeyOf "branch-owner" $ validated mkLoginText
+    branchOwner <- reqKeyOf "branch-owner" $ validated (mkLoginText "branch-owner")
     playBranch <- maybe (BranchName $ branchOwner <> "/play") BranchName <$> optKeyOf "play-branch" (validated nonEmpty)
     raw <- fromMaybe [] <$> optKey "public-text-terms"
     publicTextTerms <- either (fail . T.unpack) pure $ traverse mkTerm raw
@@ -426,15 +428,36 @@ legacyHostTable repos = do
 -- | The keys every host table has.
 hostFields :: HostId -> Repos -> ParseTable l HostConfig
 hostFields hostId repos = do
+    forge <- fromMaybe Forgejo <$> optKeyOf "kind" (validated parseForgeKind)
     baseUrl <- reqKeyOf "url" $ validated mkBaseUrl
-    tokenEnv <- EnvVar <$> reqKey "token-env"
-    tokenFrom <- fromMaybe (FromEnv :| []) <$> optKeyOf "token-from" tokenOrigins
+    tokenEnv <- optKey "token-env"
+    tokenFrom <- optKeyOf "token-from" tokenOrigins
+    ghUser <- optKeyOf "gh-user" $ validated $ mkLoginText "gh-user"
+    tokenSource <-
+        either (fail . T.unpack) pure $
+            tokenSourceOf forge (baseHost baseUrl) tokenEnv tokenFrom ghUser
     userAgent <- fromMaybe defaultUserAgent <$> optKeyOf "user-agent" (validated mkUserAgent)
     spacing <- fromMaybe minimumSpacing <$> optKeyOf "spacing-ms" spacingFromMs
-    gitUser <- maybe (Login repos.fork.owner.unOwner) Login <$> optKeyOf "git-user" (validated mkLoginText)
+    gitUser <- maybe (Login repos.fork.owner.unOwner) Login <$> optKeyOf "git-user" (validated (mkLoginText "git-user"))
     forkRemote <- optKeyOf "fork-remote" $ validated $ \r -> if T.null r || T.any (== ' ') r then Left ("fork-remote: not a remote name: " <> r) else Right r
     numberShift <- fromMaybe noShift <$> optKeyOf "number-shift" (parseTableFromValue shiftTable)
-    pure HostConfig {hostId, baseUrl, tokenEnv, tokenFrom, userAgent, spacing, repos, gitUser, forkRemote, numberShift}
+    pure HostConfig {hostId, forge, baseUrl, tokenSource, userAgent, spacing, repos, gitUser, forkRemote, numberShift}
+
+
+-- | The host's one token source, from the keys given: @token-env@ (with
+-- @token-from@, by default this process's environment), or @gh-user@ on a
+-- GitHub host (gh holds only GitHub logins); never both, never neither.
+tokenSourceOf :: ForgeKind -> Text -> Maybe Text -> Maybe (NonEmpty TokenOrigin) -> Maybe Text -> Either Text TokenSource
+tokenSourceOf forge hostname tokenEnv tokenFrom ghUser = case (tokenEnv, ghUser) of
+    (Just _, Just _) -> Left "give token-env or gh-user, not both"
+    (Nothing, Nothing) -> Left "give token-env (the token's variable) or, on a github host, gh-user"
+    (Just var, Nothing)
+        | T.null var -> Left "token-env: give a variable name, not an empty one"
+        | otherwise -> Right $ FromEnvVar (EnvVar var) (fromMaybe (FromEnv :| []) tokenFrom)
+    (Nothing, Just user)
+        | forge /= GitHub -> Left "gh-user: only a github host takes its token from gh; give token-env"
+        | Just _ <- tokenFrom -> Left "token-from goes with token-env; gh-user reads gh's own login"
+        | otherwise -> Right $ FromGh GhAccount {hostname, user}
 
 
 -- | @number-shift = { from = N, by = M }@: imported numbers from N on are
@@ -480,10 +503,10 @@ reposTable = do
 
 
 -- | A login as the forge spells them: letters, digits, @-@, @_@ and @.@.
-mkLoginText :: Text -> Either Text Text
-mkLoginText raw
+mkLoginText :: Text -> Text -> Either Text Text
+mkLoginText key raw
     | not (T.null raw) && T.all (\c -> isAsciiUpper c || isAsciiLower c || isDigit c || c `elem` ['-', '_', '.']) raw = Right raw
-    | otherwise = Left $ "git-user: not a user name: " <> raw
+    | otherwise = Left $ key <> ": not a user name: " <> raw
 
 
 -- | A text value through a validating constructor.

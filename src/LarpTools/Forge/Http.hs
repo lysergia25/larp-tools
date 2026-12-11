@@ -1,11 +1,16 @@
 {- | The one place requests to the forge are made, with req. Every API
-request (a GET, or for a write a POST, PATCH, DELETE or file upload) goes
-under the API root, carries the configured User-Agent and, when there is
-one, the token (redacted from anything shown); keeps its distance from the
-previous request; follows no redirect; and has its reply classified by
-"LarpTools.Forge.Http.Status" before anything decodes it. Listings follow
-@Link: rel="next"@ only within the API root and check the entries against
-@x-total-count@. Only reads are retried.
+request (a GET, or for a write a POST, PATCH, PUT, DELETE or file upload)
+goes under one of the forge's API roots ('rootsFor': Forgejo's
+@/api/v1@, GitHub's @api.github.com@ and its upload host), carries the
+configured User-Agent and, when there is one, the token (redacted from
+anything shown) in the forge's scheme; keeps its distance from the
+previous request (on GitHub at least a second before a write, as its
+best practices ask); follows no redirect; and has its reply classified
+by "LarpTools.Forge.Http.Status" before anything decodes it. Listings
+follow @Link: rel="next"@ only within the API root and check the entries
+against the total the forge states (@x-total-count@ on Forgejo, a
+search's @total_count@ on GitHub). Only reads are retried: after a
+gateway error, a broken connection, or a short rate limit.
 
 Downloads ('download') are the other kind of request: a public URL, such
 as a release asset's, fetched with the User-Agent and the same spacing but
@@ -20,17 +25,25 @@ module LarpTools.Forge.Http
     , systemClock
     , newClient
     , clientHostId
+    , clientForge
+    , Roots (..)
+    , rootsFor
+    , requestSpacing
 
       -- * Requests
     , Query
     , getOne
     , getPages
     , getText
+    , getSearchPages
     , postOne
     , patchOne
+    , putOne
     , deleteOne
     , uploadOne
+    , uploadRaw
     , putFile
+    , postGraphQL
     , timeParam
     , nextStart
     , pageSize
@@ -48,14 +61,16 @@ module LarpTools.Forge.Http
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
 import Control.Exception (IOException, try)
-import Control.Monad (void, when)
+import Control.Monad (void, when, (>=>))
 import Control.Retry (RetryPolicyM (..), getRetryPolicyM)
-import Data.Aeson (Value (..))
+import Data.Aeson (Value (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
+import Data.Either (fromRight)
+import Data.Foldable (toList)
 import Data.Functor ((<&>))
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Effectful (Eff, IOE, liftIO, (:>))
@@ -100,19 +115,25 @@ import Text.URI qualified as URI
 
 import LarpTools.Config.Token (Token, authorization)
 import LarpTools.Forge.Error (ApiFailure (..))
-import LarpTools.Forge.Http.Paging (Page (..), PageStep (..), decodePage, pageStep)
+import LarpTools.Forge.Http.Paging (Page (..), PageStep (..), decodePage, decodeSearchPage, pageStep)
 import LarpTools.Forge.Http.Retry (retryException, retryReply)
 import LarpTools.Forge.Http.Status (Reply (..), classify, isChallenge)
 import LarpTools.Forge.Http.Transport (transportOf, transportOfHttp)
+import LarpTools.Forge.Kind (ForgeKind (..))
+import LarpTools.Forge.RateLimit (rateLimitRetry)
 import LarpTools.Forge.Transport (Transport, describeTransport)
 import LarpTools.Forge.Types
     ( ApiPath
+    , ApiRoot (..)
     , BaseUrl
     , HostId
     , HttpMethod (..)
     , UserAgent
-    , apiPathSegments
+    , apiPathPieces
+    , apiPathRoot
+    , baseHost
     , baseUri
+    , graphqlPath
     , renderTimestamp
     , renderUserAgent
     )
@@ -123,6 +144,7 @@ import LarpTools.Log (Log, LogEvent (..), logEvent)
 -- | What a client needs; build one with 'newClient'.
 data ClientSettings = ClientSettings
     { hostId :: HostId
+    , forge :: ForgeKind
     , baseUrl :: BaseUrl
     , userAgent :: UserAgent
     , token :: Maybe Token
@@ -154,7 +176,7 @@ systemClock =
 -- | A configured client and the time its next request may start.
 data Client = Client
     { settings :: ClientSettings
-    , apiRoot :: URI
+    , roots :: Roots
     , nextSlot :: TVar (Maybe UTCTime)
     }
 
@@ -163,12 +185,71 @@ data Client = Client
 newClient :: ClientSettings -> IO Client
 newClient settings = do
     nextSlot <- newTVarIO Nothing
-    pure Client {settings, apiRoot = apiRootOf settings.baseUrl, nextSlot}
+    pure Client {settings, roots = rootsFor settings.forge settings.baseUrl, nextSlot}
 
 
 -- | The host the client talks to, for error messages.
 clientHostId :: Client -> HostId
 clientHostId client = client.settings.hostId
+
+
+-- | The forge the client talks to; each effect's interpreter picks its
+-- requests by it.
+clientForge :: Client -> ForgeKind
+clientForge client = client.settings.forge
+
+
+-- | Where each 'ApiRoot' is on a host.
+data Roots = Roots
+    { rest :: URI
+    , packages :: URI
+    , uploads :: URI
+    , graphql :: URI
+    }
+    deriving stock (Eq, Show)
+
+
+-- | A host's API roots. Forgejo: @<url>/api/v1@ and @<url>/api/packages@
+-- (uploads go to the REST root; there is no GraphQL). GitHub:
+-- @https://api.github.com@, @https://uploads.github.com@ and
+-- @https://api.github.com/graphql@ for @github.com@; any other host is
+-- laid out as GitHub Enterprise Server is (@<url>/api/v3@,
+-- @<url>/api/uploads@, @<url>/api/graphql@), which the tests' local
+-- server uses.
+rootsFor :: ForgeKind -> BaseUrl -> Roots
+rootsFor kind base = case kind of
+    Forgejo ->
+        let rest = under base ["api", "v1"]
+         in Roots {rest, packages = under base ["api", "packages"], uploads = rest, graphql = rest}
+    GitHub
+        | baseHost base == "github.com" ->
+            Roots
+                { rest = onHost "api.github.com" []
+                , packages = onHost "api.github.com" []
+                , uploads = onHost "uploads.github.com" []
+                , graphql = onHost "api.github.com" ["graphql"]
+                }
+        | otherwise ->
+            let rest = under base ["api", "v3"]
+             in Roots {rest, packages = rest, uploads = under base ["api", "uploads"], graphql = under base ["api", "graphql"]}
+  where
+    under b segments = (baseUri b) {URI.uriPath = path segments}
+    onHost host segments =
+        (baseUri base)
+            { URI.uriAuthority = Right $ URI.Authority {URI.authUserInfo = Nothing, URI.authHost = either (error . show) id (URI.mkHost host), URI.authPort = Nothing}
+            , URI.uriPath = path segments
+            }
+    path segments = (False,) <$> NE.nonEmpty (map piece segments)
+
+
+-- | The least time between the start of the previous request and this
+-- one: the configured spacing, and on GitHub at least a second before a
+-- write ("Best practices for using the REST API": wait at least a second
+-- between mutative requests).
+requestSpacing :: ForgeKind -> HttpMethod -> NominalDiffTime -> NominalDiffTime
+requestSpacing kind method spacing = case (kind, method) of
+    (GitHub, m) | m /= HttpGet -> max 1 spacing
+    _ -> spacing
 
 
 -- | Query parameters, as name and value.
@@ -188,16 +269,18 @@ getOne client path query decode = do
     pure $ fetched >>= decodeWith path decode . (.body)
 
 
--- | A plain-text reply, such as a pull request's @.diff@; bytes that are
--- not UTF-8 become U+FFFD.
+-- | A plain-text reply, such as a pull request's diff, asked for with the
+-- media type given (GitHub's @application/vnd.github.diff@), else the
+-- usual one; bytes that are not UTF-8 become U+FFFD.
 getText
     :: (IOE :> es, Log :> es)
     => Client
     -> ApiPath
+    -> Maybe BS.ByteString
     -> Eff es (Either ApiFailure Text)
-getText client path =
+getText client path accept =
     fmap (TE.decodeUtf8With TE.lenientDecode . LBS.toStrict . (.body))
-        <$> fetch client Get path (requestUri client path [])
+        <$> fetch client (GetAs accept) path (requestUri client path [])
 
 
 -- | POST a JSON body and decode the reply. Never retried: a write that
@@ -223,6 +306,17 @@ patchOne
 patchOne client path body = writeOne client (Patch body) path []
 
 
+-- | PUT a JSON body and decode the reply. Never retried.
+putOne
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> ApiPath
+    -> Value
+    -> (Value -> Parser a)
+    -> Eff es (Either ApiFailure a)
+putOne client path body = writeOne client (PutJson body) path []
+
+
 -- | DELETE a path; the reply's body is not read. Never retried.
 deleteOne
     :: (IOE :> es, Log :> es)
@@ -246,6 +340,44 @@ uploadOne
     -> (Value -> Parser a)
     -> Eff es (Either ApiFailure a)
 uploadOne client path query name file = writeOne client (Upload name file) path query
+
+
+-- | POST a file's bytes as the request body, as
+-- @application/octet-stream@ (GitHub's release-asset upload, on its
+-- upload host), and decode the reply. The file streams from disk. Never
+-- retried.
+uploadRaw
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> ApiPath
+    -> Query
+    -> FilePath
+    -> (Value -> Parser a)
+    -> Eff es (Either ApiFailure a)
+uploadRaw client path query file = writeOne client (UploadBytes file) path query
+
+
+-- | POST a GraphQL query with its variables (GitHub's GraphQL endpoint)
+-- and decode the answer's @data@. Answers that hold @errors@ come with
+-- HTTP 200; they are 'GraphQLErrors'. Never retried.
+postGraphQL
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> Text
+    -> Value
+    -> (Value -> Parser a)
+    -> Eff es (Either ApiFailure a)
+postGraphQL client query variables decode =
+    writeOne client (Post $ object ["query" .= query, "variables" .= variables]) graphqlPath [] pure
+        <&> (>>= graphQLData >=> first (Undecodable graphqlPath) . parseEither decode)
+  where
+    graphQLData answer =
+        case parseEither (withObject "GraphQL" $ \o -> (,) <$> o .:? "data" <*> o .:? "errors") answer of
+            Left why -> Left $ Undecodable graphqlPath why
+            Right (_, Just (errors :: [Value])) | not (null errors) -> Left $ GraphQLErrors graphqlPath $ map message errors
+            Right (Just d, _) -> Right d
+            Right (Nothing, _) -> Left $ Undecodable graphqlPath "no data and no errors"
+    message = fromRight "an error with no message" . parseEither (withObject "error" (.: "message"))
 
 
 -- | PUT a file's bytes as the request body (the package registry's
@@ -289,21 +421,44 @@ getPages
     -> Query
     -> (Value -> Parser a)
     -> Eff es (Either ApiFailure [a])
-getPages client path query decode = go (1 :: Int) [] firstUri [] 0 0
+getPages client = pagesOf client decodePage
+
+
+-- | Every match of a GitHub search (@/search/issues@ and the like): the
+-- pages' @items@, in order, checked against @total_count@. A search that
+-- timed out fails.
+getSearchPages
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> ApiPath
+    -> Query
+    -> (Value -> Parser a)
+    -> Eff es (Either ApiFailure [a])
+getSearchPages client = pagesOf client decodeSearchPage
+
+
+-- | A paged listing whose pages the decoder reads.
+pagesOf
+    :: (IOE :> es, Log :> es)
+    => Client
+    -> (ApiPath -> (Value -> Parser a) -> LBS.ByteString -> Either ApiFailure (Page a))
+    -> ApiPath
+    -> Query
+    -> (Value -> Parser a)
+    -> Eff es (Either ApiFailure [a])
+pagesOf client decodeAPage path query decode = go (1 :: Int) [] firstUri [] 0 0
   where
-    firstUri =
-        requestUri client path $
-            query <> [("limit", T.pack $ show pageSize), ("page", "1")]
+    firstUri = requestUri client path $ query <> pageQuery client.settings.forge
     go page fetched uri acc received nulls =
         fetch client Get path uri >>= \case
             Left failure -> pure $ Left failure
-            Right reply -> case decodePage path decode reply.body of
+            Right reply -> case decodeAPage path decode reply.body of
                 Left failure -> pure $ Left failure
                 Right p -> do
                     logEvent $ PageFetched path page p.slots
                     let received' = received + p.slots
                         nulls' = nulls + p.nulls
-                    case pageStep client.apiRoot (uri : fetched) p.slots received' reply.headers of
+                    case pageStep client.roots.rest (uri : fetched) p.slots received' p.total reply.headers of
                         Left problem -> pure $ Left $ PagingBroken path problem
                         Right (NextPage next) -> go (page + 1) (uri : fetched) next (acc <> p.entries) received' nulls'
                         Right LastPage -> do
@@ -311,21 +466,39 @@ getPages client path query decode = go (1 :: Int) [] firstUri [] 0 0
                             pure $ Right $ acc <> p.entries
 
 
--- | Entries per page: Forgejo's maximum.
-pageSize :: Int
-pageSize = 50
+-- | Entries per page: Forgejo's maximum. GitHub's is 100
+-- ("Using pagination in the REST API").
+pageSize :: ForgeKind -> Int
+pageSize = \case
+    Forgejo -> 50
+    GitHub -> 100
+
+
+-- | The first page's query: Forgejo's @limit@ and @page@, GitHub's
+-- @per_page@ (its next links carry the page).
+pageQuery :: ForgeKind -> Query
+pageQuery kind = case kind of
+    Forgejo -> [("limit", size), ("page", "1")]
+    GitHub -> [("per_page", size)]
+  where
+    size = T.pack $ show $ pageSize kind
 
 
 -- | A request's method, with the body a write sends.
 data Outgoing
     = Get
+    | -- | A GET asking for a media type other than the usual one.
+      GetAs (Maybe BS.ByteString)
     | Post Value
     | Patch Value
+    | PutJson Value
     | Delete
     | -- | A file as the multipart field @attachment@, with the name the
       -- forge records.
       Upload Text FilePath
-    | -- | A file's bytes as the body.
+    | -- | A file's bytes as a POST's body (GitHub's asset upload).
+      UploadBytes FilePath
+    | -- | A file's bytes as a PUT's body.
       Put FilePath
 
 
@@ -337,17 +510,26 @@ fetch
     -> ApiPath
     -> URI
     -> Eff es (Either ApiFailure Reply)
-fetch client outgoing path uri = do
-    waitTurn client
-    logEvent $ RequestSent (methodOf outgoing) path
-    retries <- liftIO $ newIORef (0 :: Int)
-    result <- liftIO $ try $ send client (countRetries retries) outgoing uri
-    retried <- liftIO $ readIORef retries
-    when (retried > 0) $ logEvent $ Retried path retried
-    pure $ case result of
-        Left (e :: Req.HttpException) -> Left $ Network path $ transportOf (hostOfUri $ baseUri client.settings.baseUrl) e
-        Right reply -> maybe (Right reply) Left $ classify client.settings.hostId path reply
+fetch client outgoing path uri = attempt 0
   where
+    attempt limited = do
+        waitTurn client $ methodOf outgoing
+        logEvent $ RequestSent (methodOf outgoing) path
+        retries <- liftIO $ newIORef (0 :: Int)
+        result <- liftIO $ try $ send client (countRetries retries) outgoing uri
+        retried <- liftIO $ readIORef retries
+        when (retried > 0) $ logEvent $ Retried path retried
+        now <- liftIO client.settings.clock.now
+        case result of
+            Left (e :: Req.HttpException) -> pure $ Left $ Network path $ transportOf (hostOfUri uri) e
+            Right reply -> case classify now client.settings.hostId path reply of
+                Nothing -> pure $ Right reply
+                Just (RateLimited _ limit)
+                    | Just wait <- rateLimitRetry (methodOf outgoing) now limited limit -> do
+                        logEvent $ RateLimitWait path wait
+                        liftIO $ client.settings.clock.sleep wait
+                        attempt (limited + 1)
+                Just failure -> pure $ Left failure
     countRetries ref =
         RetryPolicyM $ \status -> do
             delay <- getRetryPolicyM client.settings.retryPolicy status
@@ -355,15 +537,16 @@ fetch client outgoing path uri = do
             pure delay
 
 
--- | Reserve the next start time, at least 'spacing' after the previous
--- one, and sleep until it.
-waitTurn :: (IOE :> es, Log :> es) => Client -> Eff es ()
-waitTurn client = do
+-- | Reserve the next start time for a request of the method, at least
+-- its 'requestSpacing' after the previous one, and sleep until it.
+waitTurn :: (IOE :> es, Log :> es) => Client -> HttpMethod -> Eff es ()
+waitTurn client method = do
     let clock = client.settings.clock
+        spacing = requestSpacing client.settings.forge method client.settings.spacing
     now <- liftIO clock.now
     slot <- liftIO $ atomically $ do
         previous <- readTVar client.nextSlot
-        let start = nextStart client.settings.spacing now previous
+        let start = nextStart spacing now previous
         writeTVar client.nextSlot $ Just start
         pure start
     let wait = diffUTCTime slot now
@@ -382,10 +565,13 @@ nextStart spacing now = maybe now (max now . addUTCTime spacing)
 methodOf :: Outgoing -> HttpMethod
 methodOf = \case
     Get -> HttpGet
+    GetAs _ -> HttpGet
     Post _ -> HttpPost
     Patch _ -> HttpPatch
+    PutJson _ -> HttpPut
     Delete -> HttpDelete
     Upload _ _ -> HttpPost
+    UploadBytes _ -> HttpPost
     Put _ -> HttpPut
 
 
@@ -402,32 +588,38 @@ send client policy outgoing uri = case useURI uri of
     sendTo :: Url scheme -> Option scheme -> IO Reply
     sendTo url opts = do
         response <- runReq config $ case outgoing of
-            Get -> req GET url NoReqBody lbsResponse $ opts <> headers
-            Post body -> req POST url (ReqBodyJson body) lbsResponse $ opts <> headers
-            Patch body -> req PATCH url (ReqBodyJson body) lbsResponse $ opts <> headers
-            Delete -> req DELETE url NoReqBody lbsResponse $ opts <> headers
+            Get -> req GET url NoReqBody lbsResponse $ opts <> headers Nothing
+            GetAs accept -> req GET url NoReqBody lbsResponse $ opts <> headers accept
+            Post body -> req POST url (ReqBodyJson body) lbsResponse $ opts <> headers Nothing
+            Patch body -> req PATCH url (ReqBodyJson body) lbsResponse $ opts <> headers Nothing
+            PutJson body -> req PUT url (ReqBodyJson body) lbsResponse $ opts <> headers Nothing
+            Delete -> req DELETE url NoReqBody lbsResponse $ opts <> headers Nothing
             Upload name file -> do
                 multipart <- reqBodyMultipart [(Multipart.partFileSource "attachment" file) {Multipart.partFilename = Just $ T.unpack name}]
-                req POST url multipart lbsResponse $ opts <> headers
-            Put file -> req PUT url (ReqBodyFile file) lbsResponse $ opts <> headers
+                req POST url multipart lbsResponse $ opts <> headers Nothing
+            UploadBytes file ->
+                req POST url (ReqBodyFile file) lbsResponse $
+                    opts <> headers Nothing <> header "Content-Type" "application/octet-stream"
+            Put file -> req PUT url (ReqBodyFile file) lbsResponse $ opts <> headers Nothing
         pure
             Reply
                 { status = responseStatusCode response
                 , headers = Http.responseHeaders $ toVanillaResponse response
                 , body = responseBody response
                 }
-    method = case outgoing of
-        Get -> methodGet
-        Post _ -> methodPost
-        Patch _ -> methodPatch
-        Delete -> methodDelete
-        Upload _ _ -> methodPost
-        Put _ -> methodPut
-    headers :: Option scheme
-    headers =
+    method = case methodOf outgoing of
+        HttpGet -> methodGet
+        HttpPost -> methodPost
+        HttpPatch -> methodPatch
+        HttpDelete -> methodDelete
+        HttpPut -> methodPut
+    forge = client.settings.forge
+    headers :: Maybe BS.ByteString -> Option scheme
+    headers accept =
         header "User-Agent" (TE.encodeUtf8 $ renderUserAgent client.settings.userAgent)
-            <> header "Accept" "application/json"
-            <> maybe mempty authorization client.settings.token
+            <> header "Accept" (fromMaybe (defaultAccept forge) accept)
+            <> versionHeader forge
+            <> maybe mempty (authorization forge) client.settings.token
     config =
         defaultHttpConfig
             { httpConfigCheckResponse = \_ _ _ -> Nothing
@@ -442,21 +634,38 @@ send client policy outgoing uri = case useURI uri of
             }
 
 
--- | @<base>/api/v1@.
-apiRootOf :: BaseUrl -> URI
-apiRootOf base =
-    (baseUri base) {URI.uriPath = Just (False, NE.fromList $ map piece ["api", "v1"])}
+-- | The media type a forge's API answers in: JSON, and on GitHub its
+-- own (@application/vnd.github+json@, "Getting started with the REST
+-- API").
+defaultAccept :: ForgeKind -> BS.ByteString
+defaultAccept = \case
+    Forgejo -> "application/json"
+    GitHub -> "application/vnd.github+json"
 
 
--- | The host, the path's segments from its root (@/api/v1@ or
--- @/api/packages@), and the query.
+-- | GitHub's REST API version the tool is written against
+-- (@X-GitHub-Api-Version@); Forgejo has none.
+versionHeader :: ForgeKind -> Option scheme
+versionHeader = \case
+    Forgejo -> mempty
+    GitHub -> header "X-GitHub-Api-Version" "2022-11-28"
+
+
+-- | The path's root on the host, the path's segments under it, and the
+-- query.
 requestUri :: Client -> ApiPath -> Query -> URI
 requestUri client path query =
-    client.apiRoot
-        { URI.uriPath = Just (False, NE.fromList $ map piece (apiPathSegments path))
+    root
+        { URI.uriPath = (False,) <$> NE.nonEmpty (map piece $ rootPieces <> apiPathPieces path)
         , URI.uriQuery = [URI.QueryParam (queryKey k) (queryValue v) | (k, v) <- query]
         }
   where
+    root = case apiPathRoot path of
+        RestRoot -> client.roots.rest
+        PackagesRoot -> client.roots.packages
+        UploadsRoot -> client.roots.uploads
+        GraphQLRoot -> client.roots.graphql
+    rootPieces = maybe [] (map URI.unRText . toList . snd) $ URI.uriPath root
     queryKey = either (error . show) id . URI.mkQueryKey
     queryValue = either (error . show) id . URI.mkQueryValue
 
@@ -560,7 +769,7 @@ download
 download client first' consume = go (0 :: Int) first'
   where
     go hops url@(DownloadUrl uri) = do
-        waitTurn client
+        waitTurn client HttpGet
         logEvent $ DownloadSent $ withoutQuery uri
         result <- liftIO $ try $ try $ hop url
         case result of

@@ -42,6 +42,9 @@ classifyWrite failure = case failure of
     Undecodable _ _ -> MaybeWritten failure
     PagingBroken _ _ -> MaybeWritten failure
     Network _ _ -> MaybeWritten failure
+    RateLimited _ _ -> NotWritten failure
+    GraphQLErrors _ _ -> NotWritten failure
+    Unsupported _ _ -> NotWritten failure
 
 
 -- | 3 when nothing was written, 5 when the write may have happened.

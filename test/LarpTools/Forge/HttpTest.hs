@@ -6,7 +6,6 @@ module LarpTools.Forge.HttpTest
     ( tests
     ) where
 
-import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Monad (join)
 import Data.Aeson (Value)
 import Data.Aeson.Types (Parser, parseJSON)
@@ -14,7 +13,7 @@ import Data.ByteString (ByteString)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import Data.Time (NominalDiffTime, UTCTime (..), addUTCTime, fromGregorian)
+import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import Effectful (Eff, IOE, runEff)
 import Hedgehog (evalIO, forAll, property, withTests, (===))
 import Network.HTTP.Types (status200, status302, status403, status404, status503)
@@ -37,6 +36,7 @@ import LarpTools.Config (defaultUserAgent)
 import LarpTools.Fake (runLogCollect)
 import LarpTools.Fixture
     ( Recorded (..)
+    , fakeClock
     , fixtureFile
     , jsonReply
     , testClient
@@ -46,7 +46,7 @@ import LarpTools.Fixture
     , withFixture
     )
 import LarpTools.Forge.Error (ApiFailure (..), PagingProblem (..), describeApiFailure)
-import LarpTools.Forge.Http (Clock (..), getOne, getPages, nextStart)
+import LarpTools.Forge.Http (getOne, getPages, nextStart)
 import LarpTools.Forge.Http.Paging (PageStep (..), pageStep)
 import LarpTools.Forge.Types (ApiPath, HostId (..), apiPath, renderUserAgent)
 import LarpTools.Log (Log, LogEvent (..), renderLogEvent)
@@ -72,16 +72,16 @@ pageVerdicts =
     testGroup
         "pageStep"
         [ testCase "no next link: the end, if the count matches the total" $ do
-            pageStep root [page 1] 3 3 [("x-total-count", "3")] @?= Right LastPage
-            pageStep root [page 1] 3 3 [] @?= Right LastPage
-            pageStep root [page 1] 3 3 [("x-total-count", "4")] @?= Left (CountMismatch 4 3)
+            pageStep root [page 1] 3 3 Nothing [("x-total-count", "3")] @?= Right LastPage
+            pageStep root [page 1] 3 3 Nothing [] @?= Right LastPage
+            pageStep root [page 1] 3 3 Nothing [("x-total-count", "4")] @?= Left (CountMismatch 4 3)
         , testCase "a next link under the root to a new page is followed" $
-            pageStep root [page 1] 50 50 (linkTo $ page 2) @?= Right (NextPage $ page 2)
+            pageStep root [page 1] 50 50 Nothing (linkTo $ page 2) @?= Right (NextPage $ page 2)
         , testCase "a next link is refused after an empty page, past the total, off the root, or repeated" $ do
-            pageStep root [page 1] 0 0 (linkTo $ page 2) @?= Left EmptyPageWithNext
-            pageStep root [page 1] 50 50 (("x-total-count", "40") : linkTo (page 2)) @?= Left (CountMismatch 40 50)
-            pageStep root [page 1] 50 50 (linkTo other) @?= Left (ForeignLink $ URI.render other)
-            pageStep root [page 1, page 2] 50 100 (linkTo $ page 1) @?= Left (RepeatedLink $ URI.render $ page 1)
+            pageStep root [page 1] 0 0 Nothing (linkTo $ page 2) @?= Left EmptyPageWithNext
+            pageStep root [page 1] 50 50 Nothing (("x-total-count", "40") : linkTo (page 2)) @?= Left (CountMismatch 40 50)
+            pageStep root [page 1] 50 50 Nothing (linkTo other) @?= Left (ForeignLink $ URI.render other)
+            pageStep root [page 1, page 2] 50 100 Nothing (linkTo $ page 1) @?= Left (RepeatedLink $ URI.render $ page 1)
         ]
   where
     root = uri "https://forge.test/api/v1"
@@ -311,22 +311,6 @@ numbers n claimed request = do
 
 queryOf :: Recorded -> [(ByteString, Maybe ByteString)]
 queryOf request = Uri.parseQuery request.query
-
-
--- | A clock that never waits: 'sleep' moves its time on and records how
--- long it was asked to wait.
-fakeClock :: IO (Clock, IO [NominalDiffTime])
-fakeClock = do
-    time <- newTVarIO $ UTCTime (fromGregorian 2026 1 1) 0
-    sleeps <- newTVarIO []
-    let clock =
-            Clock
-                { now = readTVarIO time
-                , sleep = \d -> atomically $ do
-                    modifyTVar' time (addUTCTime d)
-                    modifyTVar' sleeps (d :)
-                }
-    pure (clock, reverse <$> readTVarIO sleeps)
 
 
 items, version :: ApiPath

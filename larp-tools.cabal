@@ -121,8 +121,10 @@ library
       LarpTools.Forge.Http.Status
       LarpTools.Forge.Http.Transport
       LarpTools.Forge.Issue
+      LarpTools.Forge.Kind
       LarpTools.Forge.Package
       LarpTools.Forge.Pull
+      LarpTools.Forge.RateLimit
       LarpTools.Forge.Release
       LarpTools.Forge.Review
       LarpTools.Forge.Timeline
@@ -274,6 +276,7 @@ test-suite larp-tools-test
       LarpTools.Fake
       LarpTools.Fixture
       LarpTools.Forge.EffectsTest
+      LarpTools.Forge.GitHubHttpTest
       LarpTools.Forge.Http.RetryTest
       LarpTools.Forge.Http.StatusTest
       LarpTools.Forge.Http.TransportTest

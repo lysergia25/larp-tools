@@ -1,7 +1,7 @@
 # larp-tools
 
-Tools for working on larp: a command-line client for the Forgejo hosts
-that serve larp, and the Rust A/B tools (`rust/`). It talks to a forge
+Tools for working on larp: a command-line client for the forges that
+serve larp (Forgejo and GitHub), and the Rust A/B tools (`rust/`). It talks to a forge
 with an honest `larp-tools/<version>` User-Agent and never shows the
 token.
 
@@ -130,9 +130,13 @@ nix profile upgrade larp-tools
 1. Copy `config.example.toml` to `~/.config/larp-tools/config.toml` and
    edit it. It lists every host (`[hosts.<id>]`), each with its
    repositories, and `default-host`. Unknown keys are errors.
-2. Put each host's token in the environment variable its `token-env`
+2. Each host has a `kind` (`forgejo`, the default, or `github`). Put a
+   Forgejo host's token in the environment variable its `token-env`
    names, either exported in the shell or in `~/.zshrc.local` (read when
-   `token-from` lists `zshrc-local`). The token never goes in the config.
+   `token-from` lists `zshrc-local`). A GitHub host can instead name the
+   account the GitHub CLI holds a token for (`gh-user`); log in once with
+   `gh auth login --hostname github.com`. The token never goes in the
+   config. Pushes to a GitHub host go over ssh.
    `git-user` names the account the token belongs to (it makes our
    releases); it defaults to the fork's owner.
 3. For `publish`, add the `[publish]` table (this machine's paths: the

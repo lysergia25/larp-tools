@@ -66,7 +66,7 @@ runPullsHttp client = interpret_ $ \case
             )
             decodePull
     GetDiff repo number ->
-        getText client (apiPath $ repoSegments repo <> ["pulls", T.pack (show number.unForgeNumber) <> ".diff"])
+        getText client (apiPath $ repoSegments repo <> ["pulls", T.pack (show number.unForgeNumber) <> ".diff"]) Nothing
   where
     stateParam = \case
         OnlyOpen -> "open"

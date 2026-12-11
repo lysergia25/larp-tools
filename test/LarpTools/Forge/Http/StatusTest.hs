@@ -5,6 +5,7 @@ module LarpTools.Forge.Http.StatusTest
     ( tests
     ) where
 
+import Data.Time (UTCTime (..), fromGregorian)
 import Hedgehog (forAll, property, (===))
 import Network.HTTP.Types (ResponseHeaders, hContentType)
 import Test.Tasty (TestTree, testGroup)
@@ -51,7 +52,8 @@ tests =
     host = HostId "h"
     path = apiPath ["version"]
     blocked = ChallengeBlocked host
-    judge = classify host path
+    judge = classify clockNow host path
+    clockNow = UTCTime (fromGregorian 2026 12 11) 0
 
 
 mitigated :: ResponseHeaders

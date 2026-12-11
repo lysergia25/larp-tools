@@ -23,7 +23,7 @@ import Data.Text qualified as T
 
 import Console.LarpTools.Exit (usageError)
 import LarpTools.Config (HostConfig (..), spacingSeconds)
-import LarpTools.Config.Token (Token, TokenError, TokenOrigin, describeTokenError, readToken)
+import LarpTools.Config.Token (Token, TokenError, TokenFound, describeTokenError, readToken, sourceVariables)
 import LarpTools.Files (Files, runFilesIO)
 import LarpTools.Forge.Effect.Downloads (Downloads, runDownloadsHttp)
 import LarpTools.Forge.Effect.Issues (Issues, runIssuesHttp)
@@ -45,12 +45,12 @@ type ForgeStack = '[Server, Pulls, Issues, Timeline, Reviews, Refs, Releases, Pa
 
 
 -- | Run a command's effects on the host through the client. Git runs
--- without the host's token variable in its environment.
+-- without the host's token variables in its environment.
 runForge :: Verbosity -> HostConfig -> Client -> Eff ForgeStack a -> IO a
 runForge verbosity host client =
     runEff
         . runLogStderr verbosity
-        . runGitProcess [host.tokenEnv]
+        . runGitProcess (sourceVariables host.tokenSource)
         . runFilesIO
         . runDownloadsHttp client
         . runPackagesHttp client
@@ -63,9 +63,10 @@ runForge verbosity host client =
         . runServerHttp client
 
 
--- | The host's token, from where its config says to look.
-hostToken :: HostConfig -> IO (Either (NonEmpty TokenError) (Token, TokenOrigin))
-hostToken host = readToken host.tokenEnv host.tokenFrom
+-- | The host's token, from where its config says to look (an
+-- environment variable, or gh). Each runner reads it once.
+hostToken :: HostConfig -> IO (Either (NonEmpty TokenError) (Token, TokenFound))
+hostToken host = readToken host.tokenSource
 
 
 -- | A client for a command that only reads: with the token if there is
@@ -91,6 +92,7 @@ clientFor host token =
     newClient
         ClientSettings
             { hostId = host.hostId
+            , forge = host.forge
             , baseUrl = host.baseUrl
             , userAgent = host.userAgent
             , token
