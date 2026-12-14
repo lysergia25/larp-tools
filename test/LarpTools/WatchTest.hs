@@ -1,8 +1,9 @@
 {- | @watch@. The pure layer (watchlist, window, polling plan, head rule,
 news, conflicts, waking, state file) is tested without fakes; the old
 @pr-watch.sh@ and @pr-wait.sh@ tests are ported by name as scenarios on
-the fake forge; and one check runs through the real interpreters on the
-local server, against the fake on the same fixtures.
+the fake forge; waits run on the fake forge, check after check, keeping
+the state each check chose; and one check runs through the real
+interpreters on the local server, against the fake on the same fixtures.
 -}
 module LarpTools.WatchTest
     ( tests
@@ -22,7 +23,7 @@ import Network.HTTP.Types (status200, status404)
 import Numeric.Natural (Natural)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 import Test.Tasty.Hedgehog (testProperty)
 
 import Control.Monad.Trans.State.Strict qualified as S
@@ -63,10 +64,11 @@ import LarpTools.Forge.Pull (MergeState (..), PrState (..), PullRequest (..))
 import LarpTools.Forge.Review (PostedLine (..), Review (..), ReviewId (..), ReviewState (..))
 import LarpTools.Forge.Timeline (Push (..), TimelineEntry, TimelineEvent (..), TimelineId (..))
 import LarpTools.Forge.Transport (Transport (..), TransportProblem (..))
-import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), RepoRef, apiPath, mkShaPrefix, renderShaPrefix)
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), RepoRef, Sha, apiPath, mkShaPrefix, renderShaPrefix)
 import LarpTools.Forge.Wire (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry)
 import LarpTools.Watch
     ( Activity (..)
+    , Checked (..)
     , HeadBase (..)
     , HeadWhy (..)
     , LineRef (..)
@@ -80,6 +82,7 @@ import LarpTools.Watch
     , WatchItem (..)
     , WatchReport (..)
     , WatchlistEntry (..)
+    , Whose (..)
     , conflictSet
     , headCheck
     , parseWatchlist
@@ -105,6 +108,7 @@ import LarpTools.Watch.State
     , saveState
     , seenLimit
     )
+import LarpTools.Watch.Wake (Wake (..), parseWake, renderWake)
 
 
 tests :: TestTree
@@ -115,6 +119,7 @@ tests =
         , stateFile
         , ported
         , scenarios
+        , waking
         , throughTheServer
         ]
 
@@ -172,7 +177,7 @@ pureLayer =
                         { since = utc 10 0
                         , watched = map ForgeNumber [5, 7]
                         , threads =
-                            [ ThreadNews (ForgeNumber 7) $
+                            [ ThreadNews (ForgeNumber 7) Ours $
                                 NewComment (Activity (utc 10 5) (Login "bob") "first\nsecond")
                                     :| [ NewReview ChangesRequested (Activity (utc 10 6) (Login "carol") "no")
                                        , NewLineComment (lineRef "src/a.rs" $ OnNewLine 11) (Activity (utc 10 6) (Login "carol") "here")
@@ -221,12 +226,15 @@ pureLayer =
         , testCase "waking: news always; a new conflict only after the first check" $ do
             let quiet = reportWith []
                 withConflicts ns = quiet {merges = [MergeLine (ForgeNumber n) "t" (branch "main") Conflicting | n <- ns]}
-            wakes Nothing (reportWith [NewComment $ Activity (utc 1 0) (Login "a") "x"]) @?= True
-            wakes Nothing (withConflicts [1]) @?= False
-            wakes (Just $ Set.fromList [ForgeNumber 1]) (withConflicts [1]) @?= False
-            wakes (Just $ Set.fromList [ForgeNumber 1, ForgeNumber 2]) (withConflicts [1]) @?= False
-            wakes (Just $ Set.fromList [ForgeNumber 1]) (withConflicts [1, 2]) @?= True
+            wakes WakeOurs Nothing (reportWith [NewComment $ Activity (utc 1 0) (Login "a") "x"]) @?= True
+            wakes WakeOurs Nothing (withConflicts [1]) @?= False
+            wakes WakeOurs (Just $ Set.fromList [ForgeNumber 1]) (withConflicts [1]) @?= False
+            wakes WakeOurs (Just $ Set.fromList [ForgeNumber 1, ForgeNumber 2]) (withConflicts [1]) @?= False
+            wakes WakeOurs (Just $ Set.fromList [ForgeNumber 1]) (withConflicts [1, 2]) @?= True
             conflictSet quiet {merges = [MergeLine (ForgeNumber 9) "t" (branch "main") Unknown]} @?= Set.empty
+        , testCase "--wake is ours or all, spelled as parsed" $ do
+            map (parseWake . renderWake) [minBound .. maxBound] @?= map Right [minBound .. maxBound]
+            assertLeft (parseWake "any") >>= assertContains "ours or all"
         , testCase "every watch failure exits 1" $
             map watchExitCode [WatchApi $ NotFound $ apiPath [], WatchStateUnreadable "x", WatchStateUnwritable "x"]
                 @?= [1, 1, 1]
@@ -553,6 +561,138 @@ scenarios =
         ]
 
 
+-- | Waits on the fake forge, check after check: which news ends a wait,
+-- and the report that ends it holding the news that did not.
+waking :: TestTree
+waking =
+    testGroup
+        "waking"
+        [ testCase "a stranger's comment on a watched pull request not ours does not end the wait; the report that does holds it" $ do
+            let (result, _, checks) = waitOnFake WakeOurs watchedInput emptyState [quietWorld, quietWorld, closedElsewhere quietWorld]
+            report <- assertRight result
+            checks @?= 3
+            newsOn 1783 report @?= [strangerComment, StateChanged WasClosed (utc 10 30) (Just $ Login "maint")]
+        , testGroup "each kind of news the owner acts on ends the wait, with the stranger's comment" $
+            [ endsTheWait name quietWorld (event quietWorld) found
+            | (name, event, found) <- actedOn
+            ]
+                <> [ endsTheWait
+                        "a conflict on ours (CONFLICTS with main)"
+                        (conflicted quietWorld)
+                        (conflicted quietWorld)
+                        ((== Set.fromList [ForgeNumber 5]) . conflictSet)
+                   ]
+        , testGroup "others' reviews and pushes on a thread not ours wait for the report too" $
+            [ testCase name $ do
+                let (result, _, checks) = waitOnFake WakeOurs watchedInput emptyState [event quietWorld, closedElsewhere $ event quietWorld]
+                report <- assertRight result
+                checks @?= 2
+                assertBool name $ any found $ newsOn 1783 report
+            | (name, event, found) <-
+                [ ("a review", reviewed 1783 "carol", \case NewReview {} -> True; _ -> False)
+                , ("a push", pushed 1783 "someone", \case NewPush {} -> True; _ -> False)
+                ]
+            ]
+        , testCase "--wake all ends the wait on the stranger's comment" $ do
+            let (result, _, checks) = waitOnFake WakeAll watchedInput emptyState [quietWorld, closedElsewhere quietWorld]
+            report <- assertRight result
+            checks @?= 1
+            newsOn 1783 report @?= [strangerComment]
+        , testCase "a wait stopped after a quiet check leaves its news to the next check, once" $ do
+            let (stopped, held, checks) = waitOnFake WakeOurs watchedInput emptyState [quietWorld]
+            _ <- assertLeft stopped
+            checks @?= 1
+            (r1, s1, _) <- check quietWorld watchedInput {now = utc 13 0} held
+            newsOn 1783 r1 @?= [strangerComment]
+            (r2, _, _) <- check quietWorld watchedInput {now = utc 14 0} s1
+            r2.threads @?= []
+        , testCase "nothing is reported twice across two waits, even in overlapping windows" $ do
+            let overlapping = watchedInput {sinceOverride = Just $ utc 9 0}
+                second = onTimeline 1783 (entry 40 (Just "stranger") (utc 12 30) $ CommentAdded "again") $ closedElsewhere quietWorld
+                bob = Activity (utc 13 0) (Login "bob") "on ours"
+                (result1, kept1, _) = waitOnFake WakeOurs overlapping emptyState [quietWorld, closedElsewhere quietWorld]
+                (result2, _, checks2) =
+                    waitOnFake WakeOurs overlapping {now = utc 14 0} kept1 [second, onTimeline 5 (entry 41 (Just "bob") bob.at $ CommentAdded bob.body) second]
+            report1 <- assertRight result1
+            newsOn 1783 report1 @?= [strangerComment, StateChanged WasClosed (utc 10 30) (Just $ Login "maint")]
+            report2 <- assertRight result2
+            checks2 @?= 2
+            newsOn 1783 report2 @?= [NewComment $ Activity (utc 12 30) (Login "stranger") "again"]
+            newsOn 5 report2 @?= [NewComment bob]
+        ]
+  where
+    endsTheWait name before after found = testCase name $ do
+        let (result, _, checks) = waitOnFake WakeOurs watchedInput emptyState [before, after]
+        report <- assertRight result
+        checks @?= 2
+        assertBool "the stranger's comment is in the report" $ strangerComment `elem` newsOn 1783 report
+        assertBool name $ found report
+    actedOn :: [(String, World -> World, WatchReport -> Bool)]
+    actedOn =
+        [ ("a review on ours from someone else", reviewed 5 "carol", any isReview . newsOn 5)
+        , ("a comment on ours from someone else", onTimeline 5 $ entry 21 (Just "bob") (utc 10 21) $ CommentAdded "on ours", any isComment . newsOn 5)
+        , ("a push to ours by someone else", pushed 5 "maint", any isPush . newsOn 5)
+        , ("ours closed", changed 5 22 StateClosed, elem (StateChanged WasClosed (utc 10 22) (Just $ Login "maint")) . newsOn 5)
+        , ("ours merged", changed 5 23 StateMerged, elem (StateChanged WasMerged (utc 10 23) (Just $ Login "maint")) . newsOn 5)
+        , ("ours reopened", changed 5 24 StateReopened, elem (StateChanged WasReopened (utc 10 24) (Just $ Login "maint")) . newsOn 5)
+        , ("a watched thread not ours closed", closedElsewhere, elem (StateChanged WasClosed (utc 10 30) (Just $ Login "maint")) . newsOn 1783)
+        , ("a watched thread not ours merged", changed 1783 25 StateMerged, elem (StateChanged WasMerged (utc 10 25) (Just $ Login "maint")) . newsOn 1783)
+        , ("a watched thread not ours reopened", changed 1783 26 StateReopened, elem (StateChanged WasReopened (utc 10 26) (Just $ Login "maint")) . newsOn 1783)
+        , ("a watched thread not ours whose head moved past our review", headAt 1783 movedHead, any isHeadMoved . newsOn 1783)
+        ]
+    isReview = \case NewReview {} -> True; _ -> False
+    isComment = \case NewComment a -> a.author == Login "bob"; _ -> False
+    isPush = \case NewPush {} -> True; _ -> False
+    isHeadMoved = \case HeadMoved {} -> True; _ -> False
+    changed n i event = onTimeline n $ entry i (Just "maint") (minutes (fromIntegral i - 12) (utc 10 12)) event
+    reviewed n who w = w {reviews = Map.insertWith (flip (<>)) (upstream, ForgeNumber n) [reviewBy 30 who Commented (Just reviewedHead) (utc 10 20)] w.reviews}
+    pushed n who = onTimeline n $ entry 31 (Just who) (utc 10 20) $ HeadPushed $ Push False [movedHead]
+    conflicted w = w {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber 5 then p {mergeable = HasConflicts} else p) upstream w.pulls}
+    headAt n h w = w {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber n then pull n "someone" Open h True else p) upstream w.pulls}
+
+
+-- | A stranger's comment on 1783, a watched pull request not ours.
+strangerComment :: WatchItem
+strangerComment = NewComment $ Activity (utc 10 1) (Login "stranger") "drive-by"
+
+
+-- | 5 is ours; 1783, someone's, is on the watchlist, with our change
+-- request at its head and the stranger's comment.
+quietWorld :: World
+quietWorld =
+    baseWorld
+        { pulls = Map.fromList [(upstream, [pull 5 "me" Open (fullSha "aa") True, pull 1783 "someone" Open reviewedHead True])]
+        , threads = threadsOf [thread 5 "me" PullThread ThreadOpen late, thread 1783 "someone" PullThread ThreadOpen late]
+        , timelines = timelinesOf [(1783, [entry 1 (Just "stranger") (utc 10 1) $ CommentAdded "drive-by"])]
+        , reviews = Map.fromList [((upstream, ForgeNumber 1783), [reviewBy 2 "me" ChangesRequested (Just reviewedHead) (utc 9 0)])]
+        }
+
+
+-- | 1783 closed by a maintainer: news that ends a wait.
+closedElsewhere :: World -> World
+closedElsewhere = onTimeline 1783 $ entry 20 (Just "maint") (utc 10 30) StateClosed
+
+
+-- | An entry added to a thread's timeline.
+onTimeline :: Natural -> TimelineEntry -> World -> World
+onTimeline n e w = w {timelines = Map.insertWith (flip (<>)) (upstream, ForgeNumber n) [e] w.timelines}
+
+
+-- | Where 1783's head was when we asked for changes, and where it moves.
+reviewedHead, movedHead :: Sha
+reviewedHead = fullSha "9a9b665c"
+movedHead = fullSha "dd62ac0e"
+
+
+watchedInput :: WatchInput
+watchedInput = baseInput {watchlist = parseWatchlist "1783 CR 2026-12-07\n"}
+
+
+-- | A thread's news in a report.
+newsOn :: Natural -> WatchReport -> [WatchItem]
+newsOn n report = concat [toList t.items | t <- report.threads, t.number == ForgeNumber n]
+
+
 -- | One check through the real interpreters on the local server, serving
 -- the fixtures; the fake, holding the same fixtures, gives the same
 -- report and state.
@@ -616,8 +756,9 @@ throughTheServer =
             pure result
         let (fake, _, _) = runPureEff $ runFake world $ program input emptyState
         real @?= fake
-        (report, _) <- assertRight real
-        let text = renderWatch report
+        checked <- assertRight real
+        let report = checked.report
+            text = renderWatch report
         -- 12 is ours and updated; 13 is someone else's; 14 is named.
         map (.number) report.threads @?= [ForgeNumber 12]
         assertContains "comment 2026-12-09T22:01:51Z reviewer-c: Did you try the other path?" text
@@ -632,14 +773,14 @@ throughTheServer =
 check :: World -> WatchInput -> WatchState -> IO (WatchReport, WatchState, [FakeCall])
 check world input state = do
     let (result, _, calls) = runPureEff $ runFake world $ program input state
-    (report, state') <- assertRight result
-    pure (report, state', calls)
+    checked <- assertRight result
+    pure (checked.report, checked.printed, calls)
 
 
 program
     :: WatchInput
     -> WatchState
-    -> Eff '[State World, State [FakeCall]] (Either WatchError (WatchReport, WatchState))
+    -> Eff '[State World, State [FakeCall]] (Either WatchError Checked)
 program input state =
     runServerFake $
         runPullsFake $
@@ -649,17 +790,46 @@ program input state =
                         watchOnce input state
 
 
+-- | A wait on the fake forge, wired as the runner wires it: each check
+-- runs on the next world of the script, from the state the check before
+-- kept, the n-th check (from 0) n minutes after the input's now. The
+-- result, the state kept last, and the checks made; a script that runs out
+-- fails the wait.
+waitOnFake :: Wake -> WatchInput -> WatchState -> [World] -> (Either WatchError WatchReport, WatchState, Int)
+waitOnFake wake input start worlds = (result, kept, made)
+  where
+    (result, (_, kept, made)) = S.runState (waitForNews wake waiting next) (worlds, start, 0)
+    waiting =
+        Waiting
+            { keep = \state -> Right () <$ S.modify (\(ws, _, n) -> (ws, state, n))
+            , pause = pure ()
+            , transient = const False
+            , beforeRetry = \_ _ -> pure ()
+            }
+    next = S.state $ \(ws, state, n) -> case ws of
+        w : more ->
+            let (r, _, _) = runPureEff $ runFake w $ program input {now = minutes n input.now} state
+             in (r, (more, state, n + 1))
+        [] -> (Left $ WatchStateUnreadable "the script ran out", ([], state, n))
+
+
+-- | A report as a check with no state to keep.
+unkept :: WatchReport -> Checked
+unkept report = Checked {report, printed = emptyState, held = emptyState}
+
+
 -- | 'waitForNews' over scripted checks: the result, the checks made and
 -- the pauses taken.
 scripted :: [WatchReport] -> (Either () WatchReport, Int, Int)
 scripted reports =
-    let (result, (rest, pauses)) = S.runState (waitForNews Waiting {pause, transient = const False, beforeRetry = \_ _ -> pure ()} next) (reports, 0 :: Int)
+    let waiting = Waiting {keep = const $ pure $ Right (), pause, transient = const False, beforeRetry = \_ _ -> pure ()}
+        (result, (rest, pauses)) = S.runState (waitForNews WakeOurs waiting next) (reports, 0 :: Int)
      in (result, length reports - length rest, pauses)
   where
     pause = S.modify $ \(rs, p) -> (rs, p + 1)
     next =
         S.state $ \(rs, p) -> case rs of
-            r : more -> (Right r, (more, p))
+            r : more -> (Right $ unkept r, (more, p))
             [] -> (Left (), ([], p))
 
 
@@ -669,15 +839,16 @@ scripted reports =
 retried :: [Either WatchError WatchReport] -> (Either WatchError WatchReport, [(Int, WatchError)], Int)
 retried script = (result, reverse said, pauses)
   where
-    (result, (_, said, pauses)) = S.runState (waitForNews waiting next) (script, [], 0 :: Int)
+    (result, (_, said, pauses)) = S.runState (waitForNews WakeOurs waiting next) (script, [], 0 :: Int)
     waiting =
         Waiting
-            { pause = S.modify $ \(s, r, p) -> (s, r, p + 1)
+            { keep = const $ pure $ Right ()
+            , pause = S.modify $ \(s, r, p) -> (s, r, p + 1)
             , transient = transientWatchError
             , beforeRetry = \n e -> S.modify $ \(s, r, p) -> (s, (n, e) : r, p)
             }
     next = S.state $ \(s, r, p) -> case s of
-        c : more -> (c, (more, r, p))
+        c : more -> (unkept <$> c, (more, r, p))
         [] -> (Left $ WatchStateUnreadable "the script ran out", ([], r, p))
 
 
@@ -717,7 +888,7 @@ reportWith items =
     WatchReport
         { since = utc 1 0
         , watched = [ForgeNumber 1]
-        , threads = [ThreadNews (ForgeNumber 1) ne | Just ne <- [NE.nonEmpty items]]
+        , threads = [ThreadNews (ForgeNumber 1) Ours ne | Just ne <- [NE.nonEmpty items]]
         , merges = []
         }
 

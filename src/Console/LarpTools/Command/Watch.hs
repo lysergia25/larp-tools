@@ -1,7 +1,8 @@
 {- | @larp-tools watch@: one check, or checks every so many seconds until
-one is news. Each check loads the state, runs, and saves the state; a
-failed check leaves it as it was. While waiting, a check that could not
-reach the host is tried again after a backoff, each retry said on stderr.
+one is news. Each check loads the state, runs, and saves the state the
+check decided on; a failed check leaves it as it was. While waiting, a
+check that could not reach the host is tried again after a backoff, each
+retry said on stderr.
 -}
 module Console.LarpTools.Command.Watch
     ( run
@@ -18,12 +19,13 @@ import Data.Text.IO qualified as T
 import Console.LarpTools.Exit (failCommand)
 import Console.LarpTools.Setup (HostRun (..), forHost, requireInput)
 import Console.LarpTools.Stack (readClient, runForge)
-import LarpTools.Cli.Types (Common, WatchOptions (..))
+import LarpTools.Cli.Types (Common, WatchOptions (..), WatchWait (..))
 import LarpTools.Config (HostConfig (..), Repos (..))
 import LarpTools.Forge.Types (Login (..), Owner (..), RepoRef (..))
 import LarpTools.Input (InputFile (..), readInputText)
 import LarpTools.Watch
-    ( Waiting (..)
+    ( Checked (..)
+    , Waiting (..)
     , WatchError (..)
     , WatchInput (..)
     , describeWatchError
@@ -66,18 +68,19 @@ run common options = do
                         }
             loadState statePath >>= \case
                 Left why -> pure $ Left $ WatchStateUnreadable why
-                Right state ->
-                    runForge setting.verbosity host client (watchOnce input state) >>= \case
-                        Left failure -> pure $ Left failure
-                        Right (report, state') ->
-                            either (Left . WatchStateUnwritable) (const $ Right report)
-                                <$> saveState statePath state'
-    result <- case options.waitSeconds of
-        Nothing -> check
-        Just secs ->
+                Right state -> runForge setting.verbosity host client $ watchOnce input state
+        keep state = either (Left . WatchStateUnwritable) Right <$> saveState statePath state
+    result <- case options.wait of
+        Nothing ->
+            check >>= \case
+                Left failure -> pure $ Left failure
+                Right checked -> (checked.report <$) <$> keep checked.printed
+        Just WatchWait {seconds = secs, wake} ->
             waitForNews
+                wake
                 Waiting
-                    { pause = sleep secs
+                    { keep
+                    , pause = sleep secs
                     , transient = transientWatchError
                     , beforeRetry = \n failure -> do
                         let delay = retryDelay secs n

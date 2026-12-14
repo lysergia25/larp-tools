@@ -4,11 +4,11 @@
 
 `LarpTools.Watch` (with `LarpTools.Watch.State`) replaces the
 orchestrator's `pr-watch.sh` and `pr-wait.sh`. `larp-tools watch [--wait
-SECS] [--watchlist FILE] [--since TIME] [N...]`:
+SECS [--wake ours|all]] [--watchlist FILE] [--since TIME] [N...]`:
 
 - Ours are the fork owner's open pull requests into upstream (listed by
   `poster`), plus the owner's pull requests in the updated listing (a
-  close). The watchlist file (`--watchlist`; one number first on a line,
+  close); `isOurs` is the one test of a thread. The watchlist file (`--watchlist`; one number first on a line,
   the rest a note) and `N...` add others' threads. Only watched threads
   that `issues?since=` lists as updated are read further.
 - Per polled thread: the timeline since the window's start (others'
@@ -30,12 +30,25 @@ SECS] [--watchlist FILE] [--since TIME] [N...]`:
   id>.json`: the last start, the ids already reported (the newest 5000;
   an entry can fall in two windows), the heads reported as moved, and the
   last `mergeable` reads. A failed check leaves the file as it was; a file
-  that does not decode stops the run.
-- `--wait SECS` repeats the check until one is news, then prints that
-  check and exits 0: any thread with news, or (after the first check) a
-  pull request that conflicts and did not before. A standing or cleared
-  conflict, and an unknown one, do not wake it. Quiet checks print
-  nothing. A check that cannot reach the host (`transientWatchError`: no
+  that does not decode stops the run. An item is marked reported only in
+  the check that prints it (`Checked`: `printed`, the state after a
+  printed report; `held`, after a quiet check of `--wait`, which marks
+  nothing and keeps that check's window start, so the next check reads
+  its news again; only the `mergeable` reads move on). A wait stopped
+  between checks leaves the held news to the next check, and each item is
+  still reported once. The format is unchanged (version 1).
+- `--wait SECS` repeats the check until one wakes it, then prints that
+  check and exits 0. `--wake` chooses what wakes it (`wakes`,
+  `newsWakes`): `ours`, the default, wakes on any news on our pull
+  requests (others' comments, reviews and pushes, a close, merge or
+  reopen, a moved head) and on others' threads only on a close, merge or
+  reopen or a head that moved past our review; `all` wakes on any news,
+  as before. Either way, after the first check a pull request of ours
+  that conflicts and did not before wakes it; a standing or cleared
+  conflict, and an unknown one, do not. The other news (others' comments,
+  reviews and pushes on threads not ours) waits, unreported, and is in
+  the report that ends the wait. Quiet checks print nothing. `--wake`
+  without `--wait` is refused. A plain `watch` reports all news. A check that cannot reach the host (`transientWatchError`: no
   connection but a failed TLS handshake, or a gateway error 502, 503 or
   504 that outlasted the request's own retries) is tried again, not
   ended: one line on stderr per retry (the error, then `trying again in

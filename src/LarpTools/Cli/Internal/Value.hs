@@ -24,6 +24,7 @@ module LarpTools.Cli.Internal.Value
     , settingsSpec
     , coreChoice
     , assetKind
+    , wake
 
       -- * Flags and arguments
     , valued
@@ -64,6 +65,7 @@ import LarpTools.Publish.Tester (TesterName, parseTesterName)
 import LarpTools.Release.AssetKind (AssetKind, parseAssetKind)
 import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash)
 import LarpTools.Shader.Settings (SettingsSpec, parseSettingsSpec)
+import LarpTools.Watch.Wake (Wake, parseWake)
 
 
 -- | A value's parser; 'Left' says what was wanted.
@@ -146,6 +148,10 @@ coreChoice = first T.unpack . parseCoreChoice . T.pack
 
 assetKind :: Parse AssetKind
 assetKind = first T.unpack . parseAssetKind . T.pack
+
+
+wake :: Parse Wake
+wake = first T.unpack . parseWake . T.pack
 
 
 -- | A flag taking a value (names: the long one first), parsed into its

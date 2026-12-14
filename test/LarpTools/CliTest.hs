@@ -47,6 +47,7 @@ import LarpTools.Cli.Types
     , ReviewRequestOptions (..)
     , ShaderInfoOptions (ShaderInfoOptions)
     , WatchOptions (..)
+    , WatchWait (..)
     )
 
 -- (qualified, so its fields are in scope for record dots without clashing)
@@ -79,6 +80,7 @@ import LarpTools.Release.AssetKind (AssetKind (..))
 import LarpTools.Shader.ProgramHash (ProgramHash, mkProgramHash, renderProgramHash)
 import LarpTools.Shader.Selection (Selection (..))
 import LarpTools.Shader.Settings (SettingsSpec (..), Vendor (..), Wave (..), noOverrides, renderSettingsSpec)
+import LarpTools.Watch.Wake (Wake (..), renderWake)
 
 
 tests :: TestTree
@@ -139,9 +141,11 @@ table =
     , (["watch"], plain $ Watch $ WatchOptions Nothing Nothing Nothing [])
     ,
         ( ["watch", "--wait", "300", "--watchlist", "w.txt", "--since", "2026-12-08T11:05:00+01:00", "1783", "12"]
-        , plain $ Watch $ WatchOptions (Just 300) (Just "w.txt") (Just $ at "2026-12-08T10:05:00Z") [ForgeNumber 1783, ForgeNumber 12]
+        , plain $ Watch $ WatchOptions (Just $ WatchWait 300 WakeOurs) (Just "w.txt") (Just $ at "2026-12-08T10:05:00Z") [ForgeNumber 1783, ForgeNumber 12]
         )
-    , (["watch", "-s", "2026-12-08T10:05:00Z", "--wait=1", "7"], plain $ Watch $ WatchOptions (Just 1) Nothing (Just $ at "2026-12-08T10:05:00Z") [ForgeNumber 7])
+    , (["watch", "-s", "2026-12-08T10:05:00Z", "--wait=1", "7"], plain $ Watch $ WatchOptions (Just $ WatchWait 1 WakeOurs) Nothing (Just $ at "2026-12-08T10:05:00Z") [ForgeNumber 7])
+    , (["watch", "--wake", "all", "--wait", "60"], plain $ Watch $ WatchOptions (Just $ WatchWait 60 WakeAll) Nothing Nothing [])
+    , (["watch", "--wait", "60", "--wake=ours"], plain $ Watch $ WatchOptions (Just $ WatchWait 60 WakeOurs) Nothing Nothing [])
     , (["watch", "-v", "--", "5"], (plain $ Watch $ WatchOptions Nothing Nothing Nothing [ForgeNumber 5]) {verbosity = Verbose})
     ,
         ( ["review", "post", "--seen-after", "2026-12-08T10:05:00Z", "--dry-run", "--allow", "a.log", "7", "APPROVE", "abcdef1", "body.md", "c.json"]
@@ -309,6 +313,8 @@ refusals =
     [ refused "--wait above 0" "--wait" ["watch", "--wait", "0"]
     , refused "--wait a number" "--wait" ["watch", "--wait", "abc"]
     , refused "--wait not negative" "--wait" ["watch", "--wait", "-3"]
+    , refused "--wake ours or all" "--wake" ["watch", "--wait", "60", "--wake", "any"]
+    , refused "--wake only with --wait" "--wait SECS" ["watch", "--wake", "all"]
     , refused "--since a time" "--since" ["watch", "--since", "yesterday"]
     , refused "--since with a zone" "--since" ["watch", "--since", "2026-12-08T10:05:00"]
     , refused "watch N a number" "12x" ["watch", "12x"]
@@ -446,7 +452,7 @@ commands =
         [ Doctor <$> Gen.element [SelectedHost, AllHosts]
         , fmap Watch $
             WatchOptions
-                <$> Gen.maybe (Gen.integral $ Range.linear 1 100000)
+                <$> Gen.maybe (WatchWait <$> Gen.integral (Range.linear 1 100000) <*> Gen.enumBounded)
                 <*> Gen.maybe files
                 <*> Gen.maybe times
                 <*> Gen.list (Range.linear 0 4) numbers
@@ -578,7 +584,8 @@ render invocation = case invocation.command of
     Watch o ->
         ["watch"]
             <> common
-            <> opt "--wait" (show <$> o.waitSeconds)
+            <> opt "--wait" (show . (.seconds) <$> o.wait)
+            <> opt "--wake" (T.unpack . renderWake . (.wake) <$> o.wait)
             <> opt "--watchlist" o.watchlistFile
             <> opt "--since" (iso8601Show <$> o.sinceTime)
             <> map number o.extra

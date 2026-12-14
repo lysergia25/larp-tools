@@ -237,6 +237,7 @@ library
       LarpTools.TestStore
       LarpTools.Watch
       LarpTools.Watch.State
+      LarpTools.Watch.Wake
   other-modules:
       Paths_larp_tools
   hs-source-dirs:

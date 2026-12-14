@@ -8,6 +8,7 @@ module LarpTools.Cli.Types
     , Command (..)
     , DoctorScope (..)
     , WatchOptions (..)
+    , WatchWait (..)
     , ReviewPostOptions (..)
     , FetchBaseOptions (..)
     , ReleaseAction (..)
@@ -42,6 +43,7 @@ import LarpTools.Publish.Tester (TesterName)
 import LarpTools.Release.AssetKind (AssetKind)
 import LarpTools.Shader.Selection (Selection)
 import LarpTools.Shader.Settings (SettingsSpec)
+import LarpTools.Watch.Wake (Wake)
 
 
 -- | What to run, and the options every command shares.
@@ -109,14 +111,24 @@ data DoctorScope
 
 -- | @watch@'s options.
 data WatchOptions = WatchOptions
-    { waitSeconds :: Maybe Natural
-    -- ^ Check every so many seconds until there is news.
+    { wait :: Maybe WatchWait
+    -- ^ Check again and again until there is news.
     , watchlistFile :: Maybe FilePath
     -- ^ Others' threads to follow (see 'LarpTools.Watch.parseWatchlist').
     , sinceTime :: Maybe UTCTime
     -- ^ Look back to this time instead of the last check's start.
     , extra :: [ForgeNumber]
     -- ^ More threads to follow, this run only.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | How @watch --wait@ checks again.
+data WatchWait = WatchWait
+    { seconds :: Natural
+    -- ^ Between checks.
+    , wake :: Wake
+    -- ^ Which news ends the wait.
     }
     deriving stock (Eq, Show)
 

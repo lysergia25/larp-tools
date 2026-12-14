@@ -7,7 +7,8 @@ with who made them, and a head that moved past our last approval or
 change request (or past the sha in the thread's watchlist note). Our open
 pull requests are also checked for conflicts on every run: a conflict is
 two false @mergeable@ reads in a row, and a first false read is reported
-as unknown.
+as unknown. A wait ends on the news its 'Wake' names; the rest stays
+unreported until a report is printed.
 -}
 module LarpTools.Watch
     ( -- * Input
@@ -18,8 +19,10 @@ module LarpTools.Watch
 
       -- * One check
     , watchOnce
+    , Checked (..)
     , windowStart
     , pollPlan
+    , isOurs
     , Observed (..)
     , ObservedThread (..)
     , ObservedPull (..)
@@ -29,6 +32,7 @@ module LarpTools.Watch
     , headCheck
     , WatchReport (..)
     , ThreadNews (..)
+    , Whose (..)
     , WatchItem (..)
     , Activity (..)
     , LineRef (..)
@@ -48,6 +52,7 @@ module LarpTools.Watch
       -- * Waiting
     , conflictSet
     , wakes
+    , newsWakes
     , Waiting (..)
     , waitForNews
     , transientWatchError
@@ -116,6 +121,7 @@ import LarpTools.Forge.Types
     , shortSha
     )
 import LarpTools.Watch.State (SeenKey (..), WatchState (..), isSeen, markSeen)
+import LarpTools.Watch.Wake (Wake (..))
 
 
 -- | What a check needs besides the forge and the remembered state.
@@ -182,9 +188,19 @@ data WatchReport = WatchReport
 -- | A thread's news, in the order it is printed.
 data ThreadNews = ThreadNews
     { number :: ForgeNumber
+    , whose :: Whose
     , items :: NonEmpty WatchItem
     }
     deriving stock (Eq, Show)
+
+
+-- | Whose a thread is, as 'isOurs' tells.
+data Whose
+    = -- | One of the fork owner's pull requests.
+      Ours
+    | -- | A watched thread of someone else's, or an issue.
+      NotOurs
+    deriving stock (Eq, Show, Bounded, Enum)
 
 
 -- | One piece of news.
@@ -292,7 +308,7 @@ watchOnce
     :: (Pulls :> es, Issues :> es, Timeline :> es, Reviews :> es, Server :> es)
     => WatchInput
     -> WatchState
-    -> Eff es (Either WatchError (WatchReport, WatchState))
+    -> Eff es (Either WatchError Checked)
 watchOnce input state = runExceptT $ do
     me <- api getCurrentUser
     open <- api $ listPulls input.repo PullQuery {state = OnlyOpen, poster = Just input.owner, headBranch = Nothing}
@@ -317,9 +333,14 @@ windowStart input state =
 pollPlan :: WatchInput -> [PullRequest] -> [Thread] -> ([ForgeNumber], [Thread])
 pollPlan input open updated = (watched, polled)
   where
-    ours = map (.number) open <> [t.number | t <- updated, t.kind == PullThread, t.author == input.owner]
+    ours = map (.number) open <> [t.number | t <- updated, isOurs input t]
     watched = Set.toList $ Set.fromList $ ours <> map (.number) input.watchlist <> input.extra
     polled = sortOn (.number) [t | t <- updated, t.number `elem` watched]
+
+
+-- | Whether a thread is ours: a pull request the fork owner opened.
+isOurs :: WatchInput -> Thread -> Bool
+isOurs input t = t.kind == PullThread && t.author == input.owner
 
 
 -- | Everything a check gathered.
@@ -380,23 +401,42 @@ observeThread input me since state thread = do
     n = thread.number
 
 
--- | Decide the report and the next state from what a check gathered.
-diffState :: WatchInput -> WatchState -> Observed -> (WatchReport, WatchState)
+-- | One check's report, and the state to remember after it: which one
+-- depends on whether the report is printed.
+data Checked = Checked
+    { report :: WatchReport
+    , printed :: WatchState
+    -- ^ Once the report is printed: its news reported, and the next window
+    -- starting at this check.
+    , held :: WatchState
+    -- ^ When it is not: nothing reported, and the next window starting
+    -- where this one did, so the next check finds this news again; only
+    -- the @mergeable@ reads move on. With no news, the same as 'printed'.
+    }
+    deriving stock (Eq, Show)
+
+
+-- | Decide the report and the next states from what a check gathered.
+diffState :: WatchInput -> WatchState -> Observed -> Checked
 diffState input state observed =
-    ( WatchReport {since = observed.since, watched, threads = concat news, merges}
-    , state' {since = Just input.now, lastMergeable = mergeable}
-    )
+    Checked
+        { report = WatchReport {since = observed.since, watched, threads, merges}
+        , printed = state' {since = Just input.now, lastMergeable = mergeable}
+        , held = state {since = Just $ if null threads then input.now else observed.since, lastMergeable = mergeable}
+        }
   where
     (watched, _) = pollPlan input observed.open observed.updated
     (news, state') = mapAccumL' (threadNews input observed.me observed.since) state observed.threads
-    (merges, mergeable) = mergeLines state'.lastMergeable observed.open
+    threads = concat news
+    (merges, mergeable) = mergeLines state.lastMergeable observed.open
 
 
 -- | A thread's news and the state after reporting it.
 threadNews :: WatchInput -> Login -> UTCTime -> WatchState -> ObservedThread -> ([ThreadNews], WatchState)
-threadNews input me since state observed = (map (ThreadNews n) $ toList $ NE.nonEmpty items, state')
+threadNews input me since state observed = (map (ThreadNews n whose) $ toList $ NE.nonEmpty items, state')
   where
     n = observed.thread.number
+    whose = if isOurs input observed.thread then Ours else NotOurs
     fromTimeline =
         timelineItems me $ filter (not . isSeen state . SeenTimeline . (.entryId)) observed.timeline
     (reviewItems, reviewKeys) = maybe ([], []) (reviewNews me since state) observed.pull
@@ -634,18 +674,34 @@ conflictSet :: WatchReport -> Set ForgeNumber
 conflictSet report = Set.fromList [m.number | m <- report.merges, m.mergeability == Conflicting]
 
 
--- | Whether a check is news for someone waiting: any thread has news, or,
--- after the first check, a pull request conflicts that did not at the
+-- | Whether a check ends a wait: a thread's news that 'newsWakes', or,
+-- after the first check, a pull request that conflicts and did not at the
 -- previous check. A conflict that stands or clears does not wake.
-wakes :: Maybe (Set ForgeNumber) -> WatchReport -> Bool
-wakes previous report =
-    not (null report.threads)
+wakes :: Wake -> Maybe (Set ForgeNumber) -> WatchReport -> Bool
+wakes wake previous report =
+    any (newsWakes wake) report.threads
         || maybe False (not . (conflictSet report `Set.isSubsetOf`)) previous
+
+
+-- | Whether a thread's news ends a wait: with 'WakeAll' any; with
+-- 'WakeOurs' any on our pull requests, and on others' threads a state
+-- change or a moved head.
+newsWakes :: Wake -> ThreadNews -> Bool
+newsWakes wake news = case wake of
+    WakeAll -> True
+    WakeOurs -> news.whose == Ours || any ownerActs news.items
+  where
+    ownerActs = \case
+        StateChanged {} -> True
+        HeadMoved {} -> True
+        _ -> False
 
 
 -- | How a wait treats quiet checks and failed ones.
 data Waiting e m = Waiting
-    { pause :: m ()
+    { keep :: WatchState -> m (Either e ())
+    -- ^ Remember the state after a check.
+    , pause :: m ()
     -- ^ Between quiet checks.
     , transient :: e -> Bool
     -- ^ Whether a failure may pass if the check is tried again.
@@ -656,20 +712,25 @@ data Waiting e m = Waiting
 
 
 -- | Check, pause, and check again until a check 'wakes' or fails for
--- good; return that check. A transient failure is tried again (the count
--- of retries in a row starts over after a check that worked); the
--- conflicts compared are those of the last check that worked.
-waitForNews :: (Monad m) => Waiting e m -> m (Either e WatchReport) -> m (Either e WatchReport)
-waitForNews waiting check = go Nothing 0
+-- good; return that check's report, to be printed. Each check's state is
+-- kept before the next: 'printed' for the one that wakes, 'held' for a
+-- quiet one, so its news is reported by the check that wakes. A
+-- transient failure is tried again (the count of retries in a row starts
+-- over after a check that worked); the conflicts compared are those of
+-- the last check that worked. A state that cannot be kept ends the wait.
+waitForNews :: (Monad m) => Wake -> Waiting e m -> m (Either e Checked) -> m (Either e WatchReport)
+waitForNews wake waiting check = go Nothing 0
   where
-    go previous retries =
-        check >>= \case
-            Left e
-                | waiting.transient e -> waiting.beforeRetry (retries + 1) e >> go previous (retries + 1)
-                | otherwise -> pure $ Left e
-            Right report
-                | wakes previous report -> pure $ Right report
-                | otherwise -> waiting.pause >> go (Just $ conflictSet report) 0
+    go previous retries = check >>= either (failed previous retries) (decide previous)
+    failed previous retries e
+        | waiting.transient e = waiting.beforeRetry (retries + 1) e >> go previous (retries + 1)
+        | otherwise = pure $ Left e
+    decide previous checked
+        | wakes wake previous checked.report = (checked.report <$) <$> waiting.keep checked.printed
+        | otherwise =
+            waiting.keep checked.held >>= \case
+                Left e -> pure $ Left e
+                Right () -> waiting.pause >> go (Just $ conflictSet checked.report) 0
 
 
 -- | A failure the next try may not meet: no connection to the host (but

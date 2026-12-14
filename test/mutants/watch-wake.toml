@@ -1,0 +1,85 @@
+# watch --wait --wake (which news ends a wait; the news that does not
+# held unreported until the report that does) against the suite: each
+# mutant flips one guard the tests cover.
+# Run from anywhere: larp-tools mutate test/mutants/watch-wake.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+# --- what wakes
+[[mutant]]
+id = "ours-wake-like-others"
+file = "src/LarpTools/Watch.hs"
+from = "    WakeOurs -> news.whose == Ours || any ownerActs news.items"
+to = "    WakeOurs -> any ownerActs news.items"
+
+[[mutant]]
+id = "any-news-wakes"
+file = "src/LarpTools/Watch.hs"
+from = "    WakeOurs -> news.whose == Ours || any ownerActs news.items"
+to = "    WakeOurs -> True"
+
+[[mutant]]
+id = "state-change-quiet"
+file = "src/LarpTools/Watch.hs"
+from = "        StateChanged {} -> True"
+to = "        StateChanged {} -> False"
+
+[[mutant]]
+id = "head-moved-quiet"
+file = "src/LarpTools/Watch.hs"
+from = "        HeadMoved {} -> True"
+to = "        HeadMoved {} -> False"
+
+[[mutant]]
+id = "wake-all-as-ours"
+file = "src/LarpTools/Watch.hs"
+from = "    WakeAll -> True"
+to = "    WakeAll -> news.whose == Ours"
+
+[[mutant]]
+id = "nothing-is-ours"
+file = "src/LarpTools/Watch.hs"
+from = "isOurs input t = t.kind == PullThread && t.author == input.owner"
+to = "isOurs _ _ = False"
+
+# --- what a quiet check keeps
+[[mutant]]
+id = "quiet-check-reports"
+file = "src/LarpTools/Watch.hs"
+from = "waiting.keep checked.held"
+to = "waiting.keep checked.printed"
+
+[[mutant]]
+id = "held-window-moves-on"
+file = "src/LarpTools/Watch.hs"
+from = "held = state {since = Just $ if null threads then input.now else observed.since,"
+to = "held = state {since = Just input.now,"
+
+[[mutant]]
+id = "held-forgets-mergeable"
+file = "src/LarpTools/Watch.hs"
+from = "else observed.since, lastMergeable = mergeable}"
+to = "else observed.since}"
+
+# --- the command line
+[[mutant]]
+id = "wake-without-wait"
+file = "src/LarpTools/Cli/Check.hs"
+from = "(Nothing, Just _) -> Left \"--wake chooses what ends --wait: give --wait SECS too, or drop --wake\""
+to = "(Nothing, Just _) -> Right Nothing"
+
+[[mutant]]
+id = "default-wake-all"
+file = "src/LarpTools/Cli/Check.hs"
+from = "fromMaybe WakeOurs w"
+to = "fromMaybe WakeAll w"
+
+[[mutant]]
+id = "all-spelled-ours"
+file = "src/LarpTools/Watch/Wake.hs"
+from = "    \"all\" -> Right WakeAll"
+to = "    \"all\" -> Right WakeOurs"
