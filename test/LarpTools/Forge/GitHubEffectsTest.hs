@@ -28,7 +28,6 @@ import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Lazy qualified as LBS
-import Data.IORef qualified
 import Data.Map.Strict qualified as Map
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -48,7 +47,7 @@ import LarpTools.Fake
     , runReviewsFake
     , runTimelineFake
     )
-import LarpTools.Fixture (Recorded (..), fakeClock, fixtureFile, jsonReply, testClientOf, testToken, withFixture)
+import LarpTools.Fixture (Recorded (..), fakeClock, fixtureFile, jsonReply, newCounter, testClientOf, testToken, withFixture)
 import LarpTools.Forge.Effect.Issues (Issues, getThread, listUpdatedSince, runIssuesHttp)
 import LarpTools.Forge.Effect.PackageWrites (deletePackageVersion, runPackageWritesHttp)
 import LarpTools.Forge.Effect.Packages (getQuota, runPackagesHttp)
@@ -459,13 +458,6 @@ fake :: World -> Eff '[State World, State [FakeCall]] a -> a
 fake world program =
     let (a, _, _) = runPureEff $ runFake world program
      in a
-
-
--- | A counter: 1 on the first call, then 2, and so on.
-newCounter :: IO (IO Int)
-newCounter = do
-    ref <- Data.IORef.newIORef (0 :: Int)
-    pure $ Data.IORef.atomicModifyIORef' ref $ \k -> (k + 1, k + 1)
 
 
 gh :: FilePath -> IO LBS.ByteString

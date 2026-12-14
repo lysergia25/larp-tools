@@ -12,10 +12,10 @@ module LarpTools.MutateTest
     ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Exception (ErrorCall (..), SomeException, throwIO, try)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
@@ -106,7 +106,7 @@ data Call
     deriving stock (Eq, Show)
 
 
-runWorkFake :: (IOE :> es) => Script -> IORef [Call] -> IORef (Int, Int) -> Eff (Work : es) a -> Eff es a
+runWorkFake :: (IOE :> es) => Script -> TVar [Call] -> TVar (Int, Int) -> Eff (Work : es) a -> Eff es a
 runWorkFake world calls flight = interpret_ $ \case
     ReadOriginal _ path -> pure $ Right $ Map.lookup (sourcePath path) world.files
     TakeSnapshot folder -> do
@@ -123,16 +123,16 @@ runWorkFake world calls flight = interpret_ $ \case
     RunStep copy placement env _ step limit -> do
         let s = world.answer copy.name step.kind
         record $ Started copy.name step.kind limit placement env
-        liftIO $ atomicModifyIORef' flight $ \(now, most) -> ((now + 1, max most (now + 1)), ())
+        liftIO $ atomically $ modifyTVar' flight $ \(now, most) -> (now + 1, max most (now + 1))
         liftIO $ threadDelay $ s.delayMs * 1000
-        liftIO $ atomicModifyIORef' flight $ \(now, most) -> ((now - 1, most), ())
+        liftIO $ atomically $ modifyTVar' flight $ \(now, most) -> (now - 1, most)
         when s.explode $ liftIO $ throwIO $ ErrorCall "the interpreter broke"
         record $ Finished copy.name step.kind
         pure StepResult {exit = s.ends, seconds = s.takes, outputTail = ["tail of " <> T.pack copy.name], logFile = "/w/logs/" <> copy.name}
     RemoveCopy copy -> Right () <$ record (Removed copy.name)
     Note _ -> pure ()
   where
-    record c = liftIO $ atomicModifyIORef' calls $ \cs -> (c : cs, ())
+    record c = liftIO $ atomically $ modifyTVar' calls (c :)
 
 
 -- | A machine with the game state given: 32 CPUs, 16-31 efficient.
@@ -150,10 +150,10 @@ cpuList = either (error . T.unpack) id . parseCpuSet
 -- in order, and the most steps that ran at once.
 scenario :: GameState -> Script -> MutateInput -> IO (Either SomeException (Either MutateError Outcome), [Call], Int)
 scenario game world asked = do
-    calls <- newIORef []
-    flight <- newIORef (0, 0)
+    calls <- newTVarIO []
+    flight <- newTVarIO (0, 0)
     result <- try $ runEff . runMachineFake game . runWorkFake world calls flight . runPoolIO $ mutate asked
-    (,,) result . reverse <$> readIORef calls <*> (snd <$> readIORef flight)
+    (,,) result . reverse <$> readTVarIO calls <*> (snd <$> readTVarIO flight)
 
 
 -- | A plan: build and test commands, the mutants (id, from, to) of

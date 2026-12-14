@@ -8,7 +8,7 @@ module LarpTools.CommentTest
     ( tests
     ) where
 
-import Data.IORef (IORef, modifyIORef, newIORef, readIORef)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
 import Data.Text (Text)
 import Effectful (runEff, runPureEff)
 import Network.HTTP.Types (status403, status503)
@@ -198,7 +198,7 @@ throughTheServer =
     testGroup
         "through the server"
         [ testCase "the POST's payload, then the read-back by id" $ do
-            store <- newIORef []
+            store <- newTVarIO []
             withFixture (server store Nothing) $ \port seen -> do
                 client <- testClient port (Just testToken)
                 (result, _) <- runEff $ runLogCollect $ http client $ postComment input
@@ -212,7 +212,7 @@ throughTheServer =
         , testCase "a 403 is not permitted for this account; a 503 is not retried" $
             mapM_
                 ( \(reply, code) -> do
-                    store <- newIORef []
+                    store <- newTVarIO []
                     withFixture (server store $ Just reply) $ \port seen -> do
                         client <- testClient port (Just testToken)
                         (result, _) <- runEff $ runLogCollect $ http client $ postComment input
@@ -230,18 +230,18 @@ throughTheServer =
 
 -- | A local forge with issue 12, read by @me@; comments live in the
 -- store; a POST fails with the given reply when there is one.
-server :: IORef [IssueComment] -> Maybe Response -> Recorded -> IO Response
+server :: TVar [IssueComment] -> Maybe Response -> Recorded -> IO Response
 server store failPosts r = case (r.method, drop 2 r.path) of
     ("GET", ["user"]) -> pure $ ok $ Aeson.object ["login" Aeson..= ("me" :: Text)]
     ("GET", ["repos", "upstream", "game", "issues", "12"]) -> pure $ ok $ threadReply $ issueThread 12
-    ("GET", ["repos", "upstream", "game", "issues", "12", "comments"]) -> listing . map commentReply <$> readIORef store
+    ("GET", ["repos", "upstream", "game", "issues", "12", "comments"]) -> listing . map commentReply <$> readTVarIO store
     ("GET", ["repos", "upstream", "game", "issues", "comments", cid]) ->
-        maybe missing (ok . commentReply) . lookupComment cid <$> readIORef store
+        maybe missing (ok . commentReply) . lookupComment cid <$> readTVarIO store
     ("POST", _) | Just reply <- failPosts -> pure reply
     ("POST", ["repos", "upstream", "game", "issues", "12", "comments"]) -> case Aeson.eitherDecode r.body of
         Right (Aeson.Object o) | Just (Aeson.String body) <- KeyMap.lookup "body" o -> do
             let new = issueComment 501 "me" (T.replace "\n" "\r\n" body) (utc 11 0)
-            modifyIORef store (<> [new])
+            atomically $ modifyTVar' store (<> [new])
             pure $ created $ commentReply new
         _ -> pure missing
     _ -> pure missing

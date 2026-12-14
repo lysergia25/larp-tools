@@ -59,7 +59,7 @@ module LarpTools.Forge.Http
     ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (IOException, try)
 import Control.Monad (void, when, (>=>))
 import Control.Retry (RetryPolicyM (..), getRetryPolicyM)
@@ -69,7 +69,6 @@ import Data.Bifunctor (first)
 import Data.Either (fromRight)
 import Data.Foldable (toList)
 import Data.Functor ((<&>))
-import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
@@ -515,9 +514,9 @@ fetch client outgoing path uri = attempt 0
     attempt limited = do
         waitTurn client $ methodOf outgoing
         logEvent $ RequestSent (methodOf outgoing) path
-        retries <- liftIO $ newIORef (0 :: Int)
+        retries <- liftIO $ newTVarIO (0 :: Int)
         result <- liftIO $ try $ send client (countRetries retries) outgoing uri
-        retried <- liftIO $ readIORef retries
+        retried <- liftIO $ readTVarIO retries
         when (retried > 0) $ logEvent $ Retried path retried
         now <- liftIO client.settings.clock.now
         case result of
@@ -533,7 +532,7 @@ fetch client outgoing path uri = attempt 0
     countRetries ref =
         RetryPolicyM $ \status -> do
             delay <- getRetryPolicyM client.settings.retryPolicy status
-            when (isJust delay) $ modifyIORef' ref (+ 1)
+            when (isJust delay) $ atomically $ modifyTVar' ref (+ 1)
             pure delay
 
 

@@ -12,16 +12,16 @@ module LarpTools.Fixture
     , testClientWith
     , testClientOf
     , fakeClock
+    , newCounter
     , testToken
     , testTokenText
     , jsonReply
     , fixtureFile
     ) where
 
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, stateTVar, writeTVar)
 import Control.Retry (constantDelay, limitRetries)
 import Data.ByteString (ByteString)
-import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime, UTCTime (..), addUTCTime, fromGregorian)
 import Network.HTTP.Types (Header, Method, ResponseHeaders, Status, hContentType)
@@ -81,10 +81,17 @@ withFixture handler action = do
 -- write URLs back to itself).
 withFixtureOwnPort :: (Int -> Handler) -> (Int -> IO [Recorded] -> IO a) -> IO a
 withFixtureOwnPort handler action = do
-    portRef <- newIORef 0
-    withFixture (\r -> readIORef portRef >>= \port -> handler port r) $ \port seen -> do
-        writeIORef portRef port
+    portRef <- newTVarIO 0
+    withFixture (\r -> readTVarIO portRef >>= \port -> handler port r) $ \port seen -> do
+        atomically $ writeTVar portRef port
         action port seen
+
+
+-- | A counter for a handler: 1 on the first call, then 2, and so on.
+newCounter :: IO (IO Int)
+newCounter = do
+    count <- newTVarIO (0 :: Int)
+    pure $ atomically $ stateTVar count $ \k -> (k + 1, k + 1)
 
 
 -- | The token the suite uses: distinct enough to find anywhere it leaks.

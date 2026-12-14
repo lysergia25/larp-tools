@@ -10,9 +10,9 @@ module LarpTools.Release.PublishTest
     ( tests
     ) where
 
+import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
-import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Effectful (Eff, runEff, runPureEff)
@@ -637,12 +637,12 @@ viaServer =
 -- | Run a create against the local forge; whether the create answers 500.
 serverRun :: Bool -> IO (Either ReleaseError Outcome, [Recorded])
 serverRun createFails = do
-    state <- newIORef (False, False)
+    state <- newTVarIO (False, False)
     withSystemTempDirectory "release" $ \dir -> do
         let zipFile = dir </> T.unpack zipName
         BS.writeFile zipFile zipBytes
         let handler port r = do
-                (created, uploaded) <- readIORef state
+                (created, uploaded) <- readTVarIO state
                 let repo rest = ["api", "v1", "repos", "owner", "game"] <> rest
                     release = releaseJson port uploaded
                 case (r.method, r.path) of
@@ -654,10 +654,10 @@ serverRun createFails = do
                         | p == repo ["releases"] ->
                             if createFails
                                 then pure $ jsonReply status503 [] "{\"message\":\"busy\"}"
-                                else writeIORef state (True, False) >> pure (jsonReply status201 [] $ Aeson.encode $ releaseJson port False)
+                                else atomically (writeTVar state (True, False)) >> pure (jsonReply status201 [] $ Aeson.encode $ releaseJson port False)
                     ("POST", p)
                         | p == repo ["releases", "7", "assets"] ->
-                            writeIORef state (True, True) >> pure (jsonReply status201 [] $ Aeson.encode $ assetJson port)
+                            atomically (writeTVar state (True, True)) >> pure (jsonReply status201 [] $ Aeson.encode $ assetJson port)
                     ("GET", ["dl", _]) -> pure $ responseLBS status302 [("Location", BC.pack $ "http://127.0.0.1:" <> show port <> "/store/z")] ""
                     ("GET", ["store", "z"]) -> pure $ responseLBS status200 [] $ LBS.fromStrict zipBytes
                     _ -> pure missing

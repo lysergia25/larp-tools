@@ -10,7 +10,6 @@ import Control.Monad (join)
 import Data.Aeson (Value)
 import Data.Aeson.Types (Parser, parseJSON)
 import Data.ByteString (ByteString)
-import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
@@ -39,6 +38,7 @@ import LarpTools.Fixture
     , fakeClock
     , fixtureFile
     , jsonReply
+    , newCounter
     , testClient
     , testClientWith
     , testToken
@@ -264,9 +264,9 @@ retries =
     testGroup
         "retries"
         [ testCase "a GET that gets 503 twice is retried and succeeds" $ do
-            hits <- newIORef (0 :: Int)
+            hit <- newCounter
             let handler _ = do
-                    n <- atomicModifyIORef' hits $ \h -> (h + 1, h + 1)
+                    n <- hit
                     pure $
                         if n < 3
                             then jsonReply status503 [] "{}"

@@ -8,12 +8,12 @@ module LarpTools.Forge.EffectsTest
     ( tests
     ) where
 
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
 import Control.Monad (void)
 import Data.Aeson (Value, eitherDecode)
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Either (rights)
 import Data.Foldable (toList)
-import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, IOE, runEff, runPureEff, (:>))
@@ -150,11 +150,11 @@ tests =
         , testCase "getReadiness: Forgejo cannot tell it, and nothing is asked" $ do
             let program :: (Pulls :> es) => Eff es (Either ApiFailure (Maybe (Map.Map ForgeNumber Readiness)))
                 program = getReadiness repo [ForgeNumber 12]
-            asked <- newIORef (0 :: Int)
-            real <- viaServer (\_ -> modifyIORef asked (+ 1) >> pure missing) $ \client -> runPullsHttp client program
+            asked <- newTVarIO (0 :: Int)
+            real <- viaServer (\_ -> atomically (modifyTVar' asked (+ 1)) >> pure missing) $ \client -> runPullsHttp client program
             real @?= fake emptyWorld (runPullsFake program)
             real @?= Right Nothing
-            readIORef asked >>= (@?= 0)
+            readTVarIO asked >>= (@?= 0)
         , testCase "listReviews, getReview, listReviewComments: the same answers" $ do
             raw <- fixtureFile "reviews.json"
             reviews <- decoded (arrayOf decodeReview) raw
@@ -282,7 +282,7 @@ tests =
             length <$> real @?= Right 8
             fake world (runTimelineFake $ getTimeline repo (ForgeNumber 12) late) @?= Right []
         , testCase "createPendingReview, then submitReview: the same reviews as the fake's" $ do
-            stored <- newIORef ("PENDING" :: T.Text, "" :: T.Text)
+            stored <- newTVarIO ("PENDING" :: T.Text, "" :: T.Text)
             let me = Login "me"
                 world = emptyWorld {user = Right me}
                 commit = either (error . T.unpack) id $ mkSha "4b250ee1167782a43c786007a7c2f1b1d223764e"
@@ -302,10 +302,10 @@ tests =
                         ]
                 handler r = case (r.method, r.path) of
                     ("POST", ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews"]) ->
-                        ok . Aeson.encode . reviewJson <$> readIORef stored
+                        ok . Aeson.encode . reviewJson <$> readTVarIO stored
                     ("POST", ["api", "v1", "repos", "upstream", "game", "pulls", "12", "reviews", "100"]) -> do
-                        writeIORef stored ("APPROVED", "2026-12-08T01:00:00Z")
-                        ok . Aeson.encode . reviewJson <$> readIORef stored
+                        atomically $ writeTVar stored ("APPROVED", "2026-12-08T01:00:00Z")
+                        ok . Aeson.encode . reviewJson <$> readTVarIO stored
                     _ -> pure missing
                 program :: (ReviewWrites :> es) => Eff es [Either ApiFailure Review]
                 program =
@@ -373,9 +373,9 @@ tests =
             rights real @?= [tagSha, branchSha]
         , testCase "deleteAsset and editRelease send DELETE and PATCH to the release's paths, title and body only" $ do
             raw <- fixtureFile "release.json"
-            seen <- newIORef []
+            seen <- newTVarIO []
             let handler r = do
-                    modifyIORef seen (r :)
+                    atomically $ modifyTVar' seen (r :)
                     pure $ case r.method of
                         "DELETE" -> responseLBS status204 [] ""
                         _ -> ok raw
@@ -385,7 +385,7 @@ tests =
                         (,) <$> deleteAsset repo (ReleaseId 61) (AssetId 2) <*> editRelease repo (ReleaseId 61) ReleaseEdit {title = "T", body = "B"}
             deleted @?= Right ()
             (.releaseId) <$> edited @?= Right (ReleaseId 61)
-            requests <- reverse <$> readIORef seen
+            requests <- reverse <$> readTVarIO seen
             [(r.method, r.path) | r <- requests]
                 @?= [ ("DELETE", ["api", "v1", "repos", "upstream", "game", "releases", "61", "assets", "2"])
                     , ("PATCH", ["api", "v1", "repos", "upstream", "game", "releases", "61"])
@@ -434,9 +434,9 @@ tests =
             withSystemTempDirectory "put" $ \dir -> do
                 let file = dir </> "t.zip"
                 BS.writeFile file "zip bytes"
-                seen <- newIORef []
+                seen <- newTVarIO []
                 let handler r = do
-                        modifyIORef seen (r :)
+                        atomically $ modifyTVar' seen (r :)
                         pure $ case r.method of
                             "PUT" -> responseLBS status201 [] ""
                             _ -> responseLBS status204 [] ""
@@ -447,7 +447,7 @@ tests =
                             (,) <$> putPackageFile (Owner "owner") testPackage version "t.zip" file <*> deletePackageVersion (Owner "owner") testPackage version
                 put @?= Right ()
                 deleted @?= Right ()
-                requests <- reverse <$> readIORef seen
+                requests <- reverse <$> readTVarIO seen
                 [(r.method, r.path) | r <- requests]
                     @?= [ ("PUT", ["api", "packages", "owner", "generic", "larp-test", "demo-0123456789ab", "t.zip"])
                         , ("DELETE", ["api", "v1", "packages", "owner", "generic", "larp-test", "demo-0123456789ab"])
@@ -458,10 +458,10 @@ tests =
             withSystemTempDirectory "put" $ \dir -> do
                 let file = dir </> "t.zip"
                 BS.writeFile file "zip bytes"
-                seen <- newIORef (0 :: Int)
-                let handler _ = modifyIORef seen (+ 1) >> pure (responseLBS status502 [] "")
+                seen <- newTVarIO (0 :: Int)
+                let handler _ = atomically (modifyTVar' seen (+ 1)) >> pure (responseLBS status502 [] "")
                 put <- viaServer handler $ \client -> runPackageWritesHttp client $ putPackageFile (Owner "owner") testPackage (PackageVersion "v") "t.zip" file
-                readIORef seen >>= (@?= 1)
+                readTVarIO seen >>= (@?= 1)
                 either describeApiFailure (const "") put @?= "/api/packages/owner/generic/larp-test/v/t.zip: 502 server error"
         ]
   where

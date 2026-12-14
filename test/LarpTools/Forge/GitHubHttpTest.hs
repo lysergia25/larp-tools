@@ -12,7 +12,6 @@ import Control.Monad (join)
 import Data.Aeson (Value)
 import Data.Aeson.Types (Parser, parseJSON)
 import Data.ByteString (ByteString)
-import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Maybe (fromMaybe)
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import Effectful (Eff, IOE, runEff)
@@ -33,7 +32,7 @@ import Text.URI qualified as URI
 
 import LarpTools.Assert (assertContains, assertLeft, assertRight)
 import LarpTools.Fake (runLogCollect)
-import LarpTools.Fixture (Recorded (..), fakeClock, jsonReply, testClientOf, testToken, testTokenText, withFixture)
+import LarpTools.Fixture (Recorded (..), fakeClock, jsonReply, newCounter, testClientOf, testToken, testTokenText, withFixture)
 import LarpTools.Forge.Error (ApiFailure (..), PagingProblem (..), describeApiFailure)
 import LarpTools.Forge.Http
     ( Client
@@ -190,9 +189,9 @@ rateLimits =
             rateLimitRetry HttpPost t0 0 (limit 1) @?= Nothing
             rateLimitRetry HttpGet t0 0 (limit (-5)) @?= Just 1
         , testCase "a read that hits a secondary limit waits retry-after and is sent again" $ do
-            hits <- newIORef (0 :: Int)
+            hit <- newCounter
             let handler _ = do
-                    n <- atomicModifyIORef' hits $ \h -> (h + 1, h + 1)
+                    n <- hit
                     pure $ if n == 1 then jsonReply status403 [("retry-after", "7")] "{}" else jsonReply status200 [] "{}"
             withFixture handler $ \port seen -> do
                 (clock, slept) <- fakeClock

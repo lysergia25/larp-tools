@@ -34,8 +34,8 @@ module LarpTools.Mutate.Work
     , runWorkIO
     ) where
 
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (IOException, SomeException, bracket, displayException, try)
+import Control.Concurrent.STM (TMVar, atomically, newTMVarIO, putTMVar, takeTMVar)
+import Control.Exception (IOException, SomeException, bracket, bracket_, displayException, try)
 import Control.Monad (void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString (ByteString)
@@ -186,10 +186,10 @@ note = send . Note
 -- command).
 runWorkIO :: (IOE :> es) => FilePath -> (Text -> IO ()) -> Eff (Work : es) a -> Eff es a
 runWorkIO work say action = do
-    gitLock <- liftIO $ newMVar ()
+    gitLock <- liftIO $ newTMVarIO ()
     interpret_ (handle gitLock) action
   where
-    handle :: (IOE :> es) => MVar () -> Work (Eff localEs) b -> Eff es b
+    handle :: (IOE :> es) => TMVar () -> Work (Eff localEs) b -> Eff es b
     handle gitLock = \case
         ReadOriginal folder path -> liftIO $ readOriginalIO folder path
         TakeSnapshot folder -> liftIO $ either (Left . SnapshotRefused) id <$> guarded (Right <$> snapshotIO work folder)
@@ -281,7 +281,7 @@ commitWorkingTree work folder top = runExceptT $ do
     pure (BC.unpack $ BC.dropWhileEnd (== '/') $ BC.strip prefix, T.strip $ lenient commit)
 
 
-copyIO :: MVar () -> FilePath -> Source -> String -> IO (Either Text Copy)
+copyIO :: TMVar () -> FilePath -> Source -> String -> IO (Either Text Copy)
 copyIO gitLock work source name = do
     let root = work </> "copies" </> name
     createDirectoryIfMissing True $ takeDirectory root
@@ -293,8 +293,9 @@ copyIO gitLock work source name = do
                 ExitSuccess -> Right Copy {name, root, folder = root, worktreeOf = Nothing}
                 ExitFailure _ -> Left $ "cp could not copy " <> T.pack source.original <> ": " <> T.strip (lenient $ LBS.toStrict err)
         GitSource {top, inside, commit} -> do
-            added <- withMVar gitLock $ \_ ->
-                git top ["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet", root, T.unpack commit]
+            added <-
+                withLock gitLock $
+                    git top ["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet", root, T.unpack commit]
             pure $ case added of
                 Left why -> Left why
                 Right _ -> Right Copy {name, root, folder = if null inside then root else root </> inside, worktreeOf = Just top}
@@ -387,10 +388,16 @@ tailOf file =
         pure $ if from > 0 then BC.drop 1 (BC.dropWhile (/= '\n') bytes) else bytes
 
 
-removeIO :: MVar () -> Copy -> IO (Either Text ())
+removeIO :: TMVar () -> Copy -> IO (Either Text ())
 removeIO gitLock copy = do
     removed <- case copy.worktreeOf of
         Nothing -> pure $ Right ()
-        Just top -> withMVar gitLock $ \_ -> void <$> git top ["worktree", "remove", "--force", "--force", copy.root]
+        Just top -> withLock gitLock $ void <$> git top ["worktree", "remove", "--force", "--force", copy.root]
     removePathForcibly copy.root
     pure removed
+
+
+-- | Run the action holding the lock, one holder at a time; the lock is
+-- put back when the action returns or throws.
+withLock :: TMVar () -> IO a -> IO a
+withLock lock = bracket_ (atomically $ takeTMVar lock) (atomically $ putTMVar lock ())

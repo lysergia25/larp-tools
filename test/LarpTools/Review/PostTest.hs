@@ -9,9 +9,9 @@ module LarpTools.Review.PostTest
     ( tests
     ) where
 
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
 import Data.Aeson (Value, object, (.=))
 import Data.Foldable (toList)
-import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Data.Time (UTCTime (..), fromGregorian)
@@ -496,7 +496,7 @@ throughTheServer =
 -- POST with 503), and plays back the review from what was sent.
 newForge :: LBS.ByteString -> Bool -> IO (Recorded -> IO Response)
 newForge diff failPosts = do
-    stored <- newIORef Nothing
+    stored <- newTVarIO Nothing
     pure $ \req -> case (req.method, drop 2 req.path) of
         ("GET", ["user"]) -> ok $ object ["login" .= ("me" :: Text)]
         ("GET", ["repos", "upstream", "game", "pulls", "7"]) -> ok pullJson
@@ -504,21 +504,21 @@ newForge diff failPosts = do
             pure $ responseLBS status200 [("content-type", "text/plain; charset=utf-8")] diff
         ("GET", ["repos", "upstream", "game", "issues", "7", "comments"]) -> listing []
         ("GET", ["repos", "upstream", "game", "pulls", "7", "reviews"]) ->
-            readIORef stored >>= listing . maybe [] (\r -> [reviewJson r])
+            readTVarIO stored >>= listing . maybe [] (\r -> [reviewJson r])
         ("POST", _) | failPosts -> pure $ jsonReply status503 [] "{}"
         ("POST", ["repos", "upstream", "game", "pulls", "7", "reviews"]) -> do
             sent <- either fail pure $ Aeson.eitherDecode req.body
             let review = Stored {state = "PENDING", sent, body = textField "body" sent}
-            writeIORef stored $ Just review
+            atomically $ writeTVar stored $ Just review
             ok $ reviewJson review
         ("POST", ["repos", "upstream", "game", "pulls", "7", "reviews", "100"]) -> do
             submit <- either fail pure $ Aeson.eitherDecode req.body
-            modifyIORef stored $ fmap $ \r -> r {state = textField "event" submit, body = textField "body" submit, sent = r.sent}
-            readIORef stored >>= maybe (pure missing) (ok . reviewJson)
+            atomically $ modifyTVar' stored $ fmap $ \r -> r {state = textField "event" submit, body = textField "body" submit, sent = r.sent}
+            readTVarIO stored >>= maybe (pure missing) (ok . reviewJson)
         ("GET", ["repos", "upstream", "game", "pulls", "7", "reviews", "100"]) ->
-            readIORef stored >>= maybe (pure missing) (ok . reviewJson)
+            readTVarIO stored >>= maybe (pure missing) (ok . reviewJson)
         ("GET", ["repos", "upstream", "game", "pulls", "7", "reviews", "100", "comments"]) ->
-            readIORef stored >>= listing . maybe [] commentsJson
+            readTVarIO stored >>= listing . maybe [] commentsJson
         _ -> pure missing
   where
     ok :: Value -> IO Response

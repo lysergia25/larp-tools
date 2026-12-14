@@ -10,8 +10,8 @@ module LarpTools.Review.RequestTest
     ( tests
     ) where
 
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Monad (void)
-import Data.IORef (IORef, modifyIORef, newIORef, readIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Effectful (runEff, runPureEff)
@@ -328,7 +328,7 @@ throughTheServer =
     testGroup
         "through the server"
         [ testCase "request: the payload, then the pull request and reviews read back" $ do
-            store <- newIORef []
+            store <- newTVarIO []
             withFixture (server store Nothing) $ \port seen -> do
                 client <- testClient port (Just testToken)
                 (result, _) <- runEff $ runLogCollect $ runPullsHttp client . runReviewsHttp client . runReviewerWritesHttp client $ requestReview requestInput
@@ -339,7 +339,7 @@ throughTheServer =
         , testCase "request and dismiss: a 403 is not permitted for this account, exit 3, sent once; a 503 is not retried" $
             mapM_
                 ( \(reply, code) -> do
-                    store <- newIORef [reviewBy 5 "alice" Approved (Just headSha) (utc 9 0)]
+                    store <- newTVarIO [reviewBy 5 "alice" Approved (Just headSha) (utc 9 0)]
                     withFixture (server store $ Just reply) $ \port seen -> do
                         client <- testClient port (Just testToken)
                         (requested, _) <-
@@ -362,7 +362,7 @@ throughTheServer =
                 , (jsonReply status503 [] "{}", 5)
                 ]
         , testCase "dismiss: the payload, then the review read back as dismissed" $ do
-            store <- newIORef [reviewBy 5 "alice" Approved (Just headSha) (utc 9 0)]
+            store <- newTVarIO [reviewBy 5 "alice" Approved (Just headSha) (utc 9 0)]
             withFixture (server store Nothing) $ \port seen -> do
                 client <- testClient port (Just testToken)
                 (result, _) <-
@@ -383,26 +383,26 @@ throughTheServer =
 
 -- | A local forge with our PR 7 (by @me@ when dismissing, the reviews in
 -- the store); a POST fails with the given reply when there is one.
-server :: IORef [Review] -> Maybe Response -> Recorded -> IO Response
+server :: TVar [Review] -> Maybe Response -> Recorded -> IO Response
 server store failPosts r = case (r.method, drop 2 r.path) of
     ("GET", ["user"]) -> pure $ ok $ Aeson.object ["login" Aeson..= ("me" :: Text)]
     ("GET", ["repos", "upstream", "game", "pulls", "7"]) -> do
-        reviews <- readIORef store
+        reviews <- readTVarIO store
         let requested = [who | rv <- reviews, rv.state /= Commented, not rv.dismissed, ByUser who <- [rv.reviewer]]
         pure $ ok $ pullReply (pull 7 "me" Open headSha True) {requestedReviewers = requested}
-    ("GET", ["repos", "upstream", "game", "pulls", "7", "reviews"]) -> listing . map reviewReply <$> readIORef store
+    ("GET", ["repos", "upstream", "game", "pulls", "7", "reviews"]) -> listing . map reviewReply <$> readTVarIO store
     ("GET", ["repos", "upstream", "game", "pulls", "7", "reviews", rid]) ->
-        maybe missing (ok . reviewReply) . lookupReview rid <$> readIORef store
+        maybe missing (ok . reviewReply) . lookupReview rid <$> readTVarIO store
     ("POST", _) | Just reply <- failPosts -> pure reply
     ("POST", ["repos", "upstream", "game", "pulls", "7", "requested_reviewers"]) -> case Aeson.eitherDecode r.body of
         Right (Aeson.Object o) | Just (Aeson.Array users) <- KeyMap.lookup "reviewers" o -> do
             let made = [(reviewBy i "x" ReviewRequested Nothing (utc 11 0)) {reviewer = ByUser (Login u), submittedAt = Nothing} | (i, Aeson.String u) <- zip [20 ..] (foldr (:) [] users)]
-            modifyIORef store (<> made)
+            atomically $ modifyTVar' store (<> made)
             pure $ jsonReply status201 [] $ Aeson.encode $ map reviewReply made
         _ -> pure missing
     ("POST", ["repos", "upstream", "game", "pulls", "7", "reviews", rid, "dismissals"]) -> do
-        modifyIORef store $ map $ \rv -> if idIs rid rv then rv {dismissed = True} else rv
-        maybe missing (ok . reviewReply) . lookupReview rid <$> readIORef store
+        atomically $ modifyTVar' store $ map $ \rv -> if idIs rid rv then rv {dismissed = True} else rv
+        maybe missing (ok . reviewReply) . lookupReview rid <$> readTVarIO store
     _ -> pure missing
   where
     lookupReview rid = foldr (\rv acc -> if idIs rid rv then Just rv else acc) Nothing
