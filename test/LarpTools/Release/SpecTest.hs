@@ -23,7 +23,7 @@ import LarpTools.Forge.Release (AssetName (..))
 import LarpTools.Forge.Types (Tag (..))
 import LarpTools.Release.AssetKind (AssetKind (..))
 import LarpTools.Release.BuildTxt (BuildTxt (..), buildField, parseBuildTxt, renderBuildTxt)
-import LarpTools.Release.Spec (BuildTxtSpec (..), CacheLabel (..), ChecksumKind (..), ReleaseSpec (..), cacheLabel, loadSpec, mkNamePattern, parseSpec, patternName, renderCacheLabel, zipPatterns)
+import LarpTools.Release.Spec (BuildTxtSpec (..), CacheLabel (..), ChecksumKind (..), ReleaseSpec (..), cacheLabel, candidateNames, loadSpec, mkNamePattern, parseSpec, patternName, renderCacheLabel, renderNamePattern, splitTag)
 
 
 tests :: TestTree
@@ -32,10 +32,14 @@ tests =
         "Release.Spec"
         [ testCase "the committed spec decodes to its values" $ do
             spec <- committed
-            map (`patternName` Tag "v1.3.1-linux-rc.3") (toList $ zipPatterns spec FullZip)
-                @?= map AssetName ["larp-v1.3.1-linux-rc.3-linux-FULL.zip", "larp-v1.3.1-linux-rc.3-linux-linux-FULL.zip", "larp-v1.3.1-linux-rc.3-linux-proton-FULL.zip"]
-            map (`patternName` Tag "v1.3.0") (toList $ zipPatterns spec UpdateZip)
+            candidateNames spec FullZip (Tag "v1.3.1-linux-rc.3")
+                @?= map AssetName ["larp-v1.3.1-linux-rc.3-linux-FULL.zip", "larp-v1.3.1-linux-rc.3-linux-linux-FULL.zip", "larp-v1.3.1-linux-rc.3-linux-proton-FULL.zip", "larp-v1.3.1-linux-linux-rc.3-linux-FULL.zip"]
+            candidateNames spec UpdateZip (Tag "v1.3.0")
                 @?= map AssetName ["larp-v1.3.0-linux-UPDATE.zip", "larp-v1.3.0-linux-linux-UPDATE.zip", "larp-v1.3.0-linux-proton-UPDATE.zip"]
+            candidateNames spec FullZip (Tag "v1.4-rc.1")
+                @?= map AssetName ["larp-v1.4-rc.1-linux-FULL.zip", "larp-v1.4-rc.1-linux-linux-FULL.zip", "larp-v1.4-rc.1-linux-proton-FULL.zip", "larp-v1.4-linux-rc.1-linux-FULL.zip"]
+            candidateNames spec UpdateZip (Tag "v1.4-rc.1")
+                @?= map AssetName ["larp-v1.4-rc.1-linux-UPDATE.zip", "larp-v1.4-rc.1-linux-linux-UPDATE.zip", "larp-v1.4-rc.1-linux-proton-UPDATE.zip", "larp-v1.4-linux-rc.1-linux-UPDATE.zip"]
             spec.sumsFiles @?= AssetName "SHA256SUMS.txt" :| [AssetName "sha256.txt"]
             spec.checksumSources @?= SumsFileKind :| [BodyLineKind]
             spec.buildTxt.headerLines @?= 2
@@ -55,11 +59,27 @@ tests =
             text <- T.readFile "spec/releases.toml"
             void $ assertLeft $ parseSpec $ T.replace "sums-files = [\"SHA256SUMS.txt\", \"sha256.txt\"]" "sums-files = []" text
             void $ assertLeft $ parseSpec $ T.replace "\"larp-{tag}-linux-proton-FULL.zip\"" "\"larp-linux-FULL.zip\"" text
-        , testCase "mkNamePattern: exactly one {tag}, no other brace" $ do
+        , testCase "mkNamePattern: exactly one {tag}, or {version} then {pre} once each; no other brace" $ do
             void $ assertRight $ mkNamePattern "a-{tag}-b.zip"
             void $ assertLeft $ mkNamePattern "a-b.zip"
             void $ assertLeft $ mkNamePattern "{tag}-{tag}"
             void $ assertLeft $ mkNamePattern "{tag}-{x}"
+            split <- assertRight $ mkNamePattern "a-{version}-c{pre}-b.zip"
+            renderNamePattern split @?= "a-{version}-c{pre}-b.zip"
+            patternName split (Tag "v1.4-rc.1") @?= Just (AssetName "a-v1.4-c-rc.1-b.zip")
+            void $ assertLeft $ mkNamePattern "a-{version}-b.zip"
+            void $ assertLeft $ mkNamePattern "a-{pre}-{version}-b.zip"
+            void $ assertLeft $ mkNamePattern "{version}-{version}{pre}"
+            void $ assertLeft $ mkNamePattern "{version}{pre}-{pre}"
+            void $ assertLeft $ mkNamePattern "{tag}-{pre}"
+            void $ assertLeft $ mkNamePattern "{version}{pre}-{x}"
+        , testCase "splitTag: v and dot-separated numbers, then the rest; nothing for a tag without a version" $ do
+            splitTag (Tag "v1.4-rc.1") @?= Just ("v1.4", "-rc.1")
+            splitTag (Tag "v1.3.1-linux-rc.3") @?= Just ("v1.3.1", "-linux-rc.3")
+            splitTag (Tag "v1.4") @?= Just ("v1.4", "")
+            map (splitTag . Tag) ["1.4-rc.1", "v-rc.1", "v1..4-rc.1", "v1.4.-rc.1", "nightly"] @?= replicate 5 Nothing
+            split <- assertRight $ mkNamePattern "a-{version}{pre}.zip"
+            patternName split (Tag "nightly") @?= Nothing
         , testCase "cache labels as release-notes.py's cache_impact gives them" $ do
             spec <- committed
             let label = cacheLabel spec.cacheRules

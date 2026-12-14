@@ -8,8 +8,14 @@ fetch-base --into DIR [--only full|update] [--upstream OWNER/NAME] TAG`:
 
 - The release is the host's upstream's release of TAG. `planFetch` picks,
   per kind, the one asset whose name a spec pattern gives for the tag
-  (none or several is an error) and the first of the spec's checksum
-  files the release carries.
+  (`candidateNames`: the patterns' names in order, each once; none or
+  several is an error, and none lists the names looked for) and the first
+  of the spec's checksum files the release carries. From 1.4 on upstream
+  puts the channel between the version and the pre-release part, while
+  the tag names no channel: `v1.4-rc.1` holds
+  `larp-v1.4-linux-rc.1-linux-FULL.zip` and `...-UPDATE.zip`; older
+  releases keep the channel after the tag (`v1.3.1-linux-rc.3`,
+  `v1.3.0`'s `-linux-linux-`).
 - Checksums (`LarpTools.Release.Checksum`): the checksum file
   (`sha256sum` format; one damaged line makes it unreadable) and the
   notes' `NAME  HEX` lines, in the spec's order. `checksumPlan` refuses a
@@ -186,7 +192,8 @@ delete may have happened.
 
 `spec/releases.toml`, decoded by `LarpTools.Release.Spec` into closed
 types (unknown keys refused): the Linux zips' name patterns per kind
-(`{tag}` once), the checksum files, the checksum source order
+(`{tag}` once, or `{version}` then `{pre}` once each: `splitTag` cuts a
+tag into `v` and its numbers, and the rest), the checksum files, the checksum source order
 (`sums-file`, `body-line`), upstream's `BUILD.txt` (header lines, then
 fields; `LarpTools.Release.BuildTxt` parses and renders it in CRLF), the
 cache-label rules (`cacheLabel`: path prefixes to `full` or

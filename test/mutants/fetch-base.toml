@@ -1,0 +1,52 @@
+# fetch-base's asset names (the 1.4 split form: {version}, then {pre};
+# each candidate name once) against the suite: each mutant flips one
+# guard the tests cover.
+# Run from anywhere: larp-tools mutate test/mutants/fetch-base.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+[[mutant]]
+id = "split-form-gives-nothing"
+file = "src/LarpTools/Release/Spec.hs"
+from = "SplitTag before middle after -> (\\(version, pre) -> before <> version <> middle <> pre <> after) <$> splitTag tag"
+to = "SplitTag {} -> Nothing"
+
+[[mutant]]
+id = "split-form-swapped"
+file = "src/LarpTools/Release/Spec.hs"
+from = "before <> version <> middle <> pre <> after"
+to = "before <> pre <> middle <> version <> after"
+
+[[mutant]]
+id = "names-not-once-each"
+file = "src/LarpTools/Release/Spec.hs"
+from = "candidateNames spec kind tag = nub $"
+to = "candidateNames spec kind tag = id $"
+
+[[mutant]]
+id = "version-any-text"
+file = "src/LarpTools/Release/Spec.hs"
+from = "if all (\\part -> not (T.null part) && T.all isDigit part) (T.splitOn \".\" number)"
+to = "if True"
+
+[[mutant]]
+id = "version-empty-part"
+file = "src/LarpTools/Release/Spec.hs"
+from = "not (T.null part) && T.all isDigit part"
+to = "T.all isDigit part"
+
+[[mutant]]
+id = "split-stray-brace"
+file = "src/LarpTools/Release/Spec.hs"
+from = "SplitTag before middle after <$ plain [before, middle, after]"
+to = "SplitTag before middle after <$ Right ()"
+
+[[mutant]]
+id = "fetch-ignores-split-form"
+file = "spec/releases.toml"
+from = "  \"larp-{version}-linux{pre}-linux-FULL.zip\",\n"
+to = ""

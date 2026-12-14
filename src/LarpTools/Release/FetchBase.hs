@@ -70,7 +70,7 @@ import LarpTools.Release.Checksum
     , verifyFile
     )
 import LarpTools.Release.Sha256 (Sha256, renderSha256)
-import LarpTools.Release.Spec (ReleaseSpec (..), patternName, zipPatterns)
+import LarpTools.Release.Spec (ReleaseSpec (..), candidateNames)
 
 
 -- | What to fetch, and where to.
@@ -117,7 +117,7 @@ sumsFileLimit = 65_536
 planFetch :: ReleaseSpec -> NonEmpty AssetKind -> Release -> Either FetchBaseError FetchPlan
 planFetch spec kinds release = do
     zips <- forM (NE.nub kinds) $ \kind -> do
-        let names = map (`patternName` release.tag) $ toList $ zipPatterns spec kind
+        let names = candidateNames spec kind release.tag
         case filter ((`elem` names) . (.name)) release.assets of
             [one] -> (kind,one,) <$> urlOf one
             [] -> Left $ NoSuchAsset kind names

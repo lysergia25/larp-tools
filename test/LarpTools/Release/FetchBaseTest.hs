@@ -160,6 +160,21 @@ standard =
     served = zips <> [("SHA256SUMS.txt", sumsOf zips), ("larp-v9.1.0-linux-rc.1-windows-FULL.zip", "win"), ("larp-v9.0.0-linux-FULL.zip", "old")]
 
 
+-- | Upstream's v1.4-rc.1 assets as its release lists them: from 1.4 on
+-- the channel sits between the version and the pre-release part, while
+-- the tag stays @v1.4-rc.1@.
+v14Assets :: [Text]
+v14Assets =
+    [ "larp-v1.4-linux-rc.1-linux-FULL.zip"
+    , "larp-v1.4-linux-rc.1-linux-UPDATE.zip"
+    , "larp-v1.4-rc.1-windows-FULL.zip"
+    , "larp-v1.4-rc.1-windows-UPDATE.zip"
+    , "larp-v1.4-amd-rc.1-windows-amd-FULL.zip"
+    , "larp-v1.4-arc-rc.1-windows-arc-FULL.zip"
+    , "SHA256SUMS.txt"
+    ]
+
+
 input :: ReleaseSpec -> NonEmpty AssetKind -> FetchInput
 input spec kinds = FetchInput {repo = upstream, tag = theTag, into = "/into", kinds, spec}
 
@@ -195,6 +210,39 @@ plans =
             [x.name | (_, x, _) <- NE.toList a.zips] @?= [AssetName "larp-v1.3.0-linux-linux-UPDATE.zip"]
             b <- assertRight $ planFetch spec (FullZip :| []) $ named "v1.1.12" ["larp-v1.1.12-linux-proton-FULL.zip", "larp-v1.1.12-windows-nvidia-FULL.zip"]
             [x.name | (_, x, _) <- NE.toList b.zips] @?= [AssetName "larp-v1.1.12-linux-proton-FULL.zip"]
+        , testCase "v1.3.1's -linux-linux- and v1.3.1-linux-rc.3's -linux- names are still found" $ do
+            spec <- committed
+            let named t = releaseOf (Tag t) ""
+            a <- assertRight $ planFetch spec both $ named "v1.3.1" ["larp-v1.3.1-linux-linux-FULL.zip", "larp-v1.3.1-linux-linux-UPDATE.zip", "larp-v1.3.1-windows-FULL.zip"]
+            [(k, x.name) | (k, x, _) <- NE.toList a.zips] @?= [(FullZip, AssetName "larp-v1.3.1-linux-linux-FULL.zip"), (UpdateZip, AssetName "larp-v1.3.1-linux-linux-UPDATE.zip")]
+            b <- assertRight $ planFetch spec both $ named "v1.3.1-linux-rc.3" ["larp-v1.3.1-linux-rc.3-linux-FULL.zip", "larp-v1.3.1-linux-rc.3-linux-UPDATE.zip", "larp-v1.3.1-amd-rc.3-windows-amd-FULL.zip"]
+            [(k, x.name) | (k, x, _) <- NE.toList b.zips] @?= [(FullZip, AssetName "larp-v1.3.1-linux-rc.3-linux-FULL.zip"), (UpdateZip, AssetName "larp-v1.3.1-linux-rc.3-linux-UPDATE.zip")]
+        , testCase "v1.4-rc.1: the channel before the pre-release part; FULL and UPDATE found, Windows, AMD and Arc not taken" $ do
+            spec <- committed
+            let release = releaseOf (Tag "v1.4-rc.1") "" v14Assets
+            plan <- assertRight $ planFetch spec both release
+            [(k, a.name) | (k, a, _) <- NE.toList plan.zips] @?= [(FullZip, AssetName "larp-v1.4-linux-rc.1-linux-FULL.zip"), (UpdateZip, AssetName "larp-v1.4-linux-rc.1-linux-UPDATE.zip")]
+            (.name) . fst <$> plan.sums @?= Just (AssetName "SHA256SUMS.txt")
+            only <- assertRight $ planFetch spec (UpdateZip :| []) release
+            [(k, a.name) | (k, a, _) <- NE.toList only.zips] @?= [(UpdateZip, AssetName "larp-v1.4-linux-rc.1-linux-UPDATE.zip")]
+        , testCase "v1.4-rc.1 with only its Windows, AMD and Arc zips: none is taken, and the looked-for list names the 1.4 form" $ do
+            spec <- committed
+            let others = filter (not . ("-linux-" `T.isInfixOf`)) v14Assets
+            failure <- assertLeft $ planFetch spec (FullZip :| []) $ releaseOf (Tag "v1.4-rc.1") "" others
+            failure
+                @?= NoSuchAsset
+                    FullZip
+                    (map AssetName ["larp-v1.4-rc.1-linux-FULL.zip", "larp-v1.4-rc.1-linux-linux-FULL.zip", "larp-v1.4-rc.1-linux-proton-FULL.zip", "larp-v1.4-linux-rc.1-linux-FULL.zip"])
+            assertContains "looked for larp-v1.4-rc.1-linux-FULL.zip" $ describeFetchBaseError failure
+            assertContains "larp-v1.4-linux-rc.1-linux-FULL.zip)" $ describeFetchBaseError failure
+            -- A tag with no pre-release part has no 1.4 form of its own:
+            -- the -linux-linux- name already is it, and it is named once.
+            final <- assertLeft $ planFetch spec (UpdateZip :| []) $ releaseOf (Tag "v1.4") "" ["larp-v1.4-windows-UPDATE.zip"]
+            final @?= NoSuchAsset UpdateZip (map AssetName ["larp-v1.4-linux-UPDATE.zip", "larp-v1.4-linux-linux-UPDATE.zip", "larp-v1.4-linux-proton-UPDATE.zip"])
+        , testCase "v1.4-rc.1 with the 1.4 form and an older form of one kind: ambiguous, so exactly one must match" $ do
+            spec <- committed
+            failure <- assertLeft $ planFetch spec both $ releaseOf (Tag "v1.4-rc.1") "" ("larp-v1.4-rc.1-linux-linux-FULL.zip" : v14Assets)
+            failure @?= AssetAmbiguous FullZip [AssetName "larp-v1.4-rc.1-linux-linux-FULL.zip", AssetName "larp-v1.4-linux-rc.1-linux-FULL.zip"]
         , testCase "two-full-assets: two names of one kind are ambiguous; none is missing, naming what was looked for" $ do
             spec <- committed
             two <- assertLeft $ planFetch spec both $ releaseWith "" [fullName, "larp-v9.1.0-linux-rc.1-linux-linux-FULL.zip", updateName]

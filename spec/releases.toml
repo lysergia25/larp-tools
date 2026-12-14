@@ -10,16 +10,22 @@
 # docs/releases.md names larp-vX.Y.Z-linux-proton-*.zip; releases since
 # v1.2.0 use -linux-*.zip after the tag (the tag itself may end in -linux,
 # as v1.2.4-linux does), and v1.3.0 used -linux-linux-*.zip after a tag
-# without -linux.
+# without -linux. From 1.4 on the channel sits between the version and the
+# pre-release part while the tag names no channel (v1.4-rc.1 holds
+# larp-v1.4-linux-rc.1-linux-FULL.zip): a pattern may instead hold
+# {version} (v and the numbers, v1.4) then {pre} (the rest of the tag,
+# -rc.1, or nothing), once each.
 linux-full = [
   "larp-{tag}-linux-FULL.zip",
   "larp-{tag}-linux-linux-FULL.zip",
   "larp-{tag}-linux-proton-FULL.zip",
+  "larp-{version}-linux{pre}-linux-FULL.zip",
 ]
 linux-update = [
   "larp-{tag}-linux-UPDATE.zip",
   "larp-{tag}-linux-linux-UPDATE.zip",
   "larp-{tag}-linux-proton-UPDATE.zip",
+  "larp-{version}-linux{pre}-linux-UPDATE.zip",
 ]
 # Checksum files a release may carry, in sha256sum's format ("HEX  NAME"
 # or "HEX *NAME"): the current name, then the one v1.2.5 to v1.2.6 used.
