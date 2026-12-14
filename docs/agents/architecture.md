@@ -27,6 +27,31 @@ at every level:
   unit tests, with no fakes; the effect layer gets scenario tests on the
   fakes; the interpreters get the fixture-server tests.
 
+## Design laws
+
+These hold for every change; the sections below are their forms in this
+repository.
+
+- Make invalid states unrepresentable: a value that can be wrong gets a
+  type that can't hold the wrong value; a runtime check is only a bug
+  trap behind the type.
+- One source: when two things must agree, derive one from the other.
+  Never store a value that can be computed; never keep two copies equal
+  by hand or by a test that compares them.
+- The callee owns a precondition every caller needs; a field every
+  variant of a sum type carries moves up into the record that holds it.
+- Ask for the least access: constraints over a concrete monad, a record
+  of what's needed over the whole config.
+- Name what the code does, with no metaphors. Before adding an
+  abstraction, or removing one, name its consumers and show their code
+  with and without it.
+
+Accepted: `parseReviewEvent :: Text -> Either Text ReviewEvent`
+(`LarpTools.Forge.Review`), where the rest of the code takes
+`ReviewEvent`.
+
+Rejected: passing the event as `Text` and checking it where it's used.
+
 ## Errors
 
 - One error type per operation, and one function that renders it; a

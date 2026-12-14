@@ -36,6 +36,8 @@ kinds, also read its file, which holds that topic's rules and facts.
 | the architecture or the types: a layer, a module, an effect or its interpreters, an error type | `docs/agents/architecture.md` |
 | a test, a fake, a fixture or a mutate plan | `docs/agents/testing.md` |
 | the Rust A/B tools (`rust/`) | `docs/agents/ab-tools.md` |
+| Haskell code (`src/`, `app/`, `test/`) | `docs/agents/haskell.md` |
+| a doc, a comment, a commit message or history | `docs/agents/writing.md` |
 
 ## Rules
 

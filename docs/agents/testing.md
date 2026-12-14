@@ -42,6 +42,15 @@
   clock; nothing sleeps.
 - Every refusal has a positive control beside it, and worlds carry decoys
   the code must ignore (another number, another state).
+- Test each case a producer can emit through its consumer too, not only
+  at the producer.
+- One example per decision the code makes; more examples than decisions
+  add nothing.
+- Production code doesn't change to make a test easier: add a test helper
+  or a fake instead.
+- Tests never flake: no timing, no shared global capture. Collect typed
+  values (a collector type, the fake's `FakeCall`s) and assert on them,
+  not on rendered text; check existence when order doesn't matter.
 - New tests get a mutate plan: a `test/mutants/<topic>.toml` whose mutants
   flip the guards the tests cover, committed with them; run it with
   `larp-tools mutate test/mutants/<topic>.toml` and quote its table in the

@@ -72,8 +72,10 @@ extra-doc-files:
     docs/agents/architecture.md
     docs/agents/build-commands.md
     docs/agents/forge-commands.md
+    docs/agents/haskell.md
     docs/agents/inspect-commands.md
     docs/agents/testing.md
+    docs/agents/writing.md
 data-files:
     spec/releases.toml
     rust/adapters/shader-info/Cargo.toml
