@@ -38,6 +38,7 @@ kinds, also read its file, which holds that topic's rules and facts.
 | the Rust A/B tools (`rust/`) | `docs/agents/ab-tools.md` |
 | Haskell code (`src/`, `app/`, `test/`) | `docs/agents/haskell.md` |
 | a doc, a comment, a commit message or history | `docs/agents/writing.md` |
+| a command's options, output, messages or waiting, for developers or testers | `docs/agents/cli.md` |
 
 ## Rules
 
