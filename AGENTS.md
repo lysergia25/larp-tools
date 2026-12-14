@@ -13,8 +13,10 @@ and checks both.
   `lysergia25/larp`) is the default: API at `https://api.github.com`, the
   token from gh. Forgejo hosts (`kind = "forgejo"`, the API under `/api/v1`)
   stay supported for mirrors.
-- `README.md` is for people installing and running the tool; keep its
-  command list and install steps current too.
+- `README.md` introduces the repository to people new to it: what the
+  tools are for, a quick start, the command groups, install and
+  configure. It lists no flags (`--help` does); keep its groups,
+  install and configure steps current.
 - Keep this file current in the same commit as any change it describes.
 
 ## Rules
@@ -73,7 +75,7 @@ package.yaml                 hpack; larp-tools.cabal is generated and committed
 .hlint.yaml                  the module fences (see Module rules)
 config.example.toml          every config key, with its meaning
 spec/releases.toml           release knowledge as data (installed as a data file)
-README.md                    for people: commands, install, configure
+README.md                    for people: what it is for, quick start, install, configure
 app/Main.hs                  calls Console.LarpTools.Main.run
 src/                         the library (tour below)
 test/                        one tasty suite; fixtures in test/fixtures/;
