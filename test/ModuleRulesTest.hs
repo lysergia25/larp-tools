@@ -1,4 +1,4 @@
-{- | The module rules (AGENTS.md, "Module rules") as checks over the
+{- | The module rules (docs/agents/architecture.md, "Module rules") as checks over the
 source tree: every @X.Internal@ module is fenced in @.hlint.yaml@ (which
 the flake's hlint check enforces), and the executable's Main stays a
 dispatch table: short, importing only the runners, the command line and

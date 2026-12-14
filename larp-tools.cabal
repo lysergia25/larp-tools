@@ -68,6 +68,12 @@ extra-source-files:
     rust/ab-protocol/fixtures/shader-info.jsonl
 extra-doc-files:
     AGENTS.md
+    docs/agents/ab-tools.md
+    docs/agents/architecture.md
+    docs/agents/build-commands.md
+    docs/agents/forge-commands.md
+    docs/agents/inspect-commands.md
+    docs/agents/testing.md
 data-files:
     spec/releases.toml
     rust/adapters/shader-info/Cargo.toml

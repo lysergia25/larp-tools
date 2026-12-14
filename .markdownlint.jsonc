@@ -1,4 +1,4 @@
-// markdownlint config for this repository's Markdown (AGENTS.md, the READMEs),
+// markdownlint config for this repository's Markdown (AGENTS.md, docs/agents/, the READMEs),
 // whose readers are agents reading raw text. Copied from the larp orchestrator
 // notes' config, with its reasons. Tuned for reading as raw text and editing by
 // exact-match anchors, not for rendered output:

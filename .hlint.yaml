@@ -1,4 +1,4 @@
-# Module fences (AGENTS.md, "Module rules"). An X.Internal module is
+# Module fences (docs/agents/architecture.md, "Module rules"). An X.Internal module is
 # imported only by X and X's own modules; the app layer (Console.*) only by
 # itself and the executable's Main. ModuleRulesTest checks that every
 # Internal module has its fence here.

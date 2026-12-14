@@ -118,6 +118,7 @@ nix profile upgrade larp-tools
 
 ## Contributing
 
-`AGENTS.md` is the guide for contributors and agents: the rules, the architecture, where a
-change goes, and the checks (`nix flake check`). The A/B tools have their own READMEs in
-`rust/translate-ab/` and `rust/pipeline-ab/`.
+`AGENTS.md` is the guide for contributors and agents: the rules, where a change goes, and the
+checks (`nix flake check`); its "Read before you act" table points to the topic files in
+`docs/agents/` (the architecture, the commands, the tests, the A/B tools). The A/B tools have
+their own READMEs in `rust/translate-ab/` and `rust/pipeline-ab/`.
