@@ -6,6 +6,13 @@ module LarpTools.Forge.Pull
     ( PullRequest (..)
     , PrState (..)
     , MergeState (..)
+    , Readiness (..)
+    , ReviewDecision (..)
+    , reviewDecisionName
+    , parseReviewDecision
+    , MergeStatus (..)
+    , mergeStatusName
+    , parseMergeStatus
     , Head (..)
     , BranchHead (..)
     , PullFilter (..)
@@ -14,6 +21,8 @@ module LarpTools.Forge.Pull
     ) where
 
 import Data.Text (Text)
+
+import Data.Map.Strict qualified as Map
 
 import LarpTools.Forge.Types
     ( BranchName
@@ -62,6 +71,72 @@ data MergeState
       -- its listings do not say.
       MergeNotComputed
     deriving stock (Eq, Show, Bounded, Enum)
+
+
+-- | Where a pull request stands toward merging, as GitHub's GraphQL
+-- @PullRequest@ tells it: its @reviewDecision@ and @mergeStateStatus@.
+-- Forgejo has neither.
+data Readiness = Readiness
+    { decision :: Maybe ReviewDecision
+    -- ^ 'Nothing' when GitHub gives none (@null@).
+    , status :: Maybe MergeStatus
+    -- ^ 'Nothing' while GitHub works it out (@UNKNOWN@).
+    }
+    deriving stock (Eq, Show)
+
+
+-- | GitHub's @PullRequestReviewDecision@.
+data ReviewDecision
+    = ReviewRequired
+    | ReviewApproved
+    | ReviewChangesRequested
+    deriving stock (Eq, Ord, Show, Bounded, Enum)
+
+
+-- | A review decision as GitHub spells it.
+reviewDecisionName :: ReviewDecision -> Text
+reviewDecisionName = \case
+    ReviewRequired -> "REVIEW_REQUIRED"
+    ReviewApproved -> "APPROVED"
+    ReviewChangesRequested -> "CHANGES_REQUESTED"
+
+
+-- | A review decision from GitHub's spelling.
+parseReviewDecision :: Text -> Maybe ReviewDecision
+parseReviewDecision = (`Map.lookup` byName reviewDecisionName)
+
+
+-- | GitHub's @MergeStateStatus@ but @UNKNOWN@, which is no reading.
+data MergeStatus
+    = StatusBehind
+    | StatusBlocked
+    | StatusClean
+    | StatusDirty
+    | StatusDraft
+    | StatusHasHooks
+    | StatusUnstable
+    deriving stock (Eq, Ord, Show, Bounded, Enum)
+
+
+-- | A merge state status as GitHub spells it.
+mergeStatusName :: MergeStatus -> Text
+mergeStatusName = \case
+    StatusBehind -> "BEHIND"
+    StatusBlocked -> "BLOCKED"
+    StatusClean -> "CLEAN"
+    StatusDirty -> "DIRTY"
+    StatusDraft -> "DRAFT"
+    StatusHasHooks -> "HAS_HOOKS"
+    StatusUnstable -> "UNSTABLE"
+
+
+-- | A merge state status from GitHub's spelling.
+parseMergeStatus :: Text -> Maybe MergeStatus
+parseMergeStatus = (`Map.lookup` byName mergeStatusName)
+
+
+byName :: (Bounded a, Enum a) => (a -> Text) -> Map.Map Text a
+byName name = Map.fromList [(name a, a) | a <- [minBound .. maxBound]]
 
 
 -- | Whether a pull request is open, closed unmerged, or merged.

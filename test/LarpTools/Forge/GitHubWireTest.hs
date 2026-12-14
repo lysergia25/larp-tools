@@ -7,7 +7,7 @@ module LarpTools.Forge.GitHubWireTest
     ( tests
     ) where
 
-import Control.Monad (void)
+import Control.Monad (void, (>=>))
 import Data.Aeson (Value, eitherDecode, object, (.=))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Foldable (toList)
@@ -20,12 +20,27 @@ import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
 import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Assert (assertContains, assertLeft, assertRight)
 import LarpTools.Fixture (fixtureFile)
 import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), NewPull (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Pull
+    ( BranchHead (..)
+    , Head (..)
+    , MergeState (..)
+    , MergeStatus (..)
+    , NewPull (..)
+    , PrState (..)
+    , PullRequest (..)
+    , Readiness (..)
+    , ReviewDecision (..)
+    , mergeStatusName
+    , parseMergeStatus
+    , parseReviewDecision
+    , reviewDecisionName
+    )
 import LarpTools.Forge.Release (Asset (..), AssetName (..), Channel (..), NewRelease (..), Publication (..), Release (..))
 import LarpTools.Forge.Review
     ( InlineComment (..)
@@ -57,6 +72,7 @@ import LarpTools.Forge.Wire.GitHub
     ( TagTarget (..)
     , decodeBranchCommit
     , decodePull
+    , decodeReadiness
     , decodeReadyAnswer
     , decodeRelease
     , decodeReview
@@ -76,6 +92,7 @@ import LarpTools.Forge.Wire.GitHub
     , encodeSubmission
     , eventWire
     , joinMergeCloses
+    , readinessQuery
     , readyMutation
     )
 import LarpTools.Review.Diff (CommentTarget (..), Side (..), locate, parsePrDiff)
@@ -320,6 +337,26 @@ encoders =
                 @?= (Just (Aeson.Bool True), Just "false")
             (field "prerelease" (encodeNewRelease $ new Stable), field "make_latest" (encodeNewRelease $ new Stable))
                 @?= (Just (Aeson.Bool False), Just "true")
+        , testCase "readiness: an aliased pullRequest per number; null is no decision, UNKNOWN no status" $ do
+            let query = readinessQuery [ForgeNumber 5, ForgeNumber 7]
+            assertContains "repository(owner: $owner, name: $name)" query
+            assertContains "p5: pullRequest(number: 5) { reviewDecision mergeStateStatus }" query
+            assertContains "p7: pullRequest(number: 7) { reviewDecision mergeStateStatus }" query
+            -- The answer's data, as postGraphQL hands it on.
+            readiness <- decodeFile "readiness.json" $ Aeson.withObject "answer" (Aeson..: "data") >=> decodeReadiness (map ForgeNumber [5, 7, 9])
+            readiness
+                @?= Map.fromList
+                    [ (ForgeNumber 5, Readiness (Just ReviewRequired) (Just StatusBlocked))
+                    , (ForgeNumber 7, Readiness Nothing Nothing)
+                    , (ForgeNumber 9, Readiness (Just ReviewApproved) (Just StatusClean))
+                    ]
+            let one d st = object ["repository" .= object ["p1" .= object ["reviewDecision" .= d, "mergeStateStatus" .= st]]]
+            assertLeft (parseEither (decodeReadiness [ForgeNumber 1]) $ one (Just "MAYBE" :: Maybe Text) ("CLEAN" :: Text)) >>= assertContains "MAYBE" . T.pack
+            assertLeft (parseEither (decodeReadiness [ForgeNumber 1]) $ one (Nothing :: Maybe Text) ("SOON" :: Text)) >>= assertContains "SOON" . T.pack
+            parseEither (decodeReadiness [ForgeNumber 1]) (one (Just "CHANGES_REQUESTED" :: Maybe Text) ("HAS_HOOKS" :: Text))
+                @?= Right (Map.fromList [(ForgeNumber 1, Readiness (Just ReviewChangesRequested) (Just StatusHasHooks))])
+            [m | m <- [minBound .. maxBound], parseMergeStatus (mergeStatusName m) /= Just m] @?= []
+            [d | d <- [minBound .. maxBound], parseReviewDecision (reviewDecisionName d) /= Just d] @?= []
         , testCase "ready: the smallest mutation, and its answer's draft flag" $ do
             assertContains "markPullRequestReadyForReview(input: {pullRequestId: $id})" readyMutation
             assertContains "isDraft" readyMutation

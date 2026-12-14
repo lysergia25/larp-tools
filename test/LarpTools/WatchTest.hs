@@ -44,6 +44,7 @@ import LarpTools.Fake
     ( FakeCall (..)
     , World (..)
     , emptyWorld
+    , onGitHub
     , runFake
     , runIssuesFake
     , runLogCollect
@@ -60,7 +61,8 @@ import LarpTools.Forge.Effect.Server (runServerHttp)
 import LarpTools.Forge.Effect.Timeline (runTimelineHttp)
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
-import LarpTools.Forge.Pull (MergeState (..), PrState (..), PullRequest (..))
+import LarpTools.Forge.Kind (ForgeKind (..))
+import LarpTools.Forge.Pull (MergeState (..), MergeStatus (..), PrState (..), PullRequest (..), Readiness (..), ReviewDecision (..))
 import LarpTools.Forge.Review (PostedLine (..), Review (..), ReviewId (..), ReviewState (..))
 import LarpTools.Forge.Timeline (Push (..), TimelineEntry, TimelineEvent (..), TimelineId (..))
 import LarpTools.Forge.Transport (Transport (..), TransportProblem (..))
@@ -68,12 +70,15 @@ import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Lo
 import LarpTools.Forge.Wire (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry)
 import LarpTools.Watch
     ( Activity (..)
+    , Actor (..)
     , Checked (..)
     , HeadBase (..)
     , HeadWhy (..)
     , LineRef (..)
     , MergeLine (..)
     , Mergeability (..)
+    , ReadinessChange (..)
+    , ReadinessLine (..)
     , StateChange (..)
     , ThreadNews (..)
     , Waiting (..)
@@ -87,6 +92,7 @@ import LarpTools.Watch
     , headCheck
     , parseWatchlist
     , pollPlan
+    , readinessLines
     , renderWatch
     , retryDelay
     , transientWatchError
@@ -107,6 +113,7 @@ import LarpTools.Watch.State
     , markSeen
     , saveState
     , seenLimit
+    , stateVersion
     )
 import LarpTools.Watch.Wake (Wake (..), parseWake, renderWake)
 
@@ -120,6 +127,7 @@ tests =
         , ported
         , scenarios
         , waking
+        , deciding
         , throughTheServer
         ]
 
@@ -184,16 +192,23 @@ pureLayer =
                                        , NewLineComment (lineRef "src/a.rs" $ OnOldLine 40) (Activity (utc 10 6) (Login "carol") "gone")
                                        , NewLineComment (lineRef "src/b.rs" OnFile) (Activity (utc 10 6) (Login "carol") "whole")
                                        , NewLineComment (lineRef "src/c.rs" OnUnknownLine) (Activity (utc 10 6) (Login "carol") "somewhere")
-                                       , NewPush (utc 10 7) (Just $ Login "dave") Push {forced = True, commits = [fullSha "aa", fullSha "bb"]}
+                                       , NewPush (utc 10 7) (Them $ Login "dave") Push {forced = True, commits = [fullSha "aa", fullSha "bb"]}
                                        , HeadMoved (ReviewBase $ fullSha "9a9b665c") (fullSha "dd62ac0e") (SinceOurReview Approved)
-                                       , StateChanged WasMerged (utc 10 8) (Just $ Login "erin")
-                                       , StateChanged WasClosed (utc 10 8) Nothing
+                                       , StateChanged WasMerged (utc 10 8) (Them $ Login "erin")
+                                       , StateChanged WasClosed (utc 10 8) Unnamed
+                                       , StateChanged WasReopened (utc 10 9) (Us $ Login "me")
                                        ]
                             ]
                         , merges =
                             [ MergeLine (ForgeNumber 5) (T.replicate 70 "t") (branch "main") Conflicting
                             , MergeLine (ForgeNumber 6) "six" (branch "main") Unknown
                             ]
+                        , readiness =
+                            Just
+                                [ ReadinessLine (ForgeNumber 5) "five" $ DecisionChanged (Just ReviewRequired) (Just ReviewApproved)
+                                , ReadinessLine (ForgeNumber 5) "five" $ StatusChanged StatusBlocked StatusClean
+                                , ReadinessLine (ForgeNumber 6) "six" $ DecisionChanged Nothing (Just ReviewChangesRequested)
+                                ]
                         }
                 text = renderWatch report
             mapM_
@@ -209,11 +224,14 @@ pureLayer =
                 , "head moved 9a9b665c -> dd62ac0e since our APPROVED\n"
                 , "state merged 2026-12-08T10:08:00Z by erin\n"
                 , "state closed 2026-12-08T10:08:00Z by ?\n"
-                , "== merge conflicts\n#5 CONFLICTS with main: " <> T.replicate 60 "t" <> "\n"
+                , "state reopened 2026-12-08T10:09:00Z by me\n"
+                , "== merge readiness\n#5 review decision REVIEW_REQUIRED -> APPROVED: five\n"
+                , "#5 merge state BLOCKED -> CLEAN: five\n"
+                , "#6 review decision none -> CHANGES_REQUESTED: six\n== merge conflicts\n#5 CONFLICTS with main: " <> T.replicate 60 "t" <> "\n"
                 , "#6 mergeability unknown (ask again): six\n"
                 ]
             assertNotContains "nothing new" text
-            renderWatch report {threads = [], merges = []}
+            renderWatch report {threads = [], merges = [], readiness = Just []}
                 @?= "nothing new since 2026-12-08T10:00:00Z (watched: 5 7)\n"
         , testCase "long bodies are cut: 400 characters for comments, 300 for reviews" $ do
             let long = T.replicate 500 "y"
@@ -232,9 +250,9 @@ pureLayer =
             wakes WakeOurs (Just $ Set.fromList [ForgeNumber 1, ForgeNumber 2]) (withConflicts [1]) @?= False
             wakes WakeOurs (Just $ Set.fromList [ForgeNumber 1]) (withConflicts [1, 2]) @?= True
             conflictSet quiet {merges = [MergeLine (ForgeNumber 9) "t" (branch "main") Unknown]} @?= Set.empty
-        , testCase "--wake is ours or all, spelled as parsed" $ do
+        , testCase "--wake is decisions, ours or all, spelled as parsed" $ do
             map (parseWake . renderWake) [minBound .. maxBound] @?= map Right [minBound .. maxBound]
-            assertLeft (parseWake "any") >>= assertContains "ours or all"
+            assertLeft (parseWake "any") >>= assertContains "decisions, ours or all"
         , testCase "every watch failure exits 1" $
             map watchExitCode [WatchApi $ NotFound $ apiPath [], WatchStateUnreadable "x", WatchStateUnwritable "x"]
                 @?= [1, 1, 1]
@@ -258,8 +276,13 @@ stateFile =
                             ]
             heads <- forAll $ Gen.map (Range.linear 0 5) $ ((,) . ForgeNumber <$> Gen.integral (Range.linear 1 9999)) <*> Gen.element [fullSha "aa", fullSha "bb"]
             mergeable <- forAll $ Gen.map (Range.linear 0 5) $ ((,) . ForgeNumber <$> Gen.integral (Range.linear 1 9999)) <*> Gen.bool
+            ready <-
+                forAll $
+                    Gen.map (Range.linear 0 5) $
+                        ((,) . ForgeNumber <$> Gen.integral (Range.linear 1 9999))
+                            <*> (Readiness <$> Gen.maybe Gen.enumBounded <*> Gen.maybe Gen.enumBounded)
             since <- forAll $ Gen.maybe $ Gen.element [utc 1 0, utc 23 59]
-            let state = markSeen keys emptyState {since, reportedHeads = heads, lastMergeable = mergeable}
+            let state = markSeen keys emptyState {since, reportedHeads = heads, lastMergeable = mergeable, lastReadiness = ready}
             decodeState (encodeState state) === Right state
         , testCase "seen keeps the newest entries, up to the limit, without repeats" $ do
             let keys = map (SeenTimeline . TimelineId) [1 .. fromIntegral seenLimit + 10]
@@ -267,9 +290,18 @@ stateFile =
             Seq.length state.seen @?= seenLimit
             isSeen state (SeenTimeline $ TimelineId 1) @?= False
             isSeen state (SeenTimeline $ TimelineId $ fromIntegral seenLimit + 10) @?= True
+        , testCase "the file is version 2; a version 1 file reads with no readiness" $ do
+            stateVersion @?= 2
+            assertBool "writes version 2" $ "\"version\":2" `BS.isInfixOf` LBS.toStrict (encodeState emptyState)
+            decodeState "{\"version\":1,\"since\":null,\"seen\":[],\"reported-heads\":{},\"mergeable\":{\"5\":true}}"
+                @?= Right emptyState {lastMergeable = Map.fromList [(ForgeNumber 5, True)]}
+            decodeState "{\"version\":2,\"since\":null,\"seen\":[],\"reported-heads\":{},\"mergeable\":{},\"readiness\":{\"5\":{\"decision\":\"APPROVED\",\"status\":null}}}"
+                @?= Right emptyState {lastReadiness = Map.fromList [(ForgeNumber 5, Readiness (Just ReviewApproved) Nothing)]}
         , testCase "an unknown version or a bad key is refused, naming it" $ do
-            errV <- assertLeft $ decodeState "{\"version\":2,\"since\":null,\"seen\":[],\"reported-heads\":{},\"mergeable\":{}}"
+            errV <- assertLeft $ decodeState "{\"version\":3,\"since\":null,\"seen\":[],\"reported-heads\":{},\"mergeable\":{},\"readiness\":{}}"
             assertContains "version" errV
+            errR <- assertLeft $ decodeState "{\"version\":2,\"since\":null,\"seen\":[],\"reported-heads\":{},\"mergeable\":{},\"readiness\":{\"5\":{\"decision\":\"MAYBE\",\"status\":null}}}"
+            assertContains "MAYBE" errR
             errK <- assertLeft $ decodeState "{\"version\":1,\"since\":null,\"seen\":[\"comment:1\"],\"reported-heads\":{},\"mergeable\":{}}"
             assertContains "comment:1" errK
         , testCase "a missing file is a first run; save then load gives the state back" $
@@ -571,7 +603,7 @@ waking =
             let (result, _, checks) = waitOnFake WakeOurs watchedInput emptyState [quietWorld, quietWorld, closedElsewhere quietWorld]
             report <- assertRight result
             checks @?= 3
-            newsOn 1783 report @?= [strangerComment, StateChanged WasClosed (utc 10 30) (Just $ Login "maint")]
+            newsOn 1783 report @?= [strangerComment, StateChanged WasClosed (utc 10 30) (Them $ Login "maint")]
         , testGroup "each kind of news the owner acts on ends the wait, with the stranger's comment" $
             [ endsTheWait name quietWorld (event quietWorld) found
             | (name, event, found) <- actedOn
@@ -614,7 +646,7 @@ waking =
                 (result2, _, checks2) =
                     waitOnFake WakeOurs overlapping {now = utc 14 0} kept1 [second, onTimeline 5 (entry 41 (Just "bob") bob.at $ CommentAdded bob.body) second]
             report1 <- assertRight result1
-            newsOn 1783 report1 @?= [strangerComment, StateChanged WasClosed (utc 10 30) (Just $ Login "maint")]
+            newsOn 1783 report1 @?= [strangerComment, StateChanged WasClosed (utc 10 30) (Them $ Login "maint")]
             report2 <- assertRight result2
             checks2 @?= 2
             newsOn 1783 report2 @?= [NewComment $ Activity (utc 12 30) (Login "stranger") "again"]
@@ -632,12 +664,12 @@ waking =
         [ ("a review on ours from someone else", reviewed 5 "carol", any isReview . newsOn 5)
         , ("a comment on ours from someone else", onTimeline 5 $ entry 21 (Just "bob") (utc 10 21) $ CommentAdded "on ours", any isComment . newsOn 5)
         , ("a push to ours by someone else", pushed 5 "maint", any isPush . newsOn 5)
-        , ("ours closed", changed 5 22 StateClosed, elem (StateChanged WasClosed (utc 10 22) (Just $ Login "maint")) . newsOn 5)
-        , ("ours merged", changed 5 23 StateMerged, elem (StateChanged WasMerged (utc 10 23) (Just $ Login "maint")) . newsOn 5)
-        , ("ours reopened", changed 5 24 StateReopened, elem (StateChanged WasReopened (utc 10 24) (Just $ Login "maint")) . newsOn 5)
-        , ("a watched thread not ours closed", closedElsewhere, elem (StateChanged WasClosed (utc 10 30) (Just $ Login "maint")) . newsOn 1783)
-        , ("a watched thread not ours merged", changed 1783 25 StateMerged, elem (StateChanged WasMerged (utc 10 25) (Just $ Login "maint")) . newsOn 1783)
-        , ("a watched thread not ours reopened", changed 1783 26 StateReopened, elem (StateChanged WasReopened (utc 10 26) (Just $ Login "maint")) . newsOn 1783)
+        , ("ours closed", changed 5 22 StateClosed, elem (StateChanged WasClosed (utc 10 22) (Them $ Login "maint")) . newsOn 5)
+        , ("ours merged", changed 5 23 StateMerged, elem (StateChanged WasMerged (utc 10 23) (Them $ Login "maint")) . newsOn 5)
+        , ("ours reopened", changed 5 24 StateReopened, elem (StateChanged WasReopened (utc 10 24) (Them $ Login "maint")) . newsOn 5)
+        , ("a watched thread not ours closed", closedElsewhere, elem (StateChanged WasClosed (utc 10 30) (Them $ Login "maint")) . newsOn 1783)
+        , ("a watched thread not ours merged", changed 1783 25 StateMerged, elem (StateChanged WasMerged (utc 10 25) (Them $ Login "maint")) . newsOn 1783)
+        , ("a watched thread not ours reopened", changed 1783 26 StateReopened, elem (StateChanged WasReopened (utc 10 26) (Them $ Login "maint")) . newsOn 1783)
         , ("a watched thread not ours whose head moved past our review", headAt 1783 movedHead, any isHeadMoved . newsOn 1783)
         ]
     isReview = \case NewReview {} -> True; _ -> False
@@ -649,6 +681,121 @@ waking =
     pushed n who = onTimeline n $ entry 31 (Just who) (utc 10 20) $ HeadPushed $ Push False [movedHead]
     conflicted w = w {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber 5 then p {mergeable = HasConflicts} else p) upstream w.pulls}
     headAt n h w = w {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber n then pull n "someone" Open h True else p) upstream w.pulls}
+
+
+-- | Our own acts never end a wait; @--wake decisions@ waits for a change
+-- in our pull requests' readiness, a close, merge or reopen of one by
+-- someone else, or a conflict.
+deciding :: TestTree
+deciding =
+    testGroup
+        "deciding"
+        [ testGroup "our own push, close, merge or reopen never ends a wait, at any level" $
+            [ testCase (T.unpack (renderWake wake) <> ": " <> name) $ do
+                let (result, _, checks) = waitOnFake wake input emptyState [act calm, closedElsewhere $ act calm]
+                report <- assertRight result
+                checks @?= 2
+                assertBool "reported as it was before" $ reported $ newsOn 5 report
+            | wake <- [minBound .. maxBound]
+            , (name, act, reported) <- ownActs
+            ]
+        , testGroup "decisions: on ours only readiness, someone else's close, merge or reopen, or a conflict ends the wait" $
+            [ testCase name $ do
+                let (result, _, checks) = waitOnFake WakeDecisions input emptyState script
+                report <- assertRight result
+                checks @?= expected
+                assertBool "the news is in the report" $ found report
+            | (name, script, expected, found) <-
+                [ ("a review on ours whose author does not count (decision unchanged) waits", waitsFor $ reviewed 5 "carol", 3, any isReview . newsOn 5)
+                , ("a comment on ours from someone else waits", waitsFor $ by "bob" 5 21 $ CommentAdded "on ours", 3, any isComment . newsOn 5)
+                , ("a push to ours by someone else waits", waitsFor $ by "maint" 5 21 $ HeadPushed $ Push False [movedHead], 3, any isPush . newsOn 5)
+                ,
+                    ( "a review that flips the decision ends it"
+                    , [calm, reviewed 5 "carol" $ readyAs (Just ReviewApproved) (Just StatusBlocked) calm]
+                    , 2
+                    , \r -> any isReview (newsOn 5 r) && r.readiness == Just [fiveIs $ DecisionChanged (Just ReviewRequired) (Just ReviewApproved)]
+                    )
+                ,
+                    ( "the merge state going from BLOCKED to CLEAN ends it"
+                    , [calm, readyAs (Just ReviewRequired) (Just StatusClean) calm]
+                    , 2
+                    , (== Just [fiveIs $ StatusChanged StatusBlocked StatusClean]) . (.readiness)
+                    )
+                , ("ours closed by someone else ends it", [calm, by "maint" 5 22 StateClosed calm], 2, elem (StateChanged WasClosed (utc 10 22) (Them $ Login "maint")) . newsOn 5)
+                , ("ours merged by someone else ends it", [calm, by "maint" 5 23 StateMerged calm], 2, elem (StateChanged WasMerged (utc 10 23) (Them $ Login "maint")) . newsOn 5)
+                , ("ours reopened by someone else ends it", [calm, by "maint" 5 24 StateReopened calm], 2, elem (StateChanged WasReopened (utc 10 24) (Them $ Login "maint")) . newsOn 5)
+                , ("a conflict on ours ends it", [conflicted calm, conflicted calm], 2, (== Set.fromList [ForgeNumber 5]) . conflictSet)
+                , ("a watched thread not ours whose head moved ends it, as with ours", [calm, headAt 1783 movedHead calm], 2, any isHeadMoved . newsOn 1783)
+                ]
+            ]
+        , testCase "--wake ours keeps today's behaviour: a comment on ours ends it, a readiness change alone does not" $ do
+            let (commented, _, checks1) = waitOnFake WakeOurs input emptyState [calm, by "bob" 5 21 (CommentAdded "on ours") calm]
+                approved = readyAs (Just ReviewApproved) (Just StatusBlocked) calm
+                (readied, _, checks2) = waitOnFake WakeOurs input emptyState [calm, approved, closedElsewhere approved]
+            _ <- assertRight commented
+            checks1 @?= 2
+            report <- assertRight readied
+            checks2 @?= 3
+            report.readiness @?= Just [fiveIs $ DecisionChanged (Just ReviewRequired) (Just ReviewApproved)]
+        , testCase "--wake all ends the wait on a readiness change alone" $ do
+            let (result, _, checks) = waitOnFake WakeAll input emptyState [calm, readyAs (Just ReviewRequired) (Just StatusClean) calm]
+            _ <- assertRight result
+            checks @?= 2
+        , testCase "on Forgejo, which cannot tell readiness, decisions waits as ours" $ do
+            let forgejo = calm {forge = Forgejo}
+                (result, _, checks) = waitOnFake WakeDecisions input emptyState [forgejo, by "bob" 5 21 (CommentAdded "on ours") forgejo]
+            report <- assertRight result
+            checks @?= 2
+            report.readiness @?= Nothing
+        , testCase "a first read never ends a wait, and is remembered" $ do
+            let (stopped, kept, checks) = waitOnFake WakeDecisions input emptyState [calm]
+            _ <- assertLeft stopped
+            checks @?= 1
+            kept.lastReadiness @?= Map.fromList [(ForgeNumber 5, Readiness (Just ReviewRequired) (Just StatusBlocked))]
+        , testCase "readiness is asked once per check, for our open pull requests" $ do
+            (_, _, calls) <- check calm input emptyState
+            [ns | GotReadiness ns <- calls] @?= [[ForgeNumber 5]]
+        , testCase "a merge state GitHub has not worked out is no line and keeps the last one" $ do
+            let open = [pull 5 "me" Open (fullSha "aa") True]
+                clean = Map.fromList [(ForgeNumber 5, Readiness (Just ReviewApproved) (Just StatusClean))]
+                unknown = Map.fromList [(ForgeNumber 5, Readiness (Just ReviewApproved) Nothing)]
+                blocked = Map.fromList [(ForgeNumber 5, Readiness (Just ReviewApproved) (Just StatusBlocked))]
+                (lines1, kept) = readinessLines clean open (Just unknown)
+            lines1 @?= Just []
+            kept @?= clean
+            fst (readinessLines kept open (Just blocked)) @?= Just [ReadinessLine (ForgeNumber 5) "Pull request 5" $ StatusChanged StatusClean StatusBlocked]
+            readinessLines clean open Nothing @?= (Nothing, Map.empty)
+        ]
+  where
+    -- Every check looks back to 9:30, as the news here is older than the
+    -- checks; what was reported is not reported again.
+    input = watchedInput {sinceOverride = Just $ utc 9 30}
+    -- 5 is ours, review required and blocked; 1783 is watched; nothing
+    -- else has happened.
+    calm = readyAs (Just ReviewRequired) (Just StatusBlocked) $ onGitHub quietWorld {timelines = Map.empty}
+    readyAs d st w = w {pullReadiness = Map.fromList [((upstream, ForgeNumber 5), Readiness d st)]}
+    fiveIs = ReadinessLine (ForgeNumber 5) "Pull request 5"
+    waitsFor event = [calm, event calm, closedElsewhere $ event calm]
+    -- An act of ours on 5, and whether the report shows it.
+    ownActs :: [(String, World -> World, [WatchItem] -> Bool)]
+    ownActs =
+        [ ("ours closed by the owner", by "me" 5 22 StateClosed, elem (StateChanged WasClosed (utc 10 22) (Us $ Login "me")))
+        , ("ours merged by the owner", by "me" 5 23 StateMerged, elem (StateChanged WasMerged (utc 10 23) (Us $ Login "me")))
+        , ("ours reopened by the owner", by "me" 5 24 StateReopened, elem (StateChanged WasReopened (utc 10 24) (Us $ Login "me")))
+        , ("a push by the signed-in owner, not news as before", by "me" 5 21 $ HeadPushed $ Push False [movedHead], not . any isPush)
+        , ("a push by the owner, signed in as a helper", signedInAs "helper" . by "me" 5 21 (HeadPushed $ Push False [movedHead]), any isPush)
+        , ("ours closed by the signed-in helper", signedInAs "helper" . by "helper" 5 22 StateClosed, elem (StateChanged WasClosed (utc 10 22) (Us $ Login "helper")))
+        ]
+    -- Signed in as someone else, so the owner's review on 1783 is gone.
+    signedInAs who w = w {user = Right $ Login who, reviews = Map.empty}
+    by who n i event = onTimeline n $ entry i (Just who) (minutes (fromIntegral i - 12) (utc 10 12)) event
+    reviewed n who w = w {reviews = Map.insertWith (flip (<>)) (upstream, ForgeNumber n) [reviewBy 30 who Commented (Just reviewedHead) (utc 10 20)] w.reviews}
+    conflicted w = w {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber 5 then p {mergeable = HasConflicts} else p) upstream w.pulls}
+    headAt n h w = w {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber n then pull n "someone" Open h True else p) upstream w.pulls}
+    isReview = \case NewReview {} -> True; _ -> False
+    isComment = \case NewComment a -> a.author == Login "bob"; _ -> False
+    isPush = \case NewPush {} -> True; _ -> False
+    isHeadMoved = \case HeadMoved {} -> True; _ -> False
 
 
 -- | A stranger's comment on 1783, a watched pull request not ours.
@@ -890,6 +1037,7 @@ reportWith items =
         , watched = [ForgeNumber 1]
         , threads = [ThreadNews (ForgeNumber 1) Ours ne | Just ne <- [NE.nonEmpty items]]
         , merges = []
+        , readiness = Nothing
         }
 
 

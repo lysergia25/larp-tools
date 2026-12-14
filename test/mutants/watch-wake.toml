@@ -1,5 +1,6 @@
 # watch --wait --wake (which news ends a wait; the news that does not
-# held unreported until the report that does) against the suite: each
+# held unreported until the report that does; our own acts never wake;
+# --wake decisions waits for merge readiness) against the suite: each
 # mutant flips one guard the tests cover.
 # Run from anywhere: larp-tools mutate test/mutants/watch-wake.toml
 folder = "../.."
@@ -13,14 +14,14 @@ test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", 
 [[mutant]]
 id = "ours-wake-like-others"
 file = "src/LarpTools/Watch.hs"
-from = "    WakeOurs -> news.whose == Ours || any ownerActs news.items"
-to = "    WakeOurs -> any ownerActs news.items"
+from = "            (WakeOurs, Ours) -> True"
+to = "            (WakeOurs, Ours) -> isStateChange item || isHeadMoved item"
 
 [[mutant]]
 id = "any-news-wakes"
 file = "src/LarpTools/Watch.hs"
-from = "    WakeOurs -> news.whose == Ours || any ownerActs news.items"
-to = "    WakeOurs -> True"
+from = "            (_, NotOurs) -> isStateChange item || isHeadMoved item"
+to = "            (_, NotOurs) -> True"
 
 [[mutant]]
 id = "state-change-quiet"
@@ -37,14 +38,109 @@ to = "        HeadMoved {} -> False"
 [[mutant]]
 id = "wake-all-as-ours"
 file = "src/LarpTools/Watch.hs"
-from = "    WakeAll -> True"
-to = "    WakeAll -> news.whose == Ours"
+from = "            (WakeAll, _) -> True"
+to = "            (WakeAll, _) -> news.whose == Ours"
 
 [[mutant]]
 id = "nothing-is-ours"
 file = "src/LarpTools/Watch.hs"
 from = "isOurs input t = t.kind == PullThread && t.author == input.owner"
 to = "isOurs _ _ = False"
+
+
+# --- our own acts
+[[mutant]]
+id = "own-acts-wake"
+file = "src/LarpTools/Watch.hs"
+from = "        | byUs item = False"
+to = "        | byUs item && False = False"
+
+[[mutant]]
+id = "own-push-is-theirs"
+file = "src/LarpTools/Watch.hs"
+from = "    NewPush _ (Us _) _ -> True"
+to = "    NewPush _ (Us _) _ -> False"
+
+[[mutant]]
+id = "own-change-is-theirs"
+file = "src/LarpTools/Watch.hs"
+from = "    StateChanged _ _ (Us _) -> True"
+to = "    StateChanged _ _ (Us _) -> False"
+
+[[mutant]]
+id = "owner-not-us"
+file = "src/LarpTools/Watch.hs"
+from = "            | who == owner || who == me -> Us who"
+to = "            | who == me -> Us who"
+
+[[mutant]]
+id = "signed-in-not-us"
+file = "src/LarpTools/Watch.hs"
+from = "            | who == owner || who == me -> Us who"
+to = "            | who == owner -> Us who"
+
+
+# --- --wake decisions
+[[mutant]]
+id = "decisions-as-ours"
+file = "src/LarpTools/Watch.hs"
+from = "            (WakeDecisions, Ours) -> isStateChange item"
+to = "            (WakeDecisions, Ours) -> True"
+
+[[mutant]]
+id = "decisions-skip-changes"
+file = "src/LarpTools/Watch.hs"
+from = "            (WakeDecisions, Ours) -> isStateChange item"
+to = "            (WakeDecisions, Ours) -> False"
+
+[[mutant]]
+id = "readiness-never-wakes"
+file = "src/LarpTools/Watch.hs"
+from = "        || (level /= WakeOurs && maybe False (not . null) report.readiness)"
+to = "        || (level /= WakeOurs && False)"
+
+[[mutant]]
+id = "ours-wakes-on-readiness"
+file = "src/LarpTools/Watch.hs"
+from = "        || (level /= WakeOurs && maybe False (not . null) report.readiness)"
+to = "        || maybe False (not . null) report.readiness"
+
+[[mutant]]
+id = "no-forgejo-fallback"
+file = "src/LarpTools/Watch.hs"
+from = "    (WakeDecisions, Nothing) -> WakeOurs"
+to = "    (WakeDecisions, Nothing) -> WakeDecisions"
+
+[[mutant]]
+id = "first-read-has-a-line"
+file = "src/LarpTools/Watch.hs"
+from = "        , Just old <- [Map.lookup p.number previous]"
+to = "        , Just old <- [Just $ Map.findWithDefault (Readiness Nothing Nothing) p.number previous]"
+
+[[mutant]]
+id = "decision-change-ignored"
+file = "src/LarpTools/Watch.hs"
+from = "            [DecisionChanged old.decision new.decision | old.decision /= new.decision]"
+to = "            []"
+
+[[mutant]]
+id = "status-change-ignored"
+file = "src/LarpTools/Watch.hs"
+from = "                <> [StatusChanged a b | Just a <- [old.status], Just b <- [new.status], a /= b]"
+to = "                <> []"
+
+[[mutant]]
+id = "unknown-status-forgets"
+file = "src/LarpTools/Watch.hs"
+from = "    keepStatus old new = new {status = new.status <|> (old >>= (.status))}"
+to = "    keepStatus _ new = new"
+
+[[mutant]]
+id = "unknown-status-fails"
+file = "src/LarpTools/Forge/Wire/GitHub.hs"
+from = "            \"UNKNOWN\" -> pure Nothing"
+to = "            \"UNKNOWN\" -> fail \"no reading\""
+
 
 # --- what a quiet check keeps
 [[mutant]]
@@ -56,14 +152,41 @@ to = "waiting.keep checked.printed"
 [[mutant]]
 id = "held-window-moves-on"
 file = "src/LarpTools/Watch.hs"
-from = "held = state {since = Just $ if null threads then input.now else observed.since,"
-to = "held = state {since = Just input.now,"
+from = "                { since = Just $ if null threads then input.now else observed.since"
+to = "                { since = Just input.now"
 
 [[mutant]]
 id = "held-forgets-mergeable"
 file = "src/LarpTools/Watch.hs"
-from = "else observed.since, lastMergeable = mergeable}"
-to = "else observed.since}"
+from = "                , lastMergeable = mergeable"
+to = "                , lastMergeable = state.lastMergeable"
+
+[[mutant]]
+id = "held-takes-new-readiness"
+file = "src/LarpTools/Watch.hs"
+from = "                , lastReadiness = Map.union (Map.intersection state.lastReadiness ready) ready"
+to = "                , lastReadiness = ready"
+
+[[mutant]]
+id = "held-forgets-first-reads"
+file = "src/LarpTools/Watch.hs"
+from = "                , lastReadiness = Map.union (Map.intersection state.lastReadiness ready) ready"
+to = "                , lastReadiness = Map.intersection state.lastReadiness ready"
+
+
+# --- the state file
+[[mutant]]
+id = "version-1-refused"
+file = "src/LarpTools/Watch/State.hs"
+from = "    if version `notElem` [1, stateVersion]"
+to = "    if version /= stateVersion"
+
+[[mutant]]
+id = "version-not-bumped"
+file = "src/LarpTools/Watch/State.hs"
+from = "stateVersion = 2"
+to = "stateVersion = 1"
+
 
 # --- the command line
 [[mutant]]
@@ -73,13 +196,19 @@ from = "(Nothing, Just _) -> Left \"--wake chooses what ends --wait: give --wait
 to = "(Nothing, Just _) -> Right Nothing"
 
 [[mutant]]
-id = "default-wake-all"
-file = "src/LarpTools/Cli/Check.hs"
-from = "fromMaybe WakeOurs w"
-to = "fromMaybe WakeAll w"
+id = "default-wake-ours"
+file = "src/LarpTools/Watch/Wake.hs"
+from = "defaultWake = WakeDecisions"
+to = "defaultWake = WakeOurs"
 
 [[mutant]]
 id = "all-spelled-ours"
 file = "src/LarpTools/Watch/Wake.hs"
 from = "    \"all\" -> Right WakeAll"
 to = "    \"all\" -> Right WakeOurs"
+
+[[mutant]]
+id = "decisions-spelled-ours"
+file = "src/LarpTools/Watch/Wake.hs"
+from = "    \"decisions\" -> Right WakeDecisions"
+to = "    \"decisions\" -> Right WakeOurs"

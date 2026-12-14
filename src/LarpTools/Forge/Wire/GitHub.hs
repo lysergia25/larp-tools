@@ -26,6 +26,7 @@ module LarpTools.Forge.Wire.GitHub
     , decodeBranchCommit
     , decodeVersions
     , decodeReadyAnswer
+    , decodeReadiness
 
       -- * Encoders
     , eventWire
@@ -35,6 +36,7 @@ module LarpTools.Forge.Wire.GitHub
     , encodeNewPull
     , encodeNewRelease
     , readyMutation
+    , readinessQuery
     ) where
 
 import Control.Applicative ((<|>))
@@ -45,7 +47,9 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Numeric.Natural (Natural)
 
+import Data.Aeson.Key qualified as Key
 import Data.Aeson.Types qualified as Aeson
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Forge.Issue (Thread (..), ThreadKind (..), ThreadState (..))
@@ -56,6 +60,9 @@ import LarpTools.Forge.Pull
     , NewPull (..)
     , PrState (..)
     , PullRequest (..)
+    , Readiness (..)
+    , parseMergeStatus
+    , parseReviewDecision
     )
 import LarpTools.Forge.Release
     ( Channel (..)
@@ -420,6 +427,26 @@ decodeReadyAnswer =
             >>= withObject "PullRequest" (.: "isDraft")
 
 
+-- | The answer to 'readinessQuery' for the same numbers: each pull
+-- request's @reviewDecision@ (@null@ is none) and @mergeStateStatus@
+-- (@UNKNOWN@ is no reading yet), by number. A value GitHub has not
+-- documented fails the decoding.
+decodeReadiness :: [ForgeNumber] -> Value -> Parser (Map.Map ForgeNumber Readiness)
+decodeReadiness numbers =
+    withObject "data" $ \o ->
+        o .: "repository" >>= withObject "Repository" (\r -> Map.fromList <$> traverse (\n -> (n,) <$> (r .: readinessAlias n >>= one)) numbers)
+  where
+    one = withObject "PullRequest" $ \o -> do
+        decision <- o .:? "reviewDecision" >>= traverse (known "reviewDecision" parseReviewDecision)
+        status <-
+            o .: "mergeStateStatus" >>= \case
+                "UNKNOWN" -> pure Nothing
+                other -> Just <$> known "mergeStateStatus" parseMergeStatus other
+        pure Readiness {decision, status}
+    known :: String -> (Text -> Maybe a) -> Text -> Parser a
+    known field parse raw = maybe (fail $ field <> ": unknown value " <> show raw) pure $ parse raw
+
+
 -- | An event's spelling when submitting a review
 -- (@POST .../reviews/{id}/events@): @APPROVE@, @REQUEST_CHANGES@,
 -- @COMMENT@.
@@ -501,3 +528,20 @@ encodeNewRelease new =
 readyMutation :: Text
 readyMutation =
     "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
+
+
+-- | GraphQL's @reviewDecision@ and @mergeStateStatus@ of the pull
+-- requests of @$owner/$name@ with these numbers, one aliased
+-- @pullRequest@ each (@p<number>@).
+readinessQuery :: [ForgeNumber] -> Text
+readinessQuery numbers =
+    "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { "
+        <> T.unwords
+            [ Key.toText (readinessAlias n) <> ": pullRequest(number: " <> T.pack (show n.unForgeNumber) <> ") { reviewDecision mergeStateStatus }"
+            | n <- numbers
+            ]
+        <> " } }"
+
+
+readinessAlias :: ForgeNumber -> Key.Key
+readinessAlias n = Key.fromString $ "p" <> show n.unForgeNumber

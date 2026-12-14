@@ -8,6 +8,7 @@ module LarpTools.Forge.Effect.Pulls
     , getPull
     , listPulls
     , getDiff
+    , getReadiness
     , runPullsHttp
     , runPullsForgejo
     , runPullsGitHub
@@ -15,20 +16,23 @@ module LarpTools.Forge.Effect.Pulls
     ) where
 
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Data.Aeson (object, (.=))
 import Data.List (sortOn)
+import Data.Map.Strict (Map)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Effectful (Dispatch (Dynamic), DispatchOf, Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret_, send)
 
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Forge.Effect.Internal (numberText)
 import LarpTools.Forge.Error (ApiFailure)
-import LarpTools.Forge.Http (Client, clientForge, getOne, getPages, getSearchPages, getText)
+import LarpTools.Forge.Http (Client, clientForge, getOne, getPages, getSearchPages, getText, postGraphQL)
 import LarpTools.Forge.Kind (ForgeKind (..))
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
-import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), RepoRef, apiPath, renderRepoRef, repoSegments)
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..), Readiness)
+import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), Login (..), Owner (..), RepoName (..), RepoRef (..), apiPath, renderRepoRef, repoSegments)
 import LarpTools.Forge.Wire (decodePull)
 import LarpTools.Log (Log)
 
@@ -40,6 +44,7 @@ data Pulls :: Effect where
     GetPull :: RepoRef -> ForgeNumber -> Pulls m (Either ApiFailure PullRequest)
     ListPulls :: RepoRef -> PullQuery -> Pulls m (Either ApiFailure [PullRequest])
     GetDiff :: RepoRef -> ForgeNumber -> Pulls m (Either ApiFailure Text)
+    GetReadiness :: RepoRef -> [ForgeNumber] -> Pulls m (Either ApiFailure (Maybe (Map ForgeNumber Readiness)))
 
 
 type instance DispatchOf Pulls = Dynamic
@@ -59,6 +64,13 @@ listPulls repo query = send $ ListPulls repo query
 -- | A pull request's diff at its current head, as @git diff@ prints it.
 getDiff :: (Pulls :> es) => RepoRef -> ForgeNumber -> Eff es (Either ApiFailure Text)
 getDiff repo number = send $ GetDiff repo number
+
+
+-- | The pull requests' 'Readiness', by number, read in one request;
+-- 'Nothing' on a forge that has no such reading (Forgejo), with nothing
+-- asked.
+getReadiness :: (Pulls :> es) => RepoRef -> [ForgeNumber] -> Eff es (Either ApiFailure (Maybe (Map ForgeNumber Readiness)))
+getReadiness repo numbers = send $ GetReadiness repo numbers
 
 
 -- | Answer from the client's forge.
@@ -84,6 +96,7 @@ runPullsForgejo client = interpret_ $ \case
             decodePull
     GetDiff repo number ->
         getText client (apiPath $ repoSegments repo <> ["pulls", numberText number <> ".diff"]) Nothing
+    GetReadiness _ _ -> pure $ Right Nothing
 
 
 -- | Answer from GitHub. A listing filtered by poster or head branch is a
@@ -92,7 +105,9 @@ runPullsForgejo client = interpret_ $ \case
 -- read carries @mergeable@) and kept only when it matches exactly (the
 -- search's @head:@ matches names by their words); newest first, as the
 -- listing. The diff is the pull request asked for as
--- @application/vnd.github.diff@.
+-- @application/vnd.github.diff@. Readiness is one GraphQL query, a
+-- @pullRequest@ per number (REST has no review decision); none asked for
+-- no numbers.
 runPullsGitHub :: (IOE :> es, Log :> es) => Client -> Eff (Pulls : es) a -> Eff es a
 runPullsGitHub client = interpret_ $ \case
     GetPull repo number -> getOne client (pullPath repo number) [] GitHub.decodePull
@@ -105,6 +120,14 @@ runPullsGitHub client = interpret_ $ \case
             pulls <- mapM (\n -> ExceptT $ getOne client (pullPath repo n) [] GitHub.decodePull) numbers
             pure $ sortOn (Down . (.number)) $ filter (matches query) pulls
     GetDiff repo number -> getText client (pullPath repo number) (Just "application/vnd.github.diff")
+    GetReadiness _ [] -> pure $ Right $ Just Map.empty
+    GetReadiness repo numbers ->
+        fmap Just
+            <$> postGraphQL
+                client
+                (GitHub.readinessQuery numbers)
+                (object ["owner" .= repo.owner.unOwner, "name" .= repo.name.unRepoName])
+                (GitHub.decodeReadiness numbers)
   where
     pullPath repo number = apiPath $ repoSegments repo <> ["pulls", numberText number]
 

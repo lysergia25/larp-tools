@@ -15,7 +15,7 @@ import LarpTools.Cli.Internal.Node (Node, Spec (..), leaf)
 import LarpTools.Cli.Internal.Value (filePath, forgeNumber, positional, seconds, time, valued, wake)
 import LarpTools.Cli.Types (Command (..), Common (..), DoctorScope (..), WatchOptions (..), WatchWait (WatchWait))
 import LarpTools.Forge.Types (ForgeNumber)
-import LarpTools.Watch.Wake (Wake (..))
+import LarpTools.Watch.Wake (Wake, defaultWake)
 
 
 -- | @doctor@: the checks on one host or all.
@@ -58,8 +58,8 @@ watch =
                     \v d -> d {draftWait = Just v}
                 , valued
                     ["wake"]
-                    "ours|all"
-                    "With --wait, which news ends it: ours (the default) is anything on our pull requests, and on others' threads a close, merge, reopen or a head past our review; all is any news. The rest waits for the report that ends the wait"
+                    "decisions|ours|all"
+                    "With --wait, which news ends it: decisions (the default) is a change in our pull requests' merge readiness (GitHub's review decision or merge state; on Forgejo, as ours), a close, merge or reopen of ours by someone else, or a new conflict; ours is anything on our pull requests; all is any news. On others' threads all but all wait for a close, merge, reopen or a head past our review, and our own pushes, closes, merges and reopens never end a wait. The rest waits for the report that ends the wait"
                     wake
                     $ \v d -> d {draftWake = Just v}
                 , valued ["watchlist"] "FILE" "Others' threads to follow: a number first on each line, then a note" filePath $
@@ -72,6 +72,6 @@ watch =
                 wait <- case (d.draftWait, d.draftWake) of
                     (Nothing, Just _) -> Left "--wake chooses what ends --wait: give --wait SECS too, or drop --wake"
                     (Nothing, Nothing) -> Right Nothing
-                    (Just secs, w) -> Right $ Just $ WatchWait secs $ fromMaybe WakeOurs w
+                    (Just secs, w) -> Right $ Just $ WatchWait secs $ fromMaybe defaultWake w
                 pure $ Watch WatchOptions {wait, watchlistFile = d.draftWatchlist, sinceTime = d.draftSince, extra = d.draftExtra}
             }

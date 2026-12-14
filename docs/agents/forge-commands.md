@@ -4,7 +4,8 @@
 
 `LarpTools.Watch` (with `LarpTools.Watch.State`) replaces the
 orchestrator's `pr-watch.sh` and `pr-wait.sh`. `larp-tools watch [--wait
-SECS [--wake ours|all]] [--watchlist FILE] [--since TIME] [N...]`:
+SECS [--wake decisions|ours|all]] [--watchlist FILE] [--since TIME]
+[N...]`:
 
 - Ours are the fork owner's open pull requests into upstream (listed by
   `poster`), plus the owner's pull requests in the updated listing (a
@@ -12,7 +13,9 @@ SECS [--wake ours|all]] [--watchlist FILE] [--since TIME] [N...]`:
   the rest a note) and `N...` add others' threads. Only watched threads
   that `issues?since=` lists as updated are read further.
 - Per polled thread: the timeline since the window's start (others'
-  comments and pushes, every close, merge and reopen with who made it);
+  comments and pushes, every close, merge and reopen with who made it;
+  a push or state change by the fork owner or the signed-in user is ours,
+  `Actor`'s `Us`, and our own pushes as the signed-in user are not news);
   for a pull request, the reviews (others' new ones, each with its
   diff-line comments when it has any, and our latest one); and the pull
   request itself only when the head rule applies.
@@ -25,29 +28,53 @@ SECS [--wake ours|all]] [--watchlist FILE] [--since TIME] [N...]`:
   `mergeable` false is listed; two false reads in a row are `CONFLICTS
   with <base>`, a first one `mergeability unknown (ask again)` (the
   forge's `mergeable` is a bool, and it may still be working it out).
+- Readiness (GitHub only): on every run, one GraphQL query reads each of
+  our open pull requests' `reviewDecision` (`REVIEW_REQUIRED`,
+  `APPROVED`, `CHANGES_REQUESTED`, or null for none) and
+  `mergeStateStatus` (`BEHIND`, `BLOCKED`, `CLEAN`, `DIRTY`, `DRAFT`,
+  `HAS_HOOKS`, `UNSTABLE`; `UNKNOWN` is no reading and keeps the last one)
+  (`getReadiness`, `readinessQuery`; GraphQL `PullRequest` in
+  <https://docs.github.com/en/graphql/reference/pulls>; REST's pull
+  request has no review decision, and its `mergeable_state` appears only
+  in examples). A change from the last read is a readiness line
+  (`readinessLines`); a first read has none. Forgejo has no such reading:
+  `getReadiness` answers `Nothing` without a request, and the report's
+  `readiness` is `Nothing`.
 - The window starts at `--since`, else the last check's start, else a
   day back. The state file is `$XDG_STATE_HOME/larp-tools/watch-<host
   id>.json`: the last start, the ids already reported (the newest 5000;
-  an entry can fall in two windows), the heads reported as moved, and the
-  last `mergeable` reads. A failed check leaves the file as it was; a file
+  an entry can fall in two windows), the heads reported as moved, the
+  last `mergeable` reads, and the last readiness per open pull request of
+  ours. A failed check leaves the file as it was; a file
   that does not decode stops the run. An item is marked reported only in
   the check that prints it (`Checked`: `printed`, the state after a
   printed report; `held`, after a quiet check of `--wait`, which marks
   nothing and keeps that check's window start, so the next check reads
-  its news again; only the `mergeable` reads move on). A wait stopped
-  between checks leaves the held news to the next check, and each item is
-  still reported once. The format is unchanged (version 1).
+  its news again; only the `mergeable` reads move on, and readiness is
+  remembered only for pull requests read for the first time, so a change
+  waits for the report that prints it). A wait stopped between checks
+  leaves the held news to the next check, and each item is still reported
+  once. The file is version 2 (`stateVersion`), which added the
+  readiness; a version 1 file reads as one with none, and is written back
+  as version 2, so an older larp-tools stops at the file rather than
+  dropping the readiness when it rewrites it.
 - `--wait SECS` repeats the check until one wakes it, then prints that
-  check and exits 0. `--wake` chooses what wakes it (`wakes`,
-  `newsWakes`): `ours`, the default, wakes on any news on our pull
-  requests (others' comments, reviews and pushes, a close, merge or
-  reopen, a moved head) and on others' threads only on a close, merge or
-  reopen or a head that moved past our review; `all` wakes on any news,
-  as before. Either way, after the first check a pull request of ours
-  that conflicts and did not before wakes it; a standing or cleared
-  conflict, and an unknown one, do not. The other news (others' comments,
-  reviews and pushes on threads not ours) waits, unreported, and is in
-  the report that ends the wait. Quiet checks print nothing. `--wake`
+  check and exits 0. `--wake` chooses what wakes it (`wakes`, `wakeFor`,
+  `newsWakes`). At every level our own push, close, merge or reopen
+  (`byUs`) never wakes it, and is still reported. `decisions`, the
+  default (`defaultWake`), wakes on our pull requests only on a readiness
+  line, a close, merge or reopen by someone else, or a new conflict;
+  others' comments, reviews and pushes on ours wait. On a forge that
+  cannot tell readiness (Forgejo) it waits as `ours`. `ours` wakes on any
+  news on our pull requests (others' comments, reviews and pushes, a
+  close, merge or reopen by someone else) but not on a readiness line
+  alone. `all` wakes on any news and on a readiness line. At `decisions`
+  and `ours`, others' threads wake only on a close, merge or reopen by
+  someone else or a head that moved past our review. At every level,
+  after the first check a pull request of ours that conflicts and did not
+  before wakes it; a standing or cleared conflict, and an unknown one, do
+  not. The other news waits, unreported, and is in the report that ends
+  the wait. Quiet checks print nothing. `--wake`
   without `--wait` is refused. A plain `watch` reports all news. A check that cannot reach the host (`transientWatchError`: no
   connection but a failed TLS handshake, or a gateway error 502, 503 or
   504 that outlasted the request's own retries) is tried again, not
@@ -63,7 +90,9 @@ SECS [--wake ours|all]] [--watchlist FILE] [--since TIME] [N...]`:
   line is `PATH:N (old)`, a file comment `PATH (file)`, a line not given
   `PATH (line unknown)`), `head moved OLD -> NEW since our STATE` or
   `since the sha in our note`, `state closed TIME by LOGIN`; or `nothing
-  new since TIME (watched: N ...)`; then `== merge conflicts` and `#N
+  new since TIME (watched: N ...)`; then `== merge readiness` and `#N
+  review decision OLD -> NEW: TITLE` (`none` for no decision) or `#N merge
+  state OLD -> NEW: TITLE`; then `== merge conflicts` and `#N
   CONFLICTS with BASE: TITLE` or `#N mergeability unknown (ask again):
   TITLE`. New: `push TIME LOGIN: K commit(s)[, forced]` for others'
   pushes, and `state merged` and `state reopened`.

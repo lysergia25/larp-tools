@@ -3,8 +3,11 @@ state directory, one per host: when the last check started, which
 entries it already reported (an entry can fall in two checks' windows),
 the last head reported as moved per pull request, and each of our pull
 requests' last mergeability read (a conflict is two false reads in a
-row). A missing file is a first run; a file that does not decode is an
-error, never silently replaced.
+row) and last 'Readiness' (a change ends a wait). A missing file is a
+first run; a file that does not decode is an error, never silently
+replaced. The file is version 2; a version 1 file, from before readiness
+was kept, reads as one with none, and is written back as version 2, so an
+older larp-tools stops at it rather than dropping the readiness.
 -}
 module LarpTools.Watch.State
     ( WatchState (..)
@@ -13,6 +16,7 @@ module LarpTools.Watch.State
     , isSeen
     , markSeen
     , seenLimit
+    , stateVersion
     , encodeState
     , decodeState
     , stateFilePath
@@ -47,6 +51,7 @@ import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
+import LarpTools.Forge.Pull (Readiness (..), mergeStatusName, parseMergeStatus, parseReviewDecision, reviewDecisionName)
 import LarpTools.Forge.Review (ReviewCommentId (..), ReviewId (..))
 import LarpTools.Forge.Timeline (TimelineId (..))
 import LarpTools.Forge.Types (ForgeNumber (..), HostId (..), Sha, mkSha, renderSha)
@@ -64,6 +69,9 @@ data WatchState = WatchState
     -- ^ Per pull request, the last head reported as moved.
     , lastMergeable :: Map ForgeNumber Bool
     -- ^ Per open pull request of ours, the last @mergeable@ read.
+    , lastReadiness :: Map ForgeNumber Readiness
+    -- ^ Per open pull request of ours, the last readiness read; a status
+    -- not worked out keeps the one before it.
     }
     deriving stock (Eq, Show)
 
@@ -78,7 +86,7 @@ data SeenKey
 
 -- | Before any check.
 emptyState :: WatchState
-emptyState = WatchState Nothing Seq.empty Map.empty Map.empty
+emptyState = WatchState Nothing Seq.empty Map.empty Map.empty Map.empty
 
 
 -- | Whether the entry was reported before.
@@ -104,18 +112,26 @@ seenLimit :: Int
 seenLimit = 5000
 
 
+-- | The version written: 2 since readiness is kept.
+stateVersion :: Int
+stateVersion = 2
+
+
 -- | The file's JSON.
 encodeState :: WatchState -> LBS.ByteString
 encodeState state =
     Aeson.encode $
         object
-            [ "version" .= (1 :: Int)
+            [ "version" .= stateVersion
             , "since" .= state.since
             , "seen" .= map renderKey (toList state.seen)
             , "reported-heads" .= byNumber renderSha state.reportedHeads
             , "mergeable" .= byNumber id state.lastMergeable
+            , "readiness" .= byNumber readinessJson state.lastReadiness
             ]
   where
+    readinessJson r =
+        object ["decision" .= fmap reviewDecisionName r.decision, "status" .= fmap mergeStatusName r.status]
     byNumber :: (Aeson.ToJSON b) => (a -> b) -> Map ForgeNumber a -> Value
     byNumber f m =
         Object $
@@ -132,15 +148,25 @@ decodeState raw =
 stateParser :: Value -> Parser WatchState
 stateParser = withObject "watch state" $ \o -> do
     version <- o .: "version"
-    if version /= (1 :: Int)
+    if version `notElem` [1, stateVersion]
         then fail $ "version: unknown value " <> show version
         else do
             since <- o .: "since"
             seen <- o .: "seen" >>= traverse parseKey
             reportedHeads <- o .: "reported-heads" >>= byNumber (either (fail . T.unpack) pure . mkSha)
             lastMergeable <- o .: "mergeable" >>= byNumber pure
-            pure WatchState {since, seen = Seq.fromList seen, reportedHeads, lastMergeable}
+            lastReadiness <-
+                if version == 1
+                    then pure Map.empty
+                    else o .: "readiness" >>= byNumber readinessParser
+            pure WatchState {since, seen = Seq.fromList seen, reportedHeads, lastMergeable, lastReadiness}
   where
+    readinessParser = withObject "readiness" $ \r -> do
+        decision <- r .: "decision" >>= traverse (known "decision" parseReviewDecision)
+        status <- r .: "status" >>= traverse (known "status" parseMergeStatus)
+        pure Readiness {decision, status}
+    known :: String -> (Text -> Maybe a) -> Text -> Parser a
+    known field parse raw = maybe (fail $ field <> ": unknown value " <> show raw) pure $ parse raw
     byNumber :: (Aeson.FromJSON b) => (b -> Parser a) -> Value -> Parser (Map ForgeNumber a)
     byNumber f = withObject "by number" $ \o ->
         fmap Map.fromList $ traverse entry $ KeyMap.toList o

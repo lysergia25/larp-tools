@@ -80,7 +80,7 @@ import LarpTools.Forge.Http (DownloadFailure (..), renderDownloadUrl)
 import LarpTools.Forge.Issue (CommentId (..), IssueComment (..), Thread (..))
 import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..), Quota, packageFileUrl)
-import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), NewPull (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..))
+import LarpTools.Forge.Pull (BranchHead (..), Head (..), MergeState (..), NewPull (..), PrState (..), PullFilter (..), PullQuery (..), PullRequest (..), Readiness)
 import LarpTools.Forge.Release
     ( Asset (..)
     , AssetId (..)
@@ -139,6 +139,9 @@ data World = World
     { forge :: ForgeKind
     -- ^ Which forge's ways the writes follow: drafts, review requests.
     , pulls :: Map RepoRef [PullRequest]
+    , pullReadiness :: Map (RepoRef, ForgeNumber) Readiness
+    -- ^ On GitHub, what a readiness read answers; a number not here is
+    -- left out of the answer.
     , diffs :: Map (RepoRef, ForgeNumber) Text
     , reviews :: Map (RepoRef, ForgeNumber) [Review]
     , reviewComments :: Map (RepoRef, ForgeNumber, ReviewId) [ReviewComment]
@@ -208,6 +211,7 @@ emptyWorld =
     World
         { forge = Forgejo
         , pulls = Map.empty
+        , pullReadiness = Map.empty
         , diffs = Map.empty
         , reviews = Map.empty
         , reviewComments = Map.empty
@@ -246,6 +250,7 @@ data FakeCall
     | ListedPulls RepoRef PullQuery
     | GotPull ForgeNumber
     | GotDiff ForgeNumber
+    | GotReadiness [ForgeNumber]
     | ListedReviews ForgeNumber
     | GotReview ForgeNumber ReviewId
     | ListedReviewComments ForgeNumber ReviewId
@@ -307,7 +312,8 @@ runFake world program = do
 
 
 -- | Answer from the world; a 'MoveHeadAfterReads' quirk moves the head
--- once the pull request has been read that often.
+-- once the pull request has been read that often. Readiness, as the real
+-- interpreters: none on Forgejo and nothing asked for no numbers.
 runPullsFake :: (FakeForge es) => Eff (Pulls : es) a -> Eff es a
 runPullsFake = interpret_ $ \case
     GetPull repo number -> do
@@ -329,6 +335,13 @@ runPullsFake = interpret_ $ \case
     GetDiff repo number -> answer (GotDiff number) $ \world ->
         maybe (Left $ NotFound $ apiPath $ repoSegments repo <> ["pulls", numberText number <> ".diff"]) Right $
             Map.lookup (repo, number) world.diffs
+    GetReadiness repo numbers -> do
+        world :: World <- get
+        case (world.forge, numbers) of
+            (Forgejo, _) -> pure $ Right Nothing
+            (GitHub, []) -> pure $ Right $ Just Map.empty
+            (GitHub, _) -> answer (GotReadiness numbers) $ \w ->
+                Right $ Just $ Map.fromList [(n, r) | n <- numbers, Just r <- [Map.lookup (repo, n) w.pullReadiness]]
   where
     inRepo repo world = Map.findWithDefault [] repo world.pulls
     matches query pull =

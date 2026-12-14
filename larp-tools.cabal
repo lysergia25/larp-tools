@@ -55,6 +55,7 @@ extra-source-files:
     test/fixtures/github/pull-open.json
     test/fixtures/github/pull.json
     test/fixtures/github/pulls.json
+    test/fixtures/github/readiness.json
     test/fixtures/github/release-test.json
     test/fixtures/github/release.json
     test/fixtures/github/review-comments-legacy.json

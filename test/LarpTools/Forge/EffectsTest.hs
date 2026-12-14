@@ -57,7 +57,7 @@ import LarpTools.Forge.Effect.Issues (Issues, getIssueComment, getThread, listIs
 import LarpTools.Forge.Effect.PackageWrites (deletePackageVersion, putPackageFile, runPackageWritesHttp)
 import LarpTools.Forge.Effect.Packages (Packages, getPackageVersion, getQuota, listPackageVersions, runPackagesHttp)
 import LarpTools.Forge.Effect.PullWrites (PullWrites, createPull, editPullTitle, runPullWritesHttp)
-import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, listPulls, runPullsHttp)
+import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, getReadiness, listPulls, runPullsHttp)
 import LarpTools.Forge.Effect.Refs (Refs, getBranchCommit, getTagCommit, runRefsHttp)
 import LarpTools.Forge.Effect.ReleaseWrites (deleteAsset, editRelease, runReleaseWritesHttp)
 import LarpTools.Forge.Effect.Releases (Releases, getLatestRelease, getReleaseByTag, runReleasesHttp)
@@ -69,7 +69,7 @@ import LarpTools.Forge.Error (ApiFailure (..), describeApiFailure)
 import LarpTools.Forge.Http (Client)
 import LarpTools.Forge.Issue (CommentId (..), IssueComment, Thread)
 import LarpTools.Forge.Package (PackageEntry (..), PackageName (..), PackageVersion (..), Quota (..), QuotaLimit (..))
-import LarpTools.Forge.Pull (NewPull (..), PullFilter (..), PullQuery (..), PullRequest)
+import LarpTools.Forge.Pull (NewPull (..), PullFilter (..), PullQuery (..), PullRequest, Readiness)
 import LarpTools.Forge.Release (AssetId (..), Release (..), ReleaseEdit (..), ReleaseId (..))
 import LarpTools.Forge.Review (NewReview (..), Review (..), ReviewComment, ReviewEvent (..), ReviewId (..), ReviewState (..))
 import LarpTools.Forge.Timeline (TimelineEntry)
@@ -147,6 +147,14 @@ tests =
             real <- viaServer handler $ \client -> runPullsHttp client program
             real @?= fake world (runPullsFake program)
             take 1 real @?= [Right diff]
+        , testCase "getReadiness: Forgejo cannot tell it, and nothing is asked" $ do
+            let program :: (Pulls :> es) => Eff es (Either ApiFailure (Maybe (Map.Map ForgeNumber Readiness)))
+                program = getReadiness repo [ForgeNumber 12]
+            asked <- newIORef (0 :: Int)
+            real <- viaServer (\_ -> modifyIORef asked (+ 1) >> pure missing) $ \client -> runPullsHttp client program
+            real @?= fake emptyWorld (runPullsFake program)
+            real @?= Right Nothing
+            readIORef asked >>= (@?= 0)
         , testCase "listReviews, getReview, listReviewComments: the same answers" $ do
             raw <- fixtureFile "reviews.json"
             reviews <- decoded (arrayOf decodeReview) raw

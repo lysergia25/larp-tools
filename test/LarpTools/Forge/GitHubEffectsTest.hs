@@ -53,7 +53,7 @@ import LarpTools.Forge.Effect.Issues (Issues, getThread, listUpdatedSince, runIs
 import LarpTools.Forge.Effect.PackageWrites (deletePackageVersion, runPackageWritesHttp)
 import LarpTools.Forge.Effect.Packages (getQuota, runPackagesHttp)
 import LarpTools.Forge.Effect.PullWrites (createPull, markReady, runPullWritesHttp)
-import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, listPulls, runPullsHttp, searchQuery)
+import LarpTools.Forge.Effect.Pulls (Pulls, getDiff, getPull, getReadiness, listPulls, runPullsHttp, searchQuery)
 import LarpTools.Forge.Effect.RefWrites (deleteBranch, deleteTag, runRefWritesHttp)
 import LarpTools.Forge.Effect.Refs (Refs, getBranchCommit, getTagCommit, runRefsHttp)
 import LarpTools.Forge.Effect.ReleaseWrites (createRelease, deleteAsset, deleteRelease, runReleaseWritesHttp, uploadAsset)
@@ -68,12 +68,12 @@ import LarpTools.Forge.Http (Client)
 import LarpTools.Forge.Issue (Thread)
 import LarpTools.Forge.Kind (ForgeKind (..))
 import LarpTools.Forge.Package (PackageName (..), PackageVersion (..))
-import LarpTools.Forge.Pull (NewPull (..), PullFilter (..), PullQuery (..), PullRequest (..))
+import LarpTools.Forge.Pull (MergeStatus (..), NewPull (..), PullFilter (..), PullQuery (..), PullRequest (..), Readiness (..), ReviewDecision (..))
 import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channel (..), NewRelease (..), Release (..), ReleaseId (..))
 import LarpTools.Forge.Review (NewReview (..), PostedLine (..), Review (..), ReviewComment (..), ReviewCommentId (..), ReviewEvent (..), ReviewId (..))
 import LarpTools.Forge.Timeline (TimelineEntry (..))
 import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Sha, Tag (..), mkSha, renderSha)
-import LarpTools.Forge.Wire.GitHub (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry, joinMergeCloses)
+import LarpTools.Forge.Wire.GitHub (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry, joinMergeCloses, readinessQuery)
 import LarpTools.Log (Log)
 
 
@@ -113,6 +113,29 @@ reads' =
             (real, seen) <- viaServerSeen (\_ -> pure $ jsonReply status200 [] $ LBS.fromStrict diff') $ \c -> runPullsHttp c $ getDiff repo (ForgeNumber 5821)
             real @?= fake world (runPullsFake $ getDiff repo (ForgeNumber 5821))
             map (\r -> (drop 2 r.path, lookup "accept" r.headers)) seen @?= [(["repos", "upstream", "game", "pulls", "5821"], Just "application/vnd.github.diff")]
+        , testCase "getReadiness: one GraphQL query for the numbers, owner and name as variables; none for no numbers" $ do
+            raw <- gh "readiness.json"
+            let numbers = map ForgeNumber [5, 7, 9]
+                expected =
+                    Map.fromList
+                        [ (ForgeNumber 5, Readiness (Just ReviewRequired) (Just StatusBlocked))
+                        , (ForgeNumber 7, Readiness Nothing Nothing)
+                        , (ForgeNumber 9, Readiness (Just ReviewApproved) (Just StatusClean))
+                        ]
+                world = ghWorld {pullReadiness = Map.fromList [((repo, k), r) | (k, r) <- Map.toList expected]}
+                handler r = pure $ case drop 1 r.path of
+                    ["graphql"] -> ok raw
+                    _ -> missing
+            (real, seen) <- viaServerSeen handler $ \c -> runPullsHttp c $ (,) <$> getReadiness repo numbers <*> getReadiness repo []
+            real @?= fake world (runPullsFake $ (,) <$> getReadiness repo numbers <*> getReadiness repo [])
+            fst real @?= Right (Just expected)
+            snd real @?= Right (Just Map.empty)
+            map (\r -> (r.method, drop 1 r.path)) seen @?= [("POST", ["graphql"])]
+            case [Aeson.decode r.body | r <- seen] of
+                [Just (Aeson.Object o)] -> do
+                    KeyMap.lookup "variables" o @?= Just (Aeson.object ["owner" Aeson..= ("upstream" :: Text), "name" Aeson..= ("game" :: Text)])
+                    KeyMap.lookup "query" o @?= Just (Aeson.String $ readinessQuery numbers)
+                other -> assertFailure $ "expected one GraphQL body, got " <> show other
         , testCase "reviews: each with its comment count from the pull request's comments; one review counts its own" $ do
             reviewsRaw <- gh "reviews.json"
             commentsRaw <- gh "review-comments.json"
