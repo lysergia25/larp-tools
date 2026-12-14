@@ -20,6 +20,8 @@ and checks both.
 - An agent keeps the file it changed current (this file, or the
   `docs/agents/` file that describes what it changed), in the same
   commit as the change it describes.
+- A new `docs/agents/` topic file adds its row to "Read before you act"
+  below, in the same commit that adds the file.
 
 ## Read before you act
 
