@@ -7,10 +7,7 @@ values are checked in one place when the line ends, giving the typed
 module LarpTools.Cli
     ( parseArgs
     , parseTime
-    , programMode
     ) where
-
-import System.Console.CmdArgs.Explicit (Mode)
 
 import LarpTools.Cli.Check (doctor, watch)
 import LarpTools.Cli.Internal.Node (Node (..), group)
@@ -25,12 +22,6 @@ import LarpTools.Cli.Types (Parsed)
 -- which names the command and the flag or argument at fault.
 parseArgs :: [String] -> Either String Parsed
 parseArgs = program.parse []
-
-
--- | Every command's mode as help lists them, groups included: its
--- word, help and flags, for checks over the whole command line.
-programMode :: Mode ()
-programMode = program.shape
 
 
 -- | @larp-tools COMMAND ...@: every command, in the order help lists them.

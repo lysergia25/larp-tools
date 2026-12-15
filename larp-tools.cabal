@@ -368,7 +368,6 @@ test-suite larp-tools-test
     , base >=4.7 && <5
     , base64-bytestring
     , bytestring
-    , cmdargs
     , containers
     , directory
     , effectful-core

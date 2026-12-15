@@ -1,6 +1,6 @@
 # The command line: how people use the tools (read AGENTS.md first)
 
-Four of these laws are checked by the suite (`testing.md`): ASCII output, waits through the clock,
+Four of these laws are checked by the suite and hlint (`testing.md`): ASCII output, waits through the clock,
 `--dry-run` on forge writes, and exit codes in `--help`.
 
 Two kinds of people run these tools. Developers know the code and want options, exact output and

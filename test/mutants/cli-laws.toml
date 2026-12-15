@@ -1,8 +1,9 @@
 # The command-line laws checked in the suite (docs/agents/cli.md): every
-# report printable ASCII, waits sleeping only through the clock, a
-# --dry-run on every command that writes to the forge, and exit codes in
-# every command's help. Each mutant plants one break the checks must find,
-# or mends a known break so its expected-to-fail mark must come off.
+# report printable ASCII, a --dry-run on every command that writes to the
+# forge, and exit codes in every command's help. Each mutant plants one
+# break the checks must find, or mends a known break so its
+# expected-to-fail mark must come off. Waits through the clock are hlint's
+# (.hlint.yaml), not the suite's, so they have no mutant here.
 # Run from anywhere: larp-tools mutate test/mutants/cli-laws.toml
 folder = "../.."
 # a head start: the original's build folder, when it has one
@@ -31,13 +32,6 @@ file = "src/LarpTools/Pull/Open.hs"
 from = "[ \"dry run: every check passed; nothing was sent. It would send:\""
 to = "[ \"dry run: every check passed; nothing was sent. It would send\\x2026\""
 expect = { test = "Pull.Open" }
-
-[[mutant]]
-id = "sleep-outside-the-clock"
-file = "src/LarpTools/Pool.hs"
-from = "import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)"
-to = "import Control.Concurrent (threadDelay)\nimport Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)"
-expect = { test = "waits sleep only through the clock" }
 
 [[mutant]]
 id = "no-dry-run-pr-ready"

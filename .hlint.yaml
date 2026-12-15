@@ -8,3 +8,13 @@
     - {name: [LarpTools.Publish.Internal, LarpTools.Publish.Internal.**], within: [LarpTools.Publish, LarpTools.Publish.**]}
     - {name: [LarpTools.Forge.Wire.Internal, LarpTools.Forge.Wire.Internal.**], within: [LarpTools.Forge.Wire, LarpTools.Forge.Wire.**]}
     - {name: [LarpTools.Forge.Effect.Internal, LarpTools.Forge.Effect.Internal.**], within: [LarpTools.Forge.Effect, LarpTools.Forge.Effect.**]}
+
+# Waits end on an event or a check, never after a fixed sleep
+# (docs/agents/cli.md, "Waiting"): only the clock sleeps,
+# LarpTools.Forge.Http.systemClock. Console.LarpTools.Command.Watch is a
+# known break: watch --wait pauses with its own threadDelay, not the
+# clock's; it comes off this list when it moves onto the clock. The law is
+# about the tools' waits: MutateTest's sleeps (a fake step's run time, a
+# killed loop given time to tick) are the suite's own.
+- functions:
+    - {name: threadDelay, within: [LarpTools.Forge.Http, Console.LarpTools.Command.Watch, LarpTools.MutateTest]}

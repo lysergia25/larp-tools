@@ -1,9 +1,9 @@
 {- | The command line: a table of argument lists and the commands they
 parse to, help and version at every level, the refusals of each validated
 flag and argument, a round trip from generated commands to arguments
-and back, and two laws (docs/agents/cli.md) over every command the
-program defines: a command that writes to the forge takes @--dry-run@,
-and a command's help says what its exit codes mean.
+and back, and two laws (docs/agents/cli.md) over every command the program's
+help lists, read through 'parseArgs': a command that writes to the forge
+takes @--dry-run@, and a command's help says what its exit codes mean.
 -}
 module LarpTools.CliTest
     ( tests
@@ -18,7 +18,6 @@ import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
 import GHC.Stack (HasCallStack)
 import Hedgehog (Gen, forAll, property, (===))
-import System.Console.CmdArgs.Explicit (Flag (..), Mode (..), flagNone, fromGroup, modeEmpty, modeFlags, toGroup)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Test.Tasty.Hedgehog (testProperty)
@@ -29,7 +28,7 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
 import LarpTools.Assert (assertContains, assertLeft, lawCase)
-import LarpTools.Cli (parseArgs, parseTime, programMode)
+import LarpTools.Cli (parseArgs, parseTime)
 import LarpTools.Cli.Types
     ( Command (..)
     , CommentOptions (..)
@@ -107,28 +106,32 @@ tests =
         ]
 
 
--- | The laws over every command in 'programMode', each command its own
--- case, with a positive control per check.
+-- | The laws over every command the program's help lists, each command
+-- its own case, with a positive control per check. A writer's dry run is
+-- its parse-table row with @--dry-run@ added, parsed; its help is what
+-- @--help@ prints.
 lawTests :: [TestTree]
 lawTests =
     [ testCase "every command has a row in the parse table" $
-        [unwords path | (path, _) <- programCommands, path `notElem` tableCommands] @?= []
+        [unwords path | path <- programCommands, path `notElem` map fst tableRows] @?= []
+    , testCase "the help's command lists are read, groups opened (positive control)" $ do
+        commandWords "t [COMMAND] ... [OPTIONS]\n  Tools.\n\nCommands:\n  post   Post it, at length\n         and on.\n  list   List them\n\nCommon flags:\n  -v --verbose  Log\n"
+            @?= ["post", "list"]
+        commandWords "t post [OPTIONS]\n  Post it.\n\nCommon flags:\n  -v --verbose  Log\n" @?= []
+        take 3 programCommands @?= [["doctor"], ["watch"], ["review", "post"]]
     , testGroup
         "a command that writes to the forge takes --dry-run"
-        [ lawCase (unwords path) (lookup path knownWithoutDryRun) $ pure $ dryRunProblems (path `elem` tableWriters) mode
-        | (path, mode) <- programCommands
+        [ lawCase (unwords path) (lookup path knownWithoutDryRun) $ pure $ dryRunProblems parses writes argv
+        | (path, (argv, writes)) <- tableRows
         ]
     , testCase "a writer without --dry-run is found; a reader, and a writer with it, pass" $ do
-        let leaf name flags = (modeEmpty ()) {modeNames = [name], modeArgs = ([], Nothing), modeGroupFlags = toGroup flags}
-            dry = flagNone ["dry-run", "d"] id "Print what would be sent"
-            program' = (modeEmpty ()) {modeNames = ["t"], modeGroupModes = toGroup [leaf "post" [], leaf "list" [], leaf "rm" [dry]]}
-            writers = [["post"], ["rm"]]
-        [(path, dryRunProblems (path `elem` writers) mode) | (path, mode) <- commandsUnder program']
-            @?= [(["post"], ["writes to the forge but takes no --dry-run"]), (["list"], []), (["rm"], [])]
+        let parses' argv = argv `elem` [["post", "7"], ["list"], ["rm", "v"], ["rm", "v", "--dry-run"]]
+        [(argv, dryRunProblems parses' writes argv) | (argv, writes) <- [(["post", "7"], True), (["list"], False), (["rm", "v"], True)]]
+            @?= [(["post", "7"], ["writes to the forge but takes no --dry-run"]), (["list"], []), (["rm", "v"], [])]
     , testGroup
         "a command's help says what its exit codes mean"
         [ lawCase (unwords path) (lookup path knownWithoutExits) $ pure $ exitProblems (helpOf . (init path <>) . pure) (fromMaybe "" $ helpOf path)
-        | (path, _) <- programCommands
+        | path <- programCommands
         ]
     , testCase "help without exit codes, or pointing at a sibling without them, is found; codes, or a sibling with them, pass" $ do
         let siblings = \case
@@ -143,12 +146,17 @@ lawTests =
         exitProblems siblings "Update it. Exits as nothing" @?= ["its help says it exits as nothing, which is no command beside it"]
     ]
   where
-    helpOf path =
-        either (const Nothing) Just (parseArgs $ path <> ["--help"]) >>= \case
-            ShowText text -> Just $ T.pack text
-            Run _ -> Nothing
-    tableCommands = [fst $ forgeWriter expected.command | (_, expected) <- table]
-    tableWriters = [path | (_, expected) <- table, let (path, writes) = forgeWriter expected.command, writes]
+    parses argv = either (const False) isRun $ parseArgs argv
+    isRun = \case
+        Run _ -> True
+        ShowText _ -> False
+    -- Each listed command's first row in the parse table, and whether it
+    -- writes.
+    tableRows =
+        [ (path, (argv, writes))
+        | path <- programCommands
+        , (argv, writes) <- take 1 [(argv, writes) | (argv, expected) <- table, let (path', writes) = forgeWriter expected.command, path' == path]
+        ]
 
 
 -- | The commands that write to the forge and take no @--dry-run@ yet,
@@ -168,30 +176,51 @@ knownWithoutExits =
     ]
 
 
--- | Every command the program defines: the words that run it, and its
--- mode.
-programCommands :: [([String], Mode ())]
-programCommands = commandsUnder programMode
+-- | What @--help@ prints for the words, if they name a command or group.
+helpOf :: [String] -> Maybe Text
+helpOf path =
+    either (const Nothing) Just (parseArgs $ path <> ["--help"]) >>= \case
+        ShowText text -> Just $ T.pack text
+        Run _ -> Nothing
 
 
--- | Each command under a group: the words from below the group to the
--- command, and the command's mode.
-commandsUnder :: Mode a -> [([String], Mode a)]
-commandsUnder mode =
-    [ (name : path, command)
-    | child <- fromGroup mode.modeGroupModes
-    , name <- take 1 child.modeNames
-    , (path, command) <- case fromGroup child.modeGroupModes of
-        [] -> [([], child)]
-        _ -> commandsUnder child
+-- | Every command the program's help lists, each group's help opened in
+-- turn: the words that run it.
+programCommands :: [[String]]
+programCommands = commandsUnder []
+
+
+-- | The commands under the words: each one a group's help lists, or the
+-- commands of its own list when it has one.
+commandsUnder :: [String] -> [[String]]
+commandsUnder path =
+    [ command
+    | name <- commandWords $ fromMaybe "" $ helpOf path
+    , let sub = path <> [name]
+    , command <- case commandWords $ fromMaybe "" $ helpOf sub of
+        [] -> [sub]
+        _ -> commandsUnder sub
+    ]
+
+
+-- | The words of a help's @Commands:@ list: each line indented two
+-- spaces, up to the blank line that ends the list.
+commandWords :: Text -> [String]
+commandWords help =
+    [ T.unpack name
+    | line <- takeWhile (not . T.null . T.strip) $ drop 1 $ dropWhile (/= "Commands:") $ T.lines help
+    , Just rest <- [T.stripPrefix "  " line]
+    , not $ " " `T.isPrefixOf` rest
+    , name : _ <- [T.words rest]
     ]
 
 
 -- | Why a command lacks its dry run: it writes to the forge (a post, a
--- push, a release, a deletion) and takes no @--dry-run@.
-dryRunProblems :: Bool -> Mode a -> [Text]
-dryRunProblems writes mode =
-    ["writes to the forge but takes no --dry-run" | writes, "dry-run" `notElem` concatMap (.flagNames) (modeFlags mode)]
+-- push, a release, a deletion) and its arguments with @--dry-run@ added
+-- do not parse.
+dryRunProblems :: ([String] -> Bool) -> Bool -> [String] -> [Text]
+dryRunProblems parses writes argv =
+    ["writes to the forge but takes no --dry-run" | writes, not $ parses $ argv <> ["--dry-run"]]
 
 
 -- | Why a command's help leaves its exit codes unsaid: no @Exits:@
