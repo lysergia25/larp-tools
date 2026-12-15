@@ -327,6 +327,7 @@ test-suite larp-tools-test
       LarpTools.Forge.WireTest
       LarpTools.GitTest
       LarpTools.InputTest
+      LarpTools.Mutate.PlansTest
       LarpTools.Mutate.PlanTest
       LarpTools.Mutate.VerdictTest
       LarpTools.MutateTest

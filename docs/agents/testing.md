@@ -76,5 +76,9 @@
   flip the guards the tests cover, committed with them; run it with
   `larp-tools mutate test/mutants/<topic>.toml` and quote its table in the
   commit message. Every mutant must be killed; one that does not compile
-  does not count (the plan's `build` step tells it apart). A bug fix shows
-  its test failing on the code before the fix.
+  does not count (the plan's `build` step tells it apart). The suite
+  (`LarpTools.Mutate.PlansTest`) reads every plan as `mutate` does and
+  fails, naming the plan, the mutant and its file, when a `from` no
+  longer occurs exactly once in its `file`: when code moves, repair the
+  mutant to flip the same guard, or remove it if the guard is gone. A bug
+  fix shows its test failing on the code before the fix.

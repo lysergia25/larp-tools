@@ -94,3 +94,23 @@ id = "text-not-fitted"
 file = "src/LarpTools/Mutate/Render.hs"
 from = "styledLines $ concatMap fitLine $ case outcome of"
 to = "styledLines $ concatMap pure $ case outcome of"
+
+# The suite's check of the committed plans (test/LarpTools/Mutate/PlansTest.hs)
+# against its planted controls.
+[[mutant]]
+id = "stale-refusals-dropped"
+file = "test/LarpTools/Mutate/PlansTest.hs"
+from = "pure [MutantRefused m r | Left r <- [applyMutant m bytes]]"
+to = "pure [MutantRefused m r | Left r <- [applyMutant m bytes], False]"
+
+[[mutant]]
+id = "stale-folder-ignored"
+file = "test/LarpTools/Mutate/PlansTest.hs"
+from = "readSource $ planFolder planPath plan </> sourcePath m.file"
+to = "readSource $ sourcePath m.file"
+
+[[mutant]]
+id = "stale-plan-refusal-gone"
+file = "test/LarpTools/Mutate/PlansTest.hs"
+from = "Left problems -> pure [PlanRefused problems]"
+to = "Left _ -> pure []"

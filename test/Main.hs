@@ -21,6 +21,7 @@ import LarpTools.Forge.WireTest qualified
 import LarpTools.GitTest qualified
 import LarpTools.InputTest qualified
 import LarpTools.Mutate.PlanTest qualified
+import LarpTools.Mutate.PlansTest qualified
 import LarpTools.Mutate.VerdictTest qualified
 import LarpTools.MutateTest qualified
 import LarpTools.PlayLog.LineTest qualified
@@ -98,6 +99,7 @@ main =
             , LarpTools.Publish.TesterTest.tests
             , LarpTools.TestBuildsTest.tests
             , LarpTools.Mutate.PlanTest.tests
+            , LarpTools.Mutate.PlansTest.tests
             , LarpTools.Mutate.VerdictTest.tests
             , LarpTools.MutateTest.tests
             , LarpTools.PlayLog.LineTest.tests
