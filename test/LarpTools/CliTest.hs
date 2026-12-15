@@ -1,13 +1,16 @@
 {- | The command line: a table of argument lists and the commands they
 parse to, help and version at every level, the refusals of each validated
-flag and argument, and a round trip from generated commands to arguments
-and back.
+flag and argument, a round trip from generated commands to arguments
+and back, and two laws (docs/agents/cli.md) over every command the
+program defines: a command that writes to the forge takes @--dry-run@,
+and a command's help says what its exit codes mean.
 -}
 module LarpTools.CliTest
     ( tests
     ) where
 
 import Control.Monad (forM_)
+import Data.Char (isDigit)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
@@ -15,6 +18,7 @@ import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
 import GHC.Stack (HasCallStack)
 import Hedgehog (Gen, forAll, property, (===))
+import System.Console.CmdArgs.Explicit (Flag (..), Mode (..), flagNone, fromGroup, modeEmpty, modeFlags, toGroup)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Test.Tasty.Hedgehog (testProperty)
@@ -24,8 +28,8 @@ import Data.Text qualified as T
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
-import LarpTools.Assert (assertContains, assertLeft)
-import LarpTools.Cli (parseArgs, parseTime)
+import LarpTools.Assert (assertContains, assertLeft, lawCase)
+import LarpTools.Cli (parseArgs, parseTime, programMode)
 import LarpTools.Cli.Types
     ( Command (..)
     , CommentOptions (..)
@@ -99,7 +103,141 @@ tests =
             parseTime "2026-12-08" @?= Nothing
         , testCase "no command, an unknown one and an ambiguous one are usage errors" $
             mapM_ (assertLeft . parseArgs) [[], ["bogus"], ["re"], ["--verbose", "doctor"]]
+        , testGroup "laws" lawTests
         ]
+
+
+-- | The laws over every command in 'programMode', each command its own
+-- case, with a positive control per check.
+lawTests :: [TestTree]
+lawTests =
+    [ testCase "every command has a row in the parse table" $
+        [unwords path | (path, _) <- programCommands, path `notElem` tableCommands] @?= []
+    , testGroup
+        "a command that writes to the forge takes --dry-run"
+        [ lawCase (unwords path) (lookup path knownWithoutDryRun) $ pure $ dryRunProblems (path `elem` tableWriters) mode
+        | (path, mode) <- programCommands
+        ]
+    , testCase "a writer without --dry-run is found; a reader, and a writer with it, pass" $ do
+        let leaf name flags = (modeEmpty ()) {modeNames = [name], modeArgs = ([], Nothing), modeGroupFlags = toGroup flags}
+            dry = flagNone ["dry-run", "d"] id "Print what would be sent"
+            program' = (modeEmpty ()) {modeNames = ["t"], modeGroupModes = toGroup [leaf "post" [], leaf "list" [], leaf "rm" [dry]]}
+            writers = [["post"], ["rm"]]
+        [(path, dryRunProblems (path `elem` writers) mode) | (path, mode) <- commandsUnder program']
+            @?= [(["post"], ["writes to the forge but takes no --dry-run"]), (["list"], []), (["rm"], [])]
+    , testGroup
+        "a command's help says what its exit codes mean"
+        [ lawCase (unwords path) (lookup path knownWithoutExits) $ pure $ exitProblems (helpOf . (init path <>) . pure) (fromMaybe "" $ helpOf path)
+        | (path, _) <- programCommands
+        ]
+    , testCase "help without exit codes, or pointing at a sibling without them, is found; codes, or a sibling with them, pass" $ do
+        let siblings = \case
+                "create" -> Just "Create it. Exits: 1 a read failed, 3 refused"
+                "verify" -> Just "Read it back."
+                _ -> Nothing
+        exitProblems siblings "Check the config. Reports a challenge." @?= ["its help gives no exit codes (\"Exits: N meaning, ...\")"]
+        exitProblems siblings "Do it. Exits: 2 usage, 3 refused" @?= []
+        exitProblems siblings "Do it. Exits: when it fails" @?= ["its help gives no exit codes (\"Exits: N meaning, ...\")"]
+        exitProblems siblings "Update it. Exits as create" @?= []
+        exitProblems siblings "Update it. Exits as verify" @?= ["its help says it exits as verify, whose help gives no exit codes"]
+        exitProblems siblings "Update it. Exits as nothing" @?= ["its help says it exits as nothing, which is no command beside it"]
+    ]
+  where
+    helpOf path =
+        either (const Nothing) Just (parseArgs $ path <> ["--help"]) >>= \case
+            ShowText text -> Just $ T.pack text
+            Run _ -> Nothing
+    tableCommands = [fst $ forgeWriter expected.command | (_, expected) <- table]
+    tableWriters = [path | (_, expected) <- table, let (path, writes) = forgeWriter expected.command, writes]
+
+
+-- | The commands that write to the forge and take no @--dry-run@ yet,
+-- and why.
+knownWithoutDryRun :: [([String], String)]
+knownWithoutDryRun =
+    [ (["release", "create"], "release create sends at once")
+    , (["release", "update"], "release update sends at once")
+    ]
+
+
+-- | The commands whose help gives no exit codes yet, and why.
+knownWithoutExits :: [([String], String)]
+knownWithoutExits =
+    [ (["doctor"], "doctor's help names no exit codes")
+    , (["watch"], "watch's help names no exit codes")
+    ]
+
+
+-- | Every command the program defines: the words that run it, and its
+-- mode.
+programCommands :: [([String], Mode ())]
+programCommands = commandsUnder programMode
+
+
+-- | Each command under a group: the words from below the group to the
+-- command, and the command's mode.
+commandsUnder :: Mode a -> [([String], Mode a)]
+commandsUnder mode =
+    [ (name : path, command)
+    | child <- fromGroup mode.modeGroupModes
+    , name <- take 1 child.modeNames
+    , (path, command) <- case fromGroup child.modeGroupModes of
+        [] -> [([], child)]
+        _ -> commandsUnder child
+    ]
+
+
+-- | Why a command lacks its dry run: it writes to the forge (a post, a
+-- push, a release, a deletion) and takes no @--dry-run@.
+dryRunProblems :: Bool -> Mode a -> [Text]
+dryRunProblems writes mode =
+    ["writes to the forge but takes no --dry-run" | writes, "dry-run" `notElem` concatMap (.flagNames) (modeFlags mode)]
+
+
+-- | Why a command's help leaves its exit codes unsaid: no @Exits:@
+-- followed by a code, and no @Exits as@ a command beside it whose help
+-- has them. Takes the help of a command beside it by its word.
+exitProblems :: (String -> Maybe Text) -> Text -> [Text]
+exitProblems sibling help = case T.words help of
+    ws
+        | codesAfterExits ws -> []
+        | Just other <- exitsAs ws -> case sibling (T.unpack other) of
+            Nothing -> ["its help says it exits as " <> other <> ", which is no command beside it"]
+            Just text
+                | codesAfterExits (T.words text) -> []
+                | otherwise -> ["its help says it exits as " <> other <> ", whose help gives no exit codes"]
+        | otherwise -> ["its help gives no exit codes (\"Exits: N meaning, ...\")"]
+  where
+    codesAfterExits ws = or [isCode $ T.dropWhileEnd (== ',') code | ("Exits:", code) <- zip ws (drop 1 ws)]
+    isCode code = not (T.null code) && T.all isDigit code
+    exitsAs ws = case [other | ("Exits", "as", other) <- zip3 ws (drop 1 ws) (drop 2 ws)] of
+        other : _ -> Just $ T.dropWhileEnd (`elem` (".,;" :: String)) other
+        [] -> Nothing
+
+
+-- | The words that run a command, and whether it writes to the forge (a
+-- post, a push, a release, a deletion in the registry). Total over
+-- 'Command', so a new command must say.
+forgeWriter :: Command -> ([String], Bool)
+forgeWriter = \case
+    Doctor _ -> (["doctor"], False)
+    Watch _ -> (["watch"], False)
+    ReviewPost _ -> (["review", "post"], True)
+    FetchBase _ -> (["fetch-base"], False)
+    Release (CreateAction _) _ -> (["release", "create"], True)
+    Release UpdateAction {} _ -> (["release", "update"], True)
+    Release VerifyAction _ -> (["release", "verify"], False)
+    PullOpen _ -> (["pr", "open"], True)
+    PullReady _ -> (["pr", "ready"], True)
+    CommentPost _ -> (["comment"], True)
+    ReviewRequest _ -> (["review", "request"], True)
+    ReviewDismiss _ -> (["review", "dismiss"], True)
+    Publish _ -> (["publish"], True)
+    Package PackageList -> (["package", "list"], False)
+    Package (PackageRemove _ _) -> (["package", "rm"], True)
+    LogRemoval _ -> (["log", "removal"], False)
+    ShaderInfo _ -> (["shader", "info"], False)
+    Mutate _ -> (["mutate"], False)
 
 
 -- | An invocation as the table and the generator write it: the shared

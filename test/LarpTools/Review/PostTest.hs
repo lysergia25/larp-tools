@@ -31,7 +31,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
-import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertRight)
+import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertPrintsAscii, assertRight)
 import LarpTools.Body (normalizeBody)
 import LarpTools.Build (fullSha, issueComment, lineComment, minutes, pull, reviewBy, upstream, utc)
 import LarpTools.Fake
@@ -596,7 +596,9 @@ data Stored = Stored
 
 -- | Run the post on the fakes.
 post :: World -> PostInput -> IO (Either PostReviewError PostOutcome, World, [FakeCall])
-post world input = pure $ runPureEff $ runFake world $ program input
+post world input = do
+    let ran@(result, _, _) = runPureEff $ runFake world $ program input
+    ran <$ assertPrintsAscii describePostReviewError (renderOutcome world.forge) result
 
 
 program

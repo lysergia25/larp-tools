@@ -119,6 +119,7 @@ tests:
             - aeson
             - base64-bytestring
             - bytestring
+            - cmdargs
             - containers
             - directory
             - filepath

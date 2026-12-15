@@ -29,7 +29,7 @@ import Data.Text qualified as T
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
-import LarpTools.Assert (assertContains, assertLeft, assertRight)
+import LarpTools.Assert (assertContains, assertLeft, assertPrintsAscii, assertRight)
 import LarpTools.Build (fullSha, pull, reviewBy, utc)
 import LarpTools.Build qualified as Build
 import LarpTools.Fake
@@ -410,12 +410,15 @@ server store failPosts r = case (r.method, drop 2 r.path) of
 
 
 requestOn :: World -> RequestInput -> IO (Either RequestError RequestOutcome, World, [FakeCall])
-requestOn world input = pure $ runPureEff $ runFake world $ runPullsFake $ runReviewsFake $ runReviewerWritesFake $ requestReview input
+requestOn world input = do
+    let ran@(result, _, _) = runPureEff $ runFake world $ runPullsFake $ runReviewsFake $ runReviewerWritesFake $ requestReview input
+    ran <$ assertPrintsAscii describeRequestError renderRequestOutcome result
 
 
 dismissOn :: World -> DismissInput -> IO (Either DismissError DismissOutcome, World, [FakeCall])
-dismissOn world input =
-    pure $ runPureEff $ runFake world $ runServerFake $ runPullsFake $ runReviewsFake $ runReviewerWritesFake $ dismiss input
+dismissOn world input = do
+    let ran@(result, _, _) = runPureEff $ runFake world $ runServerFake $ runPullsFake $ runReviewsFake $ runReviewerWritesFake $ dismiss input
+    ran <$ assertPrintsAscii describeDismissError (renderDismissOutcome world.forge) result
 
 
 sends :: [FakeCall] -> Int

@@ -20,7 +20,7 @@ import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
-import LarpTools.Assert (assertContains, assertNotContains)
+import LarpTools.Assert (assertContains, assertNotContains, assertPlainAscii)
 import LarpTools.Fake
     ( FakeCall (..)
     , StoredVersion (..)
@@ -73,6 +73,7 @@ registry =
             listing <- either (assertFailure . show) pure result
             map (.version) listing.entries @?= [PackageVersion "b-0000000000bb", PackageVersion "a-0000000000aa"]
             let shown = T.unlines $ renderListing listing
+            assertPlainAscii shown
             assertContains "test builds: 2 in user01's registry (larp-test)\nb-0000000000bb  2026-12-10T00:00:00Z\na-0000000000aa  2026-12-09T00:00:00Z\n" shown
             assertContains "quota: packages use 1048576 bytes (1 MiB)\nquota: limit 5242880 bytes (5 MiB) (size:all)\n" shown
             assertNotContains "decoy" shown
@@ -88,6 +89,7 @@ registry =
         , testCase "rm: deleted and read back as gone; the other versions and the decoys stay" $ do
             let (result, after, calls) = run world $ removeTestBuild store (PackageVersion "a-0000000000aa") False
             result @?= Right "deleted larp-test a-0000000000aa"
+            mapM_ assertPlainAscii result
             [v.version | v <- Map.findWithDefault [] (registryOwner, testPackage) after.packages] @?= [PackageVersion "b-0000000000bb"]
             Map.size after.packages @?= 3
             calls
@@ -144,6 +146,7 @@ preReleases =
             listing <- either (assertFailure . show) pure result
             map (.version) listing.entries @?= [PackageVersion "view-age-a7fa48393950", PackageVersion "loader-0000000000bb"]
             let shown = T.unlines $ renderListing listing
+            assertPlainAscii shown
             assertContains "test builds: 2 in me/larp's pre-releases\nview-age-a7fa48393950  pre-release test-view-age-a7fa48393950\n" shown
             assertContains "up to 1000 per release, each under 2 GiB" shown
             assertNotContains "decoy" shown

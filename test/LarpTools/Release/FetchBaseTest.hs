@@ -34,7 +34,7 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 
-import LarpTools.Assert (assertContains, assertLeft, assertRight)
+import LarpTools.Assert (assertContains, assertLeft, assertPlainAscii, assertRight)
 import LarpTools.Build (upstream)
 import LarpTools.Fake
     ( FakeCall (..)
@@ -281,6 +281,7 @@ scenarios =
             [verifiedSources f.file | f <- NE.toList fetched] @?= replicate 2 (SumsFile (AssetName "SHA256SUMS.txt") :| [BodyLine])
             Map.keys after.files @?= ["/into/" <> T.unpack fullName, "/into/" <> T.unpack updateName]
             downloadsOf calls @?= ["SHA256SUMS.txt", fullName, updateName]
+            mapM_ (assertPlainAscii . renderFetched) fetched
             renderFetched (NE.head fetched) @?= "full /into/" <> fullName <> " " <> renderSha256 (sha256Strict fullBytes) <> " sums-file SHA256SUMS.txt,body-line"
         , testCase "--only update fetches the update zip alone" $ do
             spec <- committed

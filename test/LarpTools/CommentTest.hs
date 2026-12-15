@@ -21,7 +21,7 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
-import LarpTools.Assert (assertContains, assertLeft, assertRight)
+import LarpTools.Assert (assertContains, assertLeft, assertPrintsAscii, assertRight)
 import LarpTools.Build (fullSha, issueComment, lineComment, pull, reviewBy, utc)
 import LarpTools.Build qualified as Build
 import LarpTools.Comment
@@ -251,15 +251,17 @@ server store failPosts r = case (r.method, drop 2 r.path) of
 
 -- | Run @comment@ on the fakes.
 run :: World -> CommentInput -> IO (Either CommentError CommentOutcome, World, [FakeCall])
-run world i =
-    pure $
-        runPureEff $
-            runFake world $
-                runServerFake $
-                    runIssuesFake $
-                        runReviewsFake $
-                            runCommentWritesFake $
-                                postComment i
+run world i = do
+    let ran@(result, _, _) =
+            runPureEff $
+                runFake world $
+                    runServerFake $
+                        runIssuesFake $
+                            runReviewsFake $
+                                runCommentWritesFake $
+                                    postComment i
+    assertPrintsAscii describeCommentError renderCommentOutcome result
+    pure ran
 
 
 writes :: [FakeCall] -> Int

@@ -33,7 +33,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 
 import LarpTools.Archive (runArchiveProcess)
-import LarpTools.Assert (assertContains, assertNotContains)
+import LarpTools.Assert (assertContains, assertNotContains, assertPlainAscii)
 import LarpTools.Fake (FakeCall (..), FakeForge, StoredVersion (..), World (..), WriteQuirk (..), assetUrl, emptyWorld, onGitHub, runDownloadsFake, runFake, runPackageWritesFake, runPackagesFake, runPullsFake, runRefWritesFake, runRefsFake, runReleaseWritesFake, runReleasesFake)
 import LarpTools.Files (runFilesIO)
 import LarpTools.Forge.Effect.Downloads (Downloads (..), fetchBytes, hashDownload)
@@ -47,7 +47,7 @@ import LarpTools.Forge.Release (Asset (..), AssetId (..), AssetName (..), Channe
 import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), Owner (..), RepoRef, Sha, Tag (..), mkBaseUrl, mkSha, mkUserAgent, packagesPath, parseRepoRef, renderSha)
 import LarpTools.Forge.WriteFailure (WriteFailure (..))
 import LarpTools.Git (runGitProcess)
-import LarpTools.Publish (PublishError (..), PublishFlags (..), PublishInput (..), PublishSettings (..), publishExitCode, runPublish)
+import LarpTools.Publish (PublishError (..), PublishFlags (..), PublishInput (..), PublishSettings (..), describePublishError, publishExitCode, runPublish)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Publish.NotesTest (sampleTemplate)
 import LarpTools.Publish.Numbers (NumberShift, mkNumberShift, noShift)
@@ -1062,6 +1062,7 @@ runShifted numberShift fx world flags' step = do
             . runRepoProcess fx.repo []
             . runGitProcess []
             $ runPublish input
+    assertPlainAscii $ T.unlines printed <> foldMap (describePublishError settings) failure
     pure (printed, failure, world', calls)
 
 

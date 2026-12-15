@@ -42,6 +42,16 @@
   clock; nothing sleeps.
 - Every refusal has a positive control beside it, and worlds carry decoys
   the code must ignore (another number, another state).
+- Four laws of `cli.md` are checked by the suite, each beside the code
+  it checks: every run the render tests make prints printable ASCII
+  (`assertPlainAscii`, in each command's run helper); a command that
+  writes to the forge takes `--dry-run`, and every command's `--help`
+  gives its exit codes (`CliTest`, over `Cli.programMode`, with the
+  writers named by a total function over `Command`); and only
+  `LarpTools.Forge.Http.systemClock` calls `threadDelay`
+  (`ModuleRulesTest`). A case the code already breaks is a `lawCase`
+  marked expected to fail, by name and why; mend the code and the mark
+  must come off.
 - Test each case a producer can emit through its consumer too, not only
   at the producer.
 - One example per decision the code makes; more examples than decisions

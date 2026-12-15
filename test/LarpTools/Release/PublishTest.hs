@@ -38,7 +38,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Hedgehog.Gen qualified as Gen
 
-import LarpTools.Assert (assertContains, assertLeft, assertRight)
+import LarpTools.Assert (assertContains, assertLeft, assertPlainAscii, assertRight)
 import LarpTools.Build (fullSha)
 import LarpTools.Fake
     ( FakeCall (..)
@@ -73,7 +73,7 @@ import LarpTools.Forge.Release
     , ReleaseEdit (..)
     , ReleaseId (..)
     )
-import LarpTools.Forge.Types (BranchName (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Sha, Tag (..), apiPath, renderSha)
+import LarpTools.Forge.Types (BranchName (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Sha, Tag (..), apiPath, mkBaseUrl, renderSha)
 import LarpTools.Git (Git)
 import LarpTools.Release.Publish
     ( CreateFacts (..)
@@ -100,6 +100,7 @@ import LarpTools.Release.Publish
     , releaseExitCode
     , releaseUpdate
     , releaseVerify
+    , renderReleaseOutcome
     )
 import LarpTools.Release.Sha256 (sha256Strict)
 
@@ -112,8 +113,24 @@ tests =
         , createScenarios
         , updateScenarios
         , verifyScenarios
+        , printed
         , viaServer
         ]
+
+
+-- | What each command prints, done or refused, is printable ASCII.
+printed :: TestTree
+printed =
+    testCase "release create, update and verify print printable ASCII, done or refused" $ do
+        forgeUrl <- assertRight $ mkBaseUrl "https://forge.test"
+        let (created, world, _) = runCreate before createInput
+            (refused, _, _) = runCreate world createInput
+            (verified, _, _) = run world $ releaseVerify $ wantedFor first'
+        later <- released
+        let (updated, _, _) = runUpdate later $ updateInput second'
+        failure <- assertLeft refused
+        mapM_ (assertPlainAscii . renderReleaseOutcome forgeUrl ourFork) =<< mapM assertRight [created, verified, updated]
+        assertPlainAscii $ describeReleaseError ourFork theTag failure
 
 
 -- * The fixture: our ourFork, a snapshot branch, a zip and notes

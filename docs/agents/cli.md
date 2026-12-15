@@ -1,5 +1,8 @@
 # The command line: how people use the tools (read AGENTS.md first)
 
+Four of these laws are checked by the suite (`testing.md`): ASCII output, waits through the clock,
+`--dry-run` on forge writes, and exit codes in `--help`.
+
 Two kinds of people run these tools. Developers know the code and want options, exact output and
 scripting. Testers play the game, know none of the code, and need one command that works. Every
 command is written for one of them first.

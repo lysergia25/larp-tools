@@ -2,12 +2,14 @@
 source tree: every @X.Internal@ module is fenced in @.hlint.yaml@ (which
 the flake's hlint check enforces), and the executable's Main stays a
 dispatch table: short, importing only the runners, the command line and
-the exit.
+the exit. One law of docs/agents/cli.md is a source rule too: a wait
+sleeps only through the clock, never on a @threadDelay@ of its own.
 -}
 module ModuleRulesTest
     ( tests
     ) where
 
+import Data.Char (isAlphaNum)
 import Data.List (sort)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
@@ -15,6 +17,8 @@ import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (dropExtension, splitDirectories, takeExtension, (</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
+
+import LarpTools.Assert (lawCase)
 
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
@@ -40,6 +44,27 @@ tests =
                 @?= [ "Main imports LarpTools.Watch: only runners (Console.LarpTools.Command.*), Console.LarpTools.Exit, LarpTools.Cli and LarpTools.Cli.Types"
                     , "Main imports Console.LarpTools.Stack: only runners (Console.LarpTools.Command.*), Console.LarpTools.Exit, LarpTools.Cli and LarpTools.Cli.Types"
                     ]
+        , lawCase "waits sleep only through the clock (LarpTools.Forge.Http.systemClock)" Nothing $ do
+            files <- sourceTexts
+            pure
+                [ T.pack path <> " calls threadDelay: wait through the clock, ending on an event or a check"
+                | path <- sleepers files
+                , path `notElem` map fst knownSleepers
+                ]
+        , testGroup
+            "known sleeps outside the clock"
+            [ lawCase path (Just why) $ (\files -> [T.pack path <> " calls threadDelay" | path `elem` sleepers files]) <$> sourceTexts
+            | (path, why) <- knownSleepers
+            ]
+        , testCase "a sleep outside the clock is found, qualified or not; the clock's own, a longer name and none pass" $
+            sleepers
+                [ ("src/A.hs", "pause = Conc.threadDelay 5")
+                , ("src/B.hs", "import Control.Concurrent (threadDelay)\nwait = threadDelay 1")
+                , (sleepAllowedIn, "sleep = threadDelay 1")
+                , ("src/C.hs", "threadDelayed = id")
+                , ("src/D.hs", "pure ()")
+                ]
+                @?= ["src/A.hs", "src/B.hs"]
         , testCase "a missing or loosened fence is found; a fenced one passes" $ do
             let modules = ["A.B", "A.B.Internal", "A.B.Internal.C", "D.Internal.E", "F"]
                 fence = "    - {name: [A.B.Internal, A.B.Internal.**], within: [A.B, A.B.**]}\n"
@@ -108,20 +133,50 @@ internalOwner name = case T.breakOn ".Internal" name of
 
 -- | The modules under a source folder, by name.
 sourceModules :: FilePath -> IO [Text]
-sourceModules root = map toName <$> go root
+sourceModules root = map toName <$> sourceFiles root
   where
-    go dir = do
-        entries <- listDirectory dir
-        concat
-            <$> mapM
-                ( \e -> do
-                    let path = dir </> e
-                    isDir <- doesDirectoryExist path
-                    pure' isDir path
-                )
-                entries
-    pure' isDir path
-        | isDir = go path
-        | takeExtension path == ".hs" = pure [path]
-        | otherwise = pure []
     toName path = T.intercalate "." $ map T.pack $ drop 1 $ splitDirectories $ dropExtension path
+
+
+-- | The Haskell files under a folder, by path.
+sourceFiles :: FilePath -> IO [FilePath]
+sourceFiles dir = do
+    entries <- listDirectory dir
+    concat
+        <$> mapM
+            ( \e -> do
+                let path = dir </> e
+                isDir <- doesDirectoryExist path
+                if isDir
+                    then sourceFiles path
+                    else pure [path | takeExtension path == ".hs"]
+            )
+            entries
+
+
+-- | The one place a wait may sleep: the system clock's @sleep@
+-- ("LarpTools.Forge.Http".systemClock), which request spacing and the
+-- retries wait through; tests give the client a fake clock instead.
+sleepAllowedIn :: FilePath
+sleepAllowedIn = "src/LarpTools/Forge/Http.hs"
+
+
+-- | The files outside the clock that already sleep, and why.
+knownSleepers :: [(FilePath, String)]
+knownSleepers =
+    [("src/Console/LarpTools/Command/Watch.hs", "watch --wait pauses with its own threadDelay, not the clock")]
+
+
+-- | The files, of those given with their text, that call @threadDelay@
+-- outside the clock: a wait there would end after a fixed sleep, not on
+-- an event or a check. Matches the name as a whole word, qualified or
+-- not, comments included.
+sleepers :: [(FilePath, Text)] -> [FilePath]
+sleepers files = [path | (path, text) <- files, path /= sleepAllowedIn, "threadDelay" `elem` identifiers text]
+  where
+    identifiers = filter (not . T.null) . T.split (\c -> not (isAlphaNum c || c == '_' || c == '\''))
+
+
+-- | Each source file under @src/@ with its text.
+sourceTexts :: IO [(FilePath, Text)]
+sourceTexts = sourceFiles "src" >>= mapM (\path -> (path,) <$> T.readFile path)

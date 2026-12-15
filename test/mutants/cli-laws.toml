@@ -1,0 +1,89 @@
+# The command-line laws checked in the suite (docs/agents/cli.md): every
+# report printable ASCII, waits sleeping only through the clock, a
+# --dry-run on every command that writes to the forge, and exit codes in
+# every command's help. Each mutant plants one break the checks must find,
+# or mends a known break so its expected-to-fail mark must come off.
+# Run from anywhere: larp-tools mutate test/mutants/cli-laws.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+[[mutant]]
+id = "ascii-doctor-check-mark"
+file = "src/LarpTools/Doctor.hs"
+from = "Pass d -> (\"OK\", d)"
+to = "Pass d -> (\"\\x2713\", d)"
+expect = { test = "everything answers: every check passes" }
+
+[[mutant]]
+id = "ascii-doctor-dash"
+file = "src/LarpTools/Doctor.hs"
+from = "Skip d -> (\"SKIP\", d)"
+to = "Skip d -> (\"\\x2013\", d)"
+expect = { test = "a challenged API fails the challenge check" }
+
+[[mutant]]
+id = "ascii-open-ellipsis"
+file = "src/LarpTools/Pull/Open.hs"
+from = "[ \"dry run: every check passed; nothing was sent. It would send:\""
+to = "[ \"dry run: every check passed; nothing was sent. It would send\\x2026\""
+expect = { test = "Pull.Open" }
+
+[[mutant]]
+id = "sleep-outside-the-clock"
+file = "src/LarpTools/Pool.hs"
+from = "import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)"
+to = "import Control.Concurrent (threadDelay)\nimport Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)"
+expect = { test = "waits sleep only through the clock" }
+
+[[mutant]]
+id = "no-dry-run-pr-ready"
+file = "src/LarpTools/Cli/Threads.hs"
+from = "flags = [dryRunFlag [\"d\"] $ \\v d -> d {readyDryRun = v}]"
+to = "flags = []"
+expect = { test = "takes --dry-run.pr ready" }
+
+[[mutant]]
+id = "no-dry-run-package-rm"
+file = "src/LarpTools/Cli/Releases.hs"
+from = "flags = [dryRunFlag [\"d\"] $ \\v d -> d {removeDryRun = v}]"
+to = "flags = []"
+expect = { test = "takes --dry-run.package rm" }
+
+[[mutant]]
+id = "no-dry-run-request"
+file = "src/LarpTools/Cli/Threads.hs"
+from = ", dryRunFlag [] $ \\v d -> d {requestDryRun = v}"
+to = ""
+expect = { test = "takes --dry-run.review request" }
+
+[[mutant]]
+id = "no-exits-comment"
+file = "src/LarpTools/Cli/Threads.hs"
+from = "Prints COMMENT ID URL. Exits: 1"
+to = "Prints COMMENT ID URL. 1"
+expect = { test = "what its exit codes mean.comment" }
+
+[[mutant]]
+id = "no-exits-pr-open"
+file = "src/LarpTools/Cli/Threads.hs"
+from = "Prints PR #N draft|ready SHA BASE URL. Exits: 1"
+to = "Prints PR #N draft|ready SHA BASE URL. 1"
+expect = { test = "what its exit codes mean.pr ready" }
+
+[[mutant]]
+id = "exits-as-no-sibling"
+file = "src/LarpTools/Cli/Releases.hs"
+from = "Exits as create\""
+to = "Exits as created\""
+expect = { test = "what its exit codes mean.release update" }
+
+[[mutant]]
+id = "doctor-names-its-exits"
+file = "src/LarpTools/Cli/Check.hs"
+from = "report a Cloudflare challenge\""
+to = "report a Cloudflare challenge. Exits: 0 every check passed, 1 a check failed\""
+expect = { test = "what its exit codes mean.doctor" }

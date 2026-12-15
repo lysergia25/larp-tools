@@ -38,7 +38,7 @@ import Data.Text qualified as T
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
-import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertRight)
+import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertPlainAscii, assertRight, notPlainAscii)
 import LarpTools.Build (entry, fullSha, lineComment, minutes, pull, reviewBy, thread, upstream, utc)
 import LarpTools.Fake
     ( FakeCall (..)
@@ -211,6 +211,7 @@ pureLayer =
                                 ]
                         }
                 text = renderWatch report
+            assertPlainAscii text
             mapM_
                 (`assertContains` text)
                 [ "== #7\n"
@@ -238,6 +239,7 @@ pureLayer =
                 text =
                     renderWatch
                         (reportWith [NewComment (Activity (utc 1 0) (Login "a") long), NewReview Commented (Activity (utc 1 0) (Login "a") long)])
+            assertPlainAscii text
             assertContains (T.replicate 400 "y" <> "\n") text
             assertNotContains (T.replicate 401 "y") text
             assertContains (T.replicate 300 "y" <> "\n") text
@@ -253,6 +255,10 @@ pureLayer =
         , testCase "--wake is decisions, ours or all, spelled as parsed" $ do
             map (parseWake . renderWake) [minBound .. maxBound] @?= map Right [minBound .. maxBound]
             assertLeft (parseWake "any") >>= assertContains "decisions, ours or all"
+        , testCase "the ASCII check finds what a terminal may not show, and passes our markers" $ do
+            map (map snd . notPlainAscii) ["OK \x2713", "\x1F680 shipped", "\x250C\x2500\x2500", "a\tb", "a\r\n"]
+                @?= ["\x2713", "\x1F680", "\x250C\x2500\x2500", "\t", "\r"]
+            notPlainAscii "== #7\nhead moved 9a9b665c -> dd62ac0e\n[x] ok - ~ ^ `{}`\n" @?= []
         , testCase "every watch failure exits 1" $
             map watchExitCode [WatchApi $ NotFound $ apiPath [], WatchStateUnreadable "x", WatchStateUnwritable "x"]
                 @?= [1, 1, 1]
@@ -906,6 +912,7 @@ throughTheServer =
         checked <- assertRight real
         let report = checked.report
             text = renderWatch report
+        assertPlainAscii text
         -- 12 is ours and updated; 13 is someone else's; 14 is named.
         map (.number) report.threads @?= [ForgeNumber 12]
         assertContains "comment 2026-12-09T22:01:51Z reviewer-c: Did you try the other path?" text
@@ -921,6 +928,7 @@ check :: World -> WatchInput -> WatchState -> IO (WatchReport, WatchState, [Fake
 check world input state = do
     let (result, _, calls) = runPureEff $ runFake world $ program input state
     checked <- assertRight result
+    assertPlainAscii $ renderWatch checked.report
     pure (checked.report, checked.printed, calls)
 
 

@@ -13,7 +13,7 @@ import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
-import LarpTools.Assert (assertContains, assertRight)
+import LarpTools.Assert (assertContains, assertPlainAscii, assertRight)
 import LarpTools.Config (Config (..), HostConfig (..), Repos (..), parseConfig, selectHost)
 import LarpTools.Config.Token (EnvVar (..), TokenError (..), TokenFound (..), TokenOrigin (..))
 import LarpTools.Doctor
@@ -40,7 +40,7 @@ tests =
         "Doctor"
         [ testCase "everything answers: every check passes (positive control)" $ do
             input <- doctorInput found
-            let (report, calls) = runDoctor healthy input
+            (report, calls) <- runDoctor healthy input
             doctorPassed report @?= True
             outcomeOf "user" report @?= Pass "author-a"
             outcomeOf "version" report @?= Pass "17.0.2+gitea-1.22.0"
@@ -48,7 +48,7 @@ tests =
             calls @?= [AskedVersion, AskedUser]
         , testCase "a challenged API fails the challenge check and asks once" $ do
             input <- doctorInput found
-            let (report, calls) = runDoctor (healthy {blockedBy = Just $ ChallengeBlocked $ HostId "h"}) input
+            (report, calls) <- runDoctor (healthy {blockedBy = Just $ ChallengeBlocked $ HostId "h"}) input
             doctorPassed report @?= False
             outcomeOf "user" report @?= Skip "the API did not answer /version"
             calls @?= [AskedVersion]
@@ -63,12 +63,12 @@ tests =
             assertContains "FAIL  challenge" $ renderDoctor report
         , testCase "another API failure is not reported as a challenge" $ do
             input <- doctorInput found
-            let (report, _) = runDoctor (healthy {version = Left $ ServerError (apiPath ["version"]) 502}) input
+            (report, _) <- runDoctor (healthy {version = Left $ ServerError (apiPath ["version"]) 502}) input
             outcomeOf "challenge" report @?= Skip "unknown: the API failed for another reason"
             doctorPassed report @?= False
         , testCase "no token: the token check fails and /user is not asked" $ do
             input <- doctorInput $ TokenMissing $ TokenUnset FromEnv (EnvVar "T") :| []
-            let (report, calls) = runDoctor healthy input
+            (report, calls) <- runDoctor healthy input
             isPass (outcomeOf "token" report) @?= False
             outcomeOf "user" report @?= Skip "no token"
             calls @?= [AskedVersion]
@@ -83,7 +83,7 @@ tests =
             skipUser missing down @?= Just UserSkippedNoToken
         , testCase "git failing while the API answers fails only the git check" $ do
             input <- doctorInput found
-            let (report, _) = runDoctor (healthy {remoteHeads = Map.empty}) input
+            (report, _) <- runDoctor (healthy {remoteHeads = Map.empty}) input
             map (isPass . (.outcome)) (checks report) @?= [True, True, False, True, True, True]
         ]
   where
@@ -105,10 +105,12 @@ healthy =
         }
 
 
-runDoctor :: World -> DoctorInput -> (DoctorReport, [FakeCall])
-runDoctor world input =
+-- | Run @doctor@ on the fakes; what it prints is printable ASCII.
+runDoctor :: World -> DoctorInput -> IO (DoctorReport, [FakeCall])
+runDoctor world input = do
     let (report, _, calls) = runPureEff $ runFake world $ runGitFake $ runServerFake $ doctor input
-     in (report, calls)
+    assertPlainAscii $ renderDoctor report
+    pure (report, calls)
 
 
 doctorInput :: TokenStatus -> IO DoctorInput
