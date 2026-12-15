@@ -107,9 +107,9 @@ to = "| False ->"
 
 [[mutant]]
 id = "no-quota-dropped"
-file = "src/LarpTools/Publish/Steps/Upload.hs"
-from = "Left (NotFound _) -> pure $ map (\"upload: \" <>) $ quotaLines Nothing"
-to = "Left (NotFound _) -> pure []"
+file = "src/LarpTools/TestStore.hs"
+from = "RegistryQuota q -> quotaLines q"
+to = "RegistryQuota q -> maybe [] (quotaLines . Just) q"
 
 [[mutant]]
 id = "maybe-uploaded-exit-1"
@@ -143,9 +143,9 @@ to = "Put file -> req POST url"
 
 [[mutant]]
 id = "packages-under-v1"
-file = "src/LarpTools/Forge/Types.hs"
-from = "        V1Root -> [\"api\", \"v1\"]\n        PackagesRoot -> [\"api\", \"packages\"]"
-to = "        V1Root -> [\"api\", \"v1\"]\n        PackagesRoot -> [\"api\", \"v1\", \"packages\"]"
+file = "src/LarpTools/Forge/Http.hs"
+from = "packages = under base [\"api\", \"packages\"]"
+to = "packages = under base [\"api\", \"v1\", \"packages\"]"
 
 [[mutant]]
 id = "quota-any-rule"
@@ -168,5 +168,5 @@ to = "| False -> Left"
 [[mutant]]
 id = "rm-dry-deletes"
 file = "src/LarpTools/TestBuilds.hs"
-from = "| dry -> pure $ Right"
-to = "| False -> pure $ Right"
+from = "| dry ->"
+to = "| False ->"

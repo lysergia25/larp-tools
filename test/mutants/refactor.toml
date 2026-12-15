@@ -18,8 +18,26 @@ to = "WatchApi (Network _ transport) -> const False transport.problem"
 [[mutant]]
 id = "retries-never-reset"
 file = "src/LarpTools/Watch.hs"
-from = "waiting.pause >> go (Just $ conflictSet report) 0"
-to = "waiting.pause >> go (Just $ conflictSet report) retries"
+from = '''(decide previous)
+    failed previous retries e
+        | waiting.transient e = waiting.beforeRetry (retries + 1) e >> go previous (retries + 1)
+        | otherwise = pure $ Left e
+    decide previous checked
+        | wakes wake previous checked.report = (checked.report <$) <$> waiting.keep checked.printed
+        | otherwise =
+            waiting.keep checked.held >>= \case
+                Left e -> pure $ Left e
+                Right () -> waiting.pause >> go (Just $ conflictSet checked.report) 0'''
+to = '''(decide previous retries)
+    failed previous retries e
+        | waiting.transient e = waiting.beforeRetry (retries + 1) e >> go previous (retries + 1)
+        | otherwise = pure $ Left e
+    decide previous retries checked
+        | wakes wake previous checked.report = (checked.report <$) <$> waiting.keep checked.printed
+        | otherwise =
+            waiting.keep checked.held >>= \case
+                Left e -> pure $ Left e
+                Right () -> waiting.pause >> go (Just $ conflictSet checked.report) retries'''
 
 [[mutant]]
 id = "retry-cap-ten-minutes"

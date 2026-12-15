@@ -28,12 +28,12 @@ expect = { test = "the command: nice" }
 
 [[mutant]]
 id = "range-high-to-low"
-file = "src/LarpTools/Cpu.hs"
+file = "src/LarpTools/Cpu/CoreChoice.hs"
 from = "if lo <= hi then Right [lo .. hi]"
 to = "if True then Right [lo .. hi]"
 
 [[mutant]]
 id = "cpu-number-length"
-file = "src/LarpTools/Cpu.hs"
+file = "src/LarpTools/Cpu/CoreChoice.hs"
 from = "T.length t <= 5"
 to = "T.length t <= 50"
