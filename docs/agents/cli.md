@@ -27,6 +27,18 @@ command is written for one of them first.
   is running and then uses only the spare cores at the lowest priority (the `[cpu]` policy). A
   tool never slows down someone who is playing.
 
+## Colour
+
+- Colour adds emphasis, never meaning: the word stays (`FAIL` is still the word `FAIL`), so a
+  log, a pipe or a reader who can't see colour loses nothing.
+- Only when stdout is a terminal, off when `NO_COLOR` is set, and `--color=auto|always|never`
+  overrides both.
+- The terminal's 16-colour palette, never fixed RGB, so the user's theme decides the shades: red
+  for `FAIL`, yellow for `WARN`, green for `OK`, and magenta for the one thing to look at (a
+  verdict, a moved head, a conflict).
+- Never in tester output, `--json`, `-v` request logs or anything written to a file. The ASCII
+  check applies to the text with colour stripped.
+
 ## For developers
 
 - Every option is in `--help`; the README lists none (`--help` is the reference).
