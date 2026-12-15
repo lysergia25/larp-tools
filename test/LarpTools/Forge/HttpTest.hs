@@ -44,6 +44,7 @@ import LarpTools.Fixture
     , testToken
     , testTokenText
     , withFixture
+    , withRefusedPort
     )
 import LarpTools.Forge.Error (ApiFailure (..), PagingProblem (..), describeApiFailure)
 import LarpTools.Forge.Http (getOne, getPages, nextStart)
@@ -213,9 +214,7 @@ token =
                     (result, _) <- run $ getOne client version [] anyValue
                     assertLeft result >>= (@?= UnexpectedStatus version 302)
                     otherSeen >>= (@?= 0) . length
-        , testCase "a failed connection's error and the log hold no token" $ do
-            -- A port that was just free: nothing listens there now.
-            port <- withFixture (\_ -> pure $ jsonReply status200 [] "{}") $ \p _ -> pure p
+        , testCase "a failed connection's error and the log hold no token" $ withRefusedPort $ \port -> do
             client <- testClient port (Just testToken)
             (result, events) <- run $ getOne client version [] anyValue
             failure <- assertLeft result

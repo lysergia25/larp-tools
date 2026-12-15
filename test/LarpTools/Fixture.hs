@@ -8,6 +8,7 @@ module LarpTools.Fixture
     , Handler
     , withFixture
     , withFixtureOwnPort
+    , withRefusedPort
     , testClient
     , testClientWith
     , testClientOf
@@ -20,6 +21,8 @@ module LarpTools.Fixture
     ) where
 
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, stateTVar, writeTVar)
+import Control.Exception (bracket)
+import Control.Monad ((>=>))
 import Control.Retry (constantDelay, limitRetries)
 import Data.ByteString (ByteString)
 import Data.Text (Text)
@@ -31,6 +34,7 @@ import Network.Wai.Handler.Warp (testWithApplication)
 import Data.ByteString.Lazy qualified as LBS
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Network.Socket qualified as Socket
 
 import LarpTools.Config (defaultUserAgent)
 import LarpTools.Config.Token (Token, tokenFromBytes)
@@ -162,3 +166,15 @@ jsonReply status headers =
 -- | A file under @test/fixtures/@.
 fixtureFile :: FilePath -> IO LBS.ByteString
 fixtureFile name = LBS.readFile $ "test/fixtures/" <> name
+
+
+-- | Run with a local TCP port that refuses every connection: a socket bound
+-- to it that never listens holds it for the whole run, so no other test's
+-- server can take the port meanwhile and accept the connection instead.
+withRefusedPort :: (Int -> IO a) -> IO a
+withRefusedPort act = bracket open Socket.close (Socket.socketPort >=> act . fromIntegral)
+  where
+    open = do
+        sock <- Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol
+        Socket.bind sock $ Socket.SockAddrInet 0 $ Socket.tupleToHostAddress (127, 0, 0, 1)
+        pure sock

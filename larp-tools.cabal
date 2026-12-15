@@ -384,6 +384,7 @@ test-suite larp-tools-test
     , http-types
     , larp-tools
     , modern-uri
+    , network
     , req
     , retry
     , scientific
