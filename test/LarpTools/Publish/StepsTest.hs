@@ -9,7 +9,7 @@ module LarpTools.Publish.StepsTest
     ( tests
     ) where
 
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.List (sort)
 import Data.Text (Text)
@@ -17,7 +17,7 @@ import Data.Time (UTCTime (..), fromGregorian)
 import Effectful (Eff, IOE, liftIO, runEff, (:>))
 import Effectful.Dispatch.Dynamic (interpret_)
 import Effectful.State.Static.Local (State, get, modify)
-import System.Directory (createDirectoryIfMissing, doesFileExist, executable, getPermissions, setOwnerExecutable, setPermissions)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, executable, getPermissions, listDirectory, setOwnerExecutable, setPermissions)
 import System.Environment (getEnvironment)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -34,6 +34,8 @@ import Data.Text.IO qualified as TIO
 
 import LarpTools.Archive (runArchiveProcess)
 import LarpTools.Assert (assertContains, assertNotContains, assertPlainAscii)
+import LarpTools.Colour (PaletteColour (..))
+import LarpTools.ColourAssert (assertColoured, assertNoEscape)
 import LarpTools.Fake (FakeCall (..), FakeForge, StoredVersion (..), World (..), WriteQuirk (..), assetUrl, emptyWorld, onGitHub, runDownloadsFake, runFake, runPackageWritesFake, runPackagesFake, runPullsFake, runRefWritesFake, runRefsFake, runReleaseWritesFake, runReleasesFake)
 import LarpTools.Files (runFilesIO)
 import LarpTools.Forge.Effect.Downloads (Downloads (..), fetchBytes, hashDownload)
@@ -57,6 +59,7 @@ import LarpTools.Publish.Tester (parseTesterName, testPackage)
 import LarpTools.Release.Sha256 (renderSha256, renderSha256Upper, sha256Strict)
 import LarpTools.Release.Spec (loadSpec)
 import LarpTools.Repo (Push (..), Pushes (..), RepoWrites (..), fetchBranch, pushBranch, runRepoProcess, runRepoWritesProcess, writeInputsCommit)
+import LarpTools.Styled (Styled, plainText, styledLines)
 
 
 tests :: TestTree
@@ -90,8 +93,8 @@ scenarioDryRun :: Assertion
 scenarioDryRun = withFixture $ \fx -> do
     (printed, failure, world, calls) <- run fx (initialWorld fx) dryFlags AllSteps
     failure @?= Nothing
-    assertContains ("git -C " <> T.pack fx.repo <> " push fork ") (T.unlines printed)
-    assertContains "release: dry run; play-20261208T035900Z on user01/larp: not there yet (push first)" (T.unlines printed)
+    assertContains ("git -C " <> T.pack fx.repo <> " push fork ") (said printed)
+    assertContains "release: dry run; play-20261208T035900Z on user01/larp: not there yet (push first)" (said printed)
     [c | c@(CreatedRelease _) <- calls] @?= []
     forkRefs <- gitOut (fx.dir </> "user01/larp.git") ["for-each-ref"]
     forkRefs @?= ""
@@ -219,7 +222,7 @@ published = withFixture $ \fx -> do
     forkTip <- gitOut (fx.dir </> "user01/larp.git") ["rev-parse", "refs/heads/play-20261208T035900Z"]
     T.strip forkTip @?= renderSha tip
     length [() | CreatedRelease _ <- calls] @?= 1
-    assertContains "release: published unofficial-v1.2.6-linux-rc.1.20261208T035900Z (id 87), read back and compared" (T.unlines printed)
+    assertContains "release: published unofficial-v1.2.6-linux-rc.1.20261208T035900Z (id 87), read back and compared" (said printed)
     Map.lookup (forkRepo, Tag "unofficial-v1.2.6-linux-rc.1.20261208T035900Z") w3.tags @?= Just tip
     state <- TIO.readFile (fx.out </> "publish.env")
     assertContains "RELEASE_ID=87\n" state
@@ -230,7 +233,7 @@ scenarioUnplayed = withFixture $ \fx -> do
     let u = dryFlags {unplayed = True}
     (printed, e, w, _) <- runSteps fx (initialWorld fx) u [CheckStep, InputsStep, PackageStep, NotesStep]
     e @?= Nothing
-    assertContains "(not played: --unplayed)" (T.unlines printed)
+    assertContains "(not played: --unplayed)" (said printed)
     notes <- TE.decodeUtf8 <$> BS.readFile (fx.out </> "notes.md")
     take 2 (drop 2 $ T.lines notes) @?= ["> [!WARNING]", "> **Not tested locally yet.** This build passed its automated tests and builds, but has not been run locally yet. If you want a build known to work, use the official [LarpCity v1.2.6-linux-rc.1](file://" <> T.pack fx.dir <> "/larpcity/larp/releases/tag/v1.2.6-linux-rc.1) instead. If something goes wrong, go back as described under \"Going back\" below."]
     (_, e1, _, _) <- run fx w dryFlags {dryRun = False} PushStep
@@ -260,7 +263,7 @@ updated = withFixture $ \fx -> do
     let up = real {update = True}
     (printed, e2, w2, _) <- runSteps fx w0 up [CheckStep, InputsStep, PackageStep, NotesStep]
     e2 @?= Nothing
-    assertContains "check: --update: release 87" (T.unlines printed)
+    assertContains "check: --update: release 87" (said printed)
     c2 <- tipOf fx
     parent <- shaOf fx.repo (renderSha c2 <> "^")
     parent @?= c1
@@ -269,7 +272,7 @@ updated = withFixture $ \fx -> do
     expectRefused "say --update to push it as such" e3
     (printed', e4, w4, calls) <- runSteps fx w2 up [PushStep, ReleaseStep]
     e4 @?= Nothing
-    assertContains "release: updated unofficial-v1.2.6-linux-rc.1.20261208T035900Z (id 87): new asset 4, old asset(s) 3 deleted" (T.unlines printed')
+    assertContains "release: updated unofficial-v1.2.6-linux-rc.1.20261208T035900Z (id 87): new asset 4, old asset(s) 3 deleted" (said printed')
     [() | DeletedAsset _ (AssetId 3) <- calls] @?= [()]
     Map.lookup (forkRepo, Tag "unofficial-v1.2.6-linux-rc.1.20261208T035900Z") w4.tags @?= Just c1
     gitOut (fx.dir </> "user01/larp.git") ["rev-parse", "refs/heads/play-20261208T035900Z"] >>= (@?= renderSha c2) . T.strip
@@ -284,7 +287,7 @@ builtShaders :: Assertion
 builtShaders = withFixtureWith (Just "shaders/replace/0123456789abcdef.compute.views") $ \fx -> do
     (printed, e, _, _) <- runSteps fx (initialWorld fx) dryFlags [CheckStep, InputsStep, PackageStep]
     e @?= Nothing
-    assertContains "; built compiled shaders" (T.unlines printed)
+    assertContains "; built compiled shaders" (said printed)
     let unpacked = fx.dir </> "unpacked"
     runProcess_ $ proc "unzip" ["-q", fx.out </> T.unpack zipName, "-d", unpacked]
     BS.readFile (unpacked </> "Larp/bin/shader-replace/c.interface") >>= (@?= "c1\r\nc2\r\n")
@@ -439,7 +442,7 @@ testerDryRun = withFixture $ \fx -> do
     refsBefore <- gitOut fx.repo ["for-each-ref"]
     (printed, failure, world, calls) <- run fx (initialWorld fx) testerFlags AllSteps
     failure @?= Nothing
-    let out = T.unlines printed
+    let out = said printed
         version = "side-" <> T.take 12 (renderSha side)
         zip' = "larp-v1.2.6-linux-rc.1-test-" <> version <> "-UPDATE.zip"
     play <- shaOf fx.repo "user01/play"
@@ -488,7 +491,7 @@ testerUploaded = withFixture $ \fx -> do
         world0 = (initialWorld fx) {branches = Map.fromList [((forkRepo, BranchName "user01/side"), side)], quota = Right quota}
     (printed, failure, world, calls) <- run fx world0 testerFlags {dryRun = False} AllSteps
     failure @?= Nothing
-    let out = T.unlines printed
+    let out = said printed
     zipBytes <- BS.readFile (fx.out </> T.unpack zip')
     [c | c@(PutPackage {}) <- calls] @?= [PutPackage testPackage (PackageVersion version) zip']
     -- Read back by its public URL, after the upload.
@@ -504,13 +507,13 @@ testerUploaded = withFixture $ \fx -> do
     -- The fork's branch elsewhere: a warning, not a refusal.
     (printed', failure', _, _) <- runSteps fx world0 {branches = Map.fromList [((forkRepo, BranchName "user01/side"), fx.other)]} testerFlags [CheckStep, InputsStep, PackageStep, UploadStep]
     failure' @?= Nothing
-    assertContains ("upload: WARN: user01/larp has user01/side at " <> renderSha fx.other <> ", not the build's " <> renderSha side) (T.unlines printed')
+    assertContains ("upload: WARN: user01/larp has user01/side at " <> renderSha fx.other <> ", not the build's " <> renderSha side) (said printed')
     -- The branch unreadable (the host challenges /branches/ reads): a
     -- warning; the upload stands.
     let challenged = world0 {failOn = \case GotBranchCommit _ -> Just (ChallengeBlocked $ HostId "test"); _ -> Nothing}
     (printed'', failure'', world'', _) <- runSteps fx challenged testerFlags {dryRun = False} [CheckStep, InputsStep, PackageStep, UploadStep]
     failure'' @?= Nothing
-    assertContains "upload: WARN: cannot read user01/side on user01/larp (Cloudflare challenged" (T.unlines printed'')
+    assertContains "upload: WARN: cannot read user01/side on user01/larp (Cloudflare challenged" (said printed'')
     [x.version | x <- Map.findWithDefault [] (Owner "user01", testPackage) world''.packages] @?= [PackageVersion version]
 
 
@@ -524,12 +527,12 @@ testerOnGitHub = withFixture $ \fx -> do
     -- dry: what it would make, nothing made
     (printedDry, eDry, _, callsDry) <- run fx world0 testerFlags AllSteps
     eDry @?= Nothing
-    assertContains ("upload: dry run; without --dry-run it makes the pre-release test-" <> version <> " on user01/larp, tagged at user01/side, attaches " <> zip') (T.unlines printedDry)
+    assertContains ("upload: dry run; without --dry-run it makes the pre-release test-" <> version <> " on user01/larp, tagged at user01/side, attaches " <> zip') (said printedDry)
     [() | CreatedRelease _ <- callsDry] @?= []
     -- for real
     (printed, failure, world, calls) <- run fx world0 testerFlags {dryRun = False} AllSteps
     failure @?= Nothing
-    let out = T.unlines printed
+    let out = said printed
     zipBytes <- BS.readFile (fx.out </> T.unpack zip')
     case [n | CreatedRelease n <- calls] of
         [new] -> do
@@ -590,8 +593,8 @@ releasePrunesOnGitHub = withFixture $ \fx -> do
         base0 = initialWorld fx
     (printedDry, eDry, wDry, _) <- run fx world0 dryFlags AllSteps
     eDry @?= Nothing
-    assertContains ("release: dry run; it deletes the test build the pre-release test-" <> inPlay <> ", the tag test-" <> inPlay <> ", the branch test/old (its commit is in this play)") (T.unlines printedDry)
-    assertContains ("release: test build the pre-release test-" <> onSide <> " stays: its commit is on another branch") (T.unlines printedDry)
+    assertContains ("release: dry run; it deletes the test build the pre-release test-" <> inPlay <> ", the tag test-" <> inPlay <> ", the branch test/old (its commit is in this play)") (said printedDry)
+    assertContains ("release: test build the pre-release test-" <> onSide <> " stays: its commit is on another branch") (said printedDry)
     (printed, e, w, calls) <- run fx wDry dryFlags {dryRun = False} AllSteps
     e @?= Nothing
     [r | DeletedRelease r <- calls] @?= [ReleaseId 70]
@@ -599,7 +602,7 @@ releasePrunesOnGitHub = withFixture $ \fx -> do
     [b | DeletedBranch b <- calls] @?= [BranchName "test/old"]
     Map.member (forkRepo, BranchName "test/side") w.branches @?= True
     [r.tag | r <- Map.findWithDefault [] forkRepo w.releases, r.channel == PreRelease] @?= [Tag $ "test-" <> onSide]
-    assertContains ("release: deleted the test build the pre-release test-" <> inPlay <> " (its commit is in this play)\nrelease: deleted the tag test-" <> inPlay <> "\nrelease: deleted the branch test/old") (T.unlines printed)
+    assertContains ("release: deleted the test build the pre-release test-" <> inPlay <> " (its commit is in this play)\nrelease: deleted the tag test-" <> inPlay <> "\nrelease: deleted the branch test/old") (said printed)
 
 
 -- | A test build's pre-release on the fork.
@@ -707,7 +710,7 @@ releasePrunes = withFixture $ \fx -> do
     -- Dry: the plan, nothing deleted.
     (printedDry, eDry, wDry, _) <- run fx world0 dryFlags AllSteps
     eDry @?= Nothing
-    let dry = T.unlines printedDry
+    let dry = said printedDry
     assertContains ("release: dry run; it deletes the test build larp-test " <> inPlay <> " (its commit is in this play)") dry
     assertContains ("release: dry run; it deletes the test build larp-test " <> atPlay) dry
     assertContains ("release: test build larp-test " <> onSide <> " stays: its commit is on another branch") dry
@@ -719,7 +722,7 @@ releasePrunes = withFixture $ \fx -> do
     e @?= Nothing
     [c | c@(DeletedPackageVersion {}) <- calls] @?= [DeletedPackageVersion testPackage (v inPlay), DeletedPackageVersion testPackage (v atPlay)]
     [x.version | x <- Map.findWithDefault [] (Owner "user01", testPackage) w.packages] @?= map v [onSide, "odd", "gone-0123456789ab"]
-    assertContains ("release: deleted the test build larp-test " <> inPlay) (T.unlines printed)
+    assertContains ("release: deleted the test build larp-test " <> inPlay) (said printed)
     -- A failed delete warns; the release stands.
     withFixture $ \fx2 -> do
         play2 <- shaOf fx2.repo "user01/play"
@@ -732,8 +735,24 @@ releasePrunes = withFixture $ \fx -> do
         (printed2, e2, _, calls2) <- run fx2 world2 real AllSteps
         e2 @?= Nothing
         length [() | CreatedRelease _ <- calls2] @?= 1
-        assertContains ("release: WARN: cannot delete the test build larp-test " <> only <> ": ") (T.unlines printed2)
-        assertContains ("remove it by hand (larp-tools package rm " <> only <> ")") (T.unlines printed2)
+        assertContains ("release: WARN: cannot delete the test build larp-test " <> only <> ": ") (said printed2)
+        assertContains ("remove it by hand (larp-tools package rm " <> only <> ")") (said printed2)
+        -- With colour forced on, the warning is yellow; the files the run
+        -- wrote (the notes, the state) have no escape in them.
+        assertColoured Yellow "WARN" $ styledLines printed2
+        written <- filter (not . (".zip" `T.isSuffixOf`) . T.pack) <$> filesUnder fx2.out
+        assertContains "notes.md" $ T.pack $ show written
+        forM_ written $ BS.readFile >=> (assertNoEscape . TE.decodeUtf8Lenient)
+
+
+-- | Every file under a folder, at any depth.
+filesUnder :: FilePath -> IO [FilePath]
+filesUnder dir = do
+    names <- listDirectory dir
+    fmap concat $ forM names $ \name -> do
+        let path = dir </> name
+        isDir <- doesDirectoryExist path
+        if isDir then filesUnder path else pure [path]
 
 
 -- | A branch on top of play with one change, its clean build installed.
@@ -1013,12 +1032,12 @@ dryFlags = PublishFlags {unplayed = False, update = False, lead = Nothing, time 
 
 -- | One step on the world; what it printed, how it ended, the world
 -- after, the forge calls.
-run :: Fx -> World -> PublishFlags -> Step -> IO ([Text], Maybe PublishError, World, [FakeCall])
+run :: Fx -> World -> PublishFlags -> Step -> IO ([Styled], Maybe PublishError, World, [FakeCall])
 run = runShifted noShift
 
 
 -- | 'run' on a host that numbers imports so.
-runShifted :: NumberShift -> Fx -> World -> PublishFlags -> Step -> IO ([Text], Maybe PublishError, World, [FakeCall])
+runShifted :: NumberShift -> Fx -> World -> PublishFlags -> Step -> IO ([Styled], Maybe PublishError, World, [FakeCall])
 runShifted numberShift fx world flags' step = do
     spec <- loadSpec "spec/releases.toml" >>= either (fail . T.unpack) pure
     base <- either (fail . T.unpack) pure $ mkBaseUrl "https://forge.test"
@@ -1062,8 +1081,13 @@ runShifted numberShift fx world flags' step = do
             . runRepoProcess fx.repo []
             . runGitProcess []
             $ runPublish input
-    assertPlainAscii $ T.unlines printed <> foldMap (describePublishError settings) failure
+    assertPlainAscii $ said printed <> foldMap (describePublishError settings) failure
     pure (printed, failure, world', calls)
+
+
+-- | What the steps printed, as text.
+said :: [Styled] -> Text
+said = plainText . styledLines
 
 
 -- | A refusal whose message holds the text.
@@ -1074,12 +1098,12 @@ expectRefused why = \case
 
 
 -- | Steps in order on a world, stopping at the first failure.
-runSteps :: Fx -> World -> PublishFlags -> [Step] -> IO ([Text], Maybe PublishError, World, [FakeCall])
+runSteps :: Fx -> World -> PublishFlags -> [Step] -> IO ([Styled], Maybe PublishError, World, [FakeCall])
 runSteps = runShiftedSteps noShift
 
 
 -- | 'runSteps' on a host that numbers imports so.
-runShiftedSteps :: NumberShift -> Fx -> World -> PublishFlags -> [Step] -> IO ([Text], Maybe PublishError, World, [FakeCall])
+runShiftedSteps :: NumberShift -> Fx -> World -> PublishFlags -> [Step] -> IO ([Styled], Maybe PublishError, World, [FakeCall])
 runShiftedSteps numberShift fx world flags' = \case
     [] -> pure ([], Nothing, world, [])
     s : rest -> do

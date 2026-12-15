@@ -35,8 +35,9 @@ import System.Console.CmdArgs.Explicit
     )
 import System.Console.CmdArgs.Text (showText)
 
-import LarpTools.Cli.Internal.Value (filePath, nonEmptyText, valued)
+import LarpTools.Cli.Internal.Value (colourChoice, filePath, nonEmptyText, valued)
 import LarpTools.Cli.Types (Command, Common (..), Invocation (..), Parsed (..))
+import LarpTools.Colour.Choice (ColourChoice (..))
 import LarpTools.Forge.Types (HostId (..))
 import LarpTools.Log (Verbosity (..))
 import Paths_larp_tools (version)
@@ -90,7 +91,7 @@ data Pick
 leaf :: Spec b -> Node
 leaf spec = Node {shape = remap2 (const ()) (const startDraft) $ commandMode [spec.name], parse}
   where
-    startDraft = Draft {shared = Common Nothing Nothing Quiet, own = spec.start, shown = Nothing}
+    startDraft = Draft {shared = Common Nothing Nothing Quiet ColourAuto, own = spec.start, shown = Nothing}
     parse before argv = first ((unwords (drop 1 before <> [spec.name]) <> ": ") <>) $ do
         line <- process (commandMode $ before <> [spec.name]) argv
         case line.shown of
@@ -170,6 +171,12 @@ sharedFlags =
     , valued ["host", "h"] "ID" "The configured host to use (default: the config's default-host)" (fmap HostId . nonEmptyText) $
         \v s -> s {selectedHost = Just v}
     , flagBool ["verbose", "v"] (\on s -> s {verbosity = if on then Verbose else Quiet}) "Log each request to stderr"
+    , valued
+        ["color"]
+        "auto|always|never"
+        "Colour the report's FAIL (red), WARN (yellow), OK (green) and the one thing to look at (magenta): auto, the default, only on a terminal and not when NO_COLOR is set; always; never. The words are the same; --json, -v logs and files are never coloured"
+        colourChoice
+        $ \v s -> s {colour = v}
     ]
 
 

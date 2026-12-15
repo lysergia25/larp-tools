@@ -23,6 +23,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (exitWithCode, failCommand, usageError)
+import Console.LarpTools.Print (putStyled)
 import Console.LarpTools.Setup (optionalConfig, requireInput)
 import LarpTools.Cli.Types (Common, MutateOptions (..))
 import LarpTools.Config (Config (..), CpuConfig (..))
@@ -67,7 +68,7 @@ run common options = do
         Right outcome -> do
             if options.json
                 then LBC.putStrLn $ encodePretty $ mutateOutcomeJson outcome
-                else T.putStr $ renderMutateOutcome outcome
+                else putStyled common $ renderMutateOutcome outcome
             exitWithCode $ outcomeExitCode outcome
 
 

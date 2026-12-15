@@ -95,7 +95,9 @@ SECS [--wake decisions|ours|all]] [--watchlist FILE] [--since TIME]
   state OLD -> NEW: TITLE`; then `== merge conflicts` and `#N
   CONFLICTS with BASE: TITLE` or `#N mergeability unknown (ask again):
   TITLE`. New: `push TIME LOGIN: K commit(s)[, forced]` for others'
-  pushes, and `state merged` and `state reopened`.
+  pushes, and `state merged` and `state reopened`. With colour
+  (cli.md, "Colour"; `--color`) each `== #N` header and `CONFLICTS` are
+  magenta; the state file never is.
 - Exit codes (`watchExitCode`): 0 a report was printed, 1 the check failed
   (API, state file), 2 usage or config.
 - Not covered: a reply added later to an old review's thread (inline

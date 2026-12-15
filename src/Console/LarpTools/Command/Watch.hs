@@ -17,6 +17,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (failCommand)
+import Console.LarpTools.Print (putStyled)
 import Console.LarpTools.Setup (HostRun (..), forHost, requireInput)
 import Console.LarpTools.Stack (readClient, runForge)
 import LarpTools.Cli.Types (Common, WatchOptions (..), WatchWait (..))
@@ -97,4 +98,4 @@ run common options = do
                 check
     case result of
         Left failure -> failCommand "watch" (describeWatchError failure) (watchExitCode failure)
-        Right report -> T.putStr $ renderWatch report
+        Right report -> putStyled common $ renderWatch report

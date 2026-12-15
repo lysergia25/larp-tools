@@ -57,7 +57,6 @@ module LarpTools.Publish
     ) where
 
 import Control.Monad.Trans.Except (runExceptT)
-import Data.Text (Text)
 import Effectful (Eff)
 
 import LarpTools.Publish.Error (PublishError (..), ReleaseCommand (..), describePublishError, publishExitCode)
@@ -73,11 +72,12 @@ import LarpTools.Publish.Steps.Push (pushCommandLine, stepPush)
 import LarpTools.Publish.Steps.Release (stepRelease)
 import LarpTools.Publish.Steps.Upload (stepUpload)
 import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSettings (..))
+import LarpTools.Styled (Styled, plain)
 
 
--- | Run a step (or all); the lines each step printed, and the error that
--- stopped them, if any.
-runPublish :: (Steps es) => PublishInput -> Eff es ([Text], Maybe PublishError)
+-- | Run a step (or all); the lines each step printed (a warning marked),
+-- and the error that stopped them, if any.
+runPublish :: (Steps es) => PublishInput -> Eff es ([Styled], Maybe PublishError)
 runPublish input = go steps
   where
     steps = case input.step of
@@ -95,13 +95,13 @@ runPublish input = go steps
                     pure (printed <> more, e)
 
 
-runStep :: (Steps es) => PublishInput -> Run es [Text]
+runStep :: (Steps es) => PublishInput -> Run es [Styled]
 runStep input = case input.step of
-    CheckStep -> stepCheck input
-    InputsStep -> stepInputs input
-    PackageStep -> stepPackage input
-    NotesStep -> stepNotes input
-    PushStep -> stepPush input
+    CheckStep -> map plain <$> stepCheck input
+    InputsStep -> map plain <$> stepInputs input
+    PackageStep -> map plain <$> stepPackage input
+    NotesStep -> map plain <$> stepNotes input
+    PushStep -> map plain <$> stepPush input
     ReleaseStep -> stepRelease input
     UploadStep -> stepUpload input
     AllSteps -> pure []

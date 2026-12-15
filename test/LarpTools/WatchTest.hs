@@ -40,6 +40,8 @@ import Hedgehog.Range qualified as Range
 
 import LarpTools.Assert (assertContains, assertLeft, assertNotContains, assertPlainAscii, assertRight, notPlainAscii)
 import LarpTools.Build (entry, fullSha, lineComment, minutes, pull, reviewBy, thread, upstream, utc)
+import LarpTools.Colour (PaletteColour (..))
+import LarpTools.ColourAssert (assertColoured, assertUncoloured)
 import LarpTools.Fake
     ( FakeCall (..)
     , World (..)
@@ -68,6 +70,7 @@ import LarpTools.Forge.Timeline (Push (..), TimelineEntry, TimelineEvent (..), T
 import LarpTools.Forge.Transport (Transport (..), TransportProblem (..))
 import LarpTools.Forge.Types (BranchName (..), ForgeNumber (..), HostId (..), Login (..), RepoRef, Sha, apiPath, mkShaPrefix, renderShaPrefix)
 import LarpTools.Forge.Wire (decodePull, decodeReview, decodeReviewComment, decodeThread, decodeTimelineEntry)
+import LarpTools.Styled (plainText)
 import LarpTools.Watch
     ( Activity (..)
     , Actor (..)
@@ -210,7 +213,7 @@ pureLayer =
                                 , ReadinessLine (ForgeNumber 6) "six" $ DecisionChanged Nothing (Just ReviewChangesRequested)
                                 ]
                         }
-                text = renderWatch report
+                text = watchText report
             assertPlainAscii text
             mapM_
                 (`assertContains` text)
@@ -231,13 +234,17 @@ pureLayer =
                 , "#6 review decision none -> CHANGES_REQUESTED: six\n== merge conflicts\n#5 CONFLICTS with main: " <> T.replicate 60 "t" <> "\n"
                 , "#6 mergeability unknown (ask again): six\n"
                 ]
+            assertColoured Magenta "== #7" $ renderWatch report
+            assertColoured Magenta "CONFLICTS" $ renderWatch report
+            assertUncoloured "== merge readiness" $ renderWatch report
+            assertUncoloured "comment 2026-12-08T10:05:00Z bob" $ renderWatch report
             assertNotContains "nothing new" text
-            renderWatch report {threads = [], merges = [], readiness = Just []}
+            watchText report {threads = [], merges = [], readiness = Just []}
                 @?= "nothing new since 2026-12-08T10:00:00Z (watched: 5 7)\n"
         , testCase "long bodies are cut: 400 characters for comments, 300 for reviews" $ do
             let long = T.replicate 500 "y"
                 text =
-                    renderWatch
+                    watchText
                         (reportWith [NewComment (Activity (utc 1 0) (Login "a") long), NewReview Commented (Activity (utc 1 0) (Login "a") long)])
             assertPlainAscii text
             assertContains (T.replicate 400 "y" <> "\n") text
@@ -341,7 +348,7 @@ ported =
                 input = baseInput {watchlist = parseWatchlist "# reviewed by us\n1783 reviewed 2026-12-06\n\n"}
             (report, _, _) <- check world input emptyState
             map (.number) report.threads @?= [ForgeNumber 1783]
-            assertContains "== #1783\ncomment 2026-12-08T10:05:00Z t: on 1783" $ renderWatch report
+            assertContains "== #1783\ncomment 2026-12-08T10:05:00Z t: on 1783" $ watchText report
         , testCase "pr-watch-ignores-bots" $ do
             let world =
                     baseWorld
@@ -358,7 +365,7 @@ ported =
                                 ]
                         }
             (report, _, _) <- check world baseInput emptyState
-            let text = renderWatch report
+            let text = watchText report
             assertContains "someone: hi" text
             assertNotContains "github-actions" text
         , testCase "pr-watch-only-updated" $ do
@@ -420,29 +427,29 @@ headMovedCases :: [TestTree]
 headMovedCases =
     [ testCase "pr-watch-head-moved-once" $ do
         (run1, state1, _) <- check headWorld headInput emptyState
-        assertContains "== #7\nhead moved 9a9b665c -> dd62ac0e since our CHANGES_REQUESTED\n" $ renderWatch run1
+        assertContains "== #7\nhead moved 9a9b665c -> dd62ac0e since our CHANGES_REQUESTED\n" $ watchText run1
         -- Run 2: nothing moved; the seen keys are dropped so only the
         -- reported heads can keep the report from repeating.
         (run2, state2, _) <- check headWorld headInput {now = utc 13 0} state1 {seen = mempty}
-        assertNotContains "head moved" $ renderWatch run2
+        assertNotContains "head moved" $ watchText run2
         -- Run 3: 7 moves again.
         let moved = headWorld {pulls = Map.adjust (map $ \p -> if p.number == ForgeNumber 7 then withHead "ee11ff22" p else p) upstream headWorld.pulls}
         (run3, _, _) <- check moved headInput {now = utc 14 0} state2
-        assertContains "head moved 9a9b665c -> ee11ff22 since our CHANGES_REQUESTED\n" $ renderWatch run3
+        assertContains "head moved 9a9b665c -> ee11ff22 since our CHANGES_REQUESTED\n" $ watchText run3
     , testCase "pr-watch-head-unchanged" $ do
         (report, _, _) <- check headWorld headInput emptyState
-        assertNotContains "== #8\n" $ renderWatch report
+        assertNotContains "== #8\n" $ watchText report
     , testCase "pr-watch-head-moved-approved" $ do
         (report, _, _) <- check headWorld headInput emptyState
-        assertContains "== #11\nhead moved 9a9b665c -> dd62ac0e since our APPROVED\n" $ renderWatch report
+        assertContains "== #11\nhead moved 9a9b665c -> dd62ac0e since our APPROVED\n" $ watchText report
     , testCase "pr-watch-head-moved-note-sha" $ do
         (report, _, _) <- check headWorld headInput emptyState
-        let text = renderWatch report
+        let text = watchText report
         assertContains "== #10\nhead moved 9a9b665c -> dd62ac0e since the sha in our note\n" text
         assertNotContains "== #12\n" text
     , testCase "pr-watch-head-no-review-no-sha" $ do
         (report, _, calls) <- check headWorld headInput emptyState
-        assertNotContains "== #9\n" $ renderWatch report
+        assertNotContains "== #9\n" $ watchText report
         [n | GotPull n <- calls] @?= map ForgeNumber [7, 8, 10, 11, 12]
         [() | GotTimeline (ForgeNumber 13) _ <- calls] @?= []
         length [() | AskedUser <- calls] @?= 1
@@ -520,8 +527,8 @@ scenarios =
             (r2, s2, _) <- check (world []) overlapping s1
             r2.threads @?= []
             (r3, _, _) <- check (world [entry 2 (Just "bob") (utc 10 6) $ CommentAdded "two"]) overlapping s2
-            assertContains "bob: two" $ renderWatch r3
-            assertNotContains "bob: one" $ renderWatch r3
+            assertContains "bob: two" $ watchText r3
+            assertNotContains "bob: one" $ watchText r3
         , testCase "our own comments and pushes are not news; others' are" $ do
             let world =
                     baseWorld
@@ -539,7 +546,7 @@ scenarios =
                                 ]
                         }
             (report, _, _) <- check world baseInput emptyState
-            let text = renderWatch report
+            let text = watchText report
             assertNotContains "mine" text
             assertNotContains "me: 1 commit" text
             assertContains "push 2026-12-08T10:03:00Z maint: 2 commit(s), forced" text
@@ -554,7 +561,7 @@ scenarios =
                                 ]
                         }
             (report, _, _) <- check world baseInput {extra = [ForgeNumber 6]} emptyState
-            let text = renderWatch report
+            let text = watchText report
             assertContains "== #5\nstate merged 2026-12-08T10:01:00Z by maint" text
             assertContains "state closed 2026-12-08T10:02:00Z by me\nstate reopened 2026-12-08T10:03:00Z by x" text
         , testCase "others' new reviews, with their diff-line comments; old and our reviews are not" $ do
@@ -586,7 +593,7 @@ scenarios =
                                 ]
                         }
             (report, _, calls) <- check world baseInput {sinceOverride = Just $ utc 10 0} emptyState
-            let text = renderWatch report
+            let text = watchText report
             assertContains "review 2026-12-08T10:05:00Z carol CHANGES_REQUESTED: review 10\nline 2026-12-08T10:04:00Z carol src/a.rs:11: here\nline 2026-12-08T10:04:00Z carol src/a.rs:40 (old): gone" text
             assertNotContains ": review 9\n" text
             assertNotContains ": review 11\n" text
@@ -911,7 +918,7 @@ throughTheServer =
         real @?= fake
         checked <- assertRight real
         let report = checked.report
-            text = renderWatch report
+            text = watchText report
         assertPlainAscii text
         -- 12 is ours and updated; 13 is someone else's; 14 is named.
         map (.number) report.threads @?= [ForgeNumber 12]
@@ -928,7 +935,7 @@ check :: World -> WatchInput -> WatchState -> IO (WatchReport, WatchState, [Fake
 check world input state = do
     let (result, _, calls) = runPureEff $ runFake world $ program input state
     checked <- assertRight result
-    assertPlainAscii $ renderWatch checked.report
+    assertPlainAscii $ watchText checked.report
     pure (checked.report, checked.printed, calls)
 
 
@@ -1068,3 +1075,8 @@ arrayOf decode = Aeson.withArray "array" $ traverse decode . filter (/= Aeson.Nu
 -- after.
 withTempDir :: (FilePath -> IO a) -> IO a
 withTempDir = withSystemTempDirectory "larp-tools-test"
+
+
+-- | The report as text.
+watchText :: WatchReport -> Text
+watchText = plainText . renderWatch

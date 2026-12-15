@@ -171,6 +171,9 @@ host's `fork-remote` and `number-shift`.
   a branch that moved on, or play's or a pull request's, stays, said
   why). A failed listing or delete is a warning, never a failed release.
   A dry run prints the plan.
+- A warning prints as `STEP: WARN: ...`, the `WARN` yellow with colour
+  (cli.md, "Colour"; `--color`); the files the run writes never carry
+  colour.
 - Links in the texts follow the host's forge (`Site.forge`): a pull
   request is `/pulls/N` on Forgejo and `/pull/N` on GitHub, a branch
   `/src/branch/B` and `/tree/B`; the rest are alike. The web root is the
@@ -181,7 +184,8 @@ host's `fork-remote` and `number-shift`.
 `LarpTools.TestBuilds`, over `LarpTools.TestStore`. `larp-tools package
 list` prints the test builds, newest first (on GitHub the fork's
 pre-releases whose tag is `test-<version>`), and the quota (on GitHub its
-asset rules); `package rm [--dry-run] VERSION` deletes one (on GitHub the
+asset rules), a quota it cannot read as a `WARN:` line (yellow with
+`--color`); `package rm [--dry-run] VERSION` deletes one (on GitHub the
 pre-release, its tag and its `test/` branch as at release time; a dry
 run says what would go) and reads back that it is gone. Exits
 (`removeExitCode`): 1 a read failed or it is still there, 2 usage,

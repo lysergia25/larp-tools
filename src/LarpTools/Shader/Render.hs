@@ -44,16 +44,18 @@ import LarpTools.Shader.Protocol
     , translationJson
     )
 import LarpTools.Shader.Settings (renderSettings)
+import LarpTools.Styled (Emphasis (..), Styled, emphasise, plain, styledLength, styledLines)
 import LarpTools.Terminal (fitLine)
 
 
--- | The report as text.
-renderInfo :: InfoReport -> Text
+-- | The report as text; a change against the base is marked as what to
+-- look at.
+renderInfo :: InfoReport -> Styled
 renderInfo r =
-    T.unlines $
+    styledLines $
         concatMap fitLine $
-            headerLines r
-                <> if r.everything then summary r else concatMap (programBlock r) r.programs <> missingLines r
+            map plain (headerLines r)
+                <> if r.everything then summary r else concatMap (programBlock r) r.programs <> map plain (missingLines r)
 
 
 ------------------------------------------------------------------------
@@ -89,16 +91,16 @@ headerLines r =
 ------------------------------------------------------------------------
 -- One block per program
 
-programBlock :: InfoReport -> ProgramReport -> [Text]
+programBlock :: InfoReport -> ProgramReport -> [Styled]
 programBlock r pr =
     [ ""
-    , renderProgramHash p.hash <> "  " <> stageWord p.stage <> "  " <> translationText p.translation
+    , plain $ renderProgramHash p.hash <> "  " <> stageWord p.stage <> "  " <> translationText p.translation
     ]
-        <> map ("  name  " <>) (if null p.names then ["(none in the file)"] else p.names)
+        <> map (plain . ("  name  " <>)) (if null p.names then ["(none in the file)"] else p.names)
         <> maybe [] (\(change, _) -> ["  base  " <> changeText change]) pr.against
-        <> ["  replaced  " <> maybe "no" replacedText p.replaced]
-        <> ["  rules  " <> if null p.rules then "none" else T.intercalate ", " (map ruleText p.rules)]
-        <> loopLines r.rev.run.hello p.loops
+        <> [plain $ "  replaced  " <> maybe "no" replacedText p.replaced]
+        <> [plain $ "  rules  " <> if null p.rules then "none" else T.intercalate ", " (map ruleText p.rules)]
+        <> map plain (loopLines r.rev.run.hello p.loops)
   where
     p = pr.program
 
@@ -109,13 +111,15 @@ translationText = \case
     Left why -> "does not translate: " <> why
 
 
-changeText :: Change -> Text
+changeText :: Change -> Styled
 changeText = \case
     Unchanged -> "unchanged"
-    Changed -> "CHANGED"
-    NowFails -> "CHANGED: translated in the base, fails now"
-    NowTranslates -> "CHANGED: failed in the base, translates now"
+    Changed -> changed
+    NowFails -> changed <> ": translated in the base, fails now"
+    NowTranslates -> changed <> ": failed in the base, translates now"
     FailsInBoth -> "fails in both"
+  where
+    changed = emphasise Focus "CHANGED"
 
 
 replacedText :: Replaced -> Text
@@ -168,21 +172,24 @@ missingLines r = case r.missing of
 ------------------------------------------------------------------------
 -- The summary of every program
 
-summary :: InfoReport -> [Text]
+summary :: InfoReport -> [Styled]
 summary r =
-    [ ""
-    , "programs  "
-        <> commas (fromIntegral $ length r.programs)
-        <> " (distinct containers in the file: "
-        <> commas r.rev.run.containers
-        <> ")"
-    , ""
-    , row ["stage", "programs", "transl", "loops", "nested", "budget", "replaced", "rules", "changed"]
-    , "  (transl: they translate; loops: with loops; nested: with a loop in a loop;"
-    , "  budget: the loop budget applies; rules: a rule by hash names them)"
-    ]
-        <> map stageRow [minBound .. maxBound]
-        <> [stageRowOf "all" r.programs]
+    map
+        plain
+        ( [ ""
+          , "programs  "
+                <> commas (fromIntegral $ length r.programs)
+                <> " (distinct containers in the file: "
+                <> commas r.rev.run.containers
+                <> ")"
+          , ""
+          , row ["stage", "programs", "transl", "loops", "nested", "budget", "replaced", "rules", "changed"]
+          , "  (transl: they translate; loops: with loops; nested: with a loop in a loop;"
+          , "  budget: the loop budget applies; rules: a rule by hash names them)"
+          ]
+            <> map stageRow [minBound .. maxBound]
+            <> [stageRowOf "all" r.programs]
+        )
         <> worst
         <> changes
   where
@@ -211,7 +218,7 @@ summary r =
         let ranked = take 10 $ sortOn (\(c, _) -> Down (c.saturated, c.value)) $ mapMaybe worstOf r.programs
          in if null ranked
                 then []
-                else "" : "worst nests a lane (the ten largest):" : concat [programLines (showCount c) p | (c, p) <- ranked]
+                else "" : "worst nests a lane (the ten largest):" : concat [programLines (plain $ showCount c) p | (c, p) <- ranked]
     worstOf pr = case pr.program.loops of
         Right l | not (null l.each) -> Just (l.worstCase, pr.program)
         _ -> Nothing
@@ -220,15 +227,16 @@ summary r =
         Just b ->
             let moved = [(c, pr.program) | pr <- r.programs, Just (c, _) <- [pr.against], changed c]
              in [ ""
-                , "against "
-                    <> b.revision.asked
-                    <> ": "
-                    <> num (length moved)
-                    <> " changed"
-                    <> byStage moved
+                , plain $
+                    "against "
+                        <> b.revision.asked
+                        <> ": "
+                        <> num (length moved)
+                        <> " changed"
+                        <> byStage moved
                 ]
                     <> if length moved <= 20
-                        then concat [programLines (changeWord c) p | (c, p) <- moved]
+                        then concat [programLines (emphasise Focus $ changeWord c) p | (c, p) <- moved]
                         else ["(--json lists them)"]
     byStage moved =
         let counts = [(s, length [() | (_, p) <- moved, p.stage == s]) | s <- [minBound .. maxBound]]
@@ -240,8 +248,8 @@ summary r =
         NowTranslates -> "now ok"
         other -> T.toLower $ T.pack $ show other
     programLines label p =
-        ("  " <> pad 8 label <> renderProgramHash p.hash <> "  " <> stageWord p.stage)
-            : ["          " <> n | n <- take 1 p.names]
+        ("  " <> padStyled 8 label <> plain (renderProgramHash p.hash <> "  " <> stageWord p.stage))
+            : [plain $ "          " <> n | n <- take 1 p.names]
 
 
 ------------------------------------------------------------------------
@@ -272,6 +280,11 @@ showCount c
 -- | Left-aligned in a column of this width, with a space after at least.
 pad :: Int -> Text -> Text
 pad width t = t <> T.replicate (max 1 $ width - T.length t) " "
+
+
+-- | 'pad', marks kept.
+padStyled :: Int -> Styled -> Styled
+padStyled width t = t <> plain (T.replicate (max 1 $ width - styledLength t) " ")
 
 
 -- | Right-aligned in a column of this width, with a space before at least.

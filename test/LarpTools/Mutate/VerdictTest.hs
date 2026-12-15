@@ -24,6 +24,8 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
 import LarpTools.Assert (assertContains, assertNotContains, assertRight)
+import LarpTools.Colour (Colouring (..), PaletteColour (..), paint)
+import LarpTools.ColourAssert (assertColoured, assertNoEscape, assertUncoloured)
 import LarpTools.Cpu (Placement (..), Why (..))
 import LarpTools.Cpu.CoreChoice (parseCpuSet)
 import LarpTools.Mutate.Plan
@@ -58,6 +60,7 @@ import LarpTools.Mutate.Verdict
     , remaining
     , verdictsExitCode
     )
+import LarpTools.Styled (plainText)
 
 
 -- | A mutant by id, of @lib.sh@.
@@ -211,17 +214,18 @@ tests =
                     assert $ T.length line <= 80
                     assert $ T.all (\c -> isAscii c && isPrint c) line
                 | o <- outcomes
-                , line <- T.lines $ renderMutateOutcome o
+                , line <- T.lines $ plainText $ renderMutateOutcome o
                 ]
         , testCase "the text: a table, the bad verdicts said apart with their output, the counts" $ do
             let text =
-                    renderMutateOutcome $
-                        Ran $
-                            report
-                                [ MutantResult (mutantNamed "M1" ExpectKilled) Killed 40 (Just $ failed TestStep)
-                                , MutantResult (mutantNamed "M2" ExpectKilled) Survived 38 (Just $ pass TestStep)
-                                , MutantResult (mutantNamed "M3" ExpectKilled) NoCompile 12 (Just $ withTail ["error: lib.sh:3"] $ record BuildStep (Exited 1) 12)
-                                ]
+                    plainText $
+                        renderMutateOutcome $
+                            Ran $
+                                report
+                                    [ MutantResult (mutantNamed "M1" ExpectKilled) Killed 40 (Just $ failed TestStep)
+                                    , MutantResult (mutantNamed "M2" ExpectKilled) Survived 38 (Just $ pass TestStep)
+                                    , MutantResult (mutantNamed "M3" ExpectKilled) NoCompile 12 (Just $ withTail ["error: lib.sh:3"] $ record BuildStep (Exited 1) 12)
+                                    ]
             assertContains "M1                        killed          40  lib.sh" text
             assertContains "M2                        SURVIVED" text
             assertContains "M3 NO COMPILE: the build failed, so no test ran" text
@@ -229,13 +233,30 @@ tests =
             assertContains "no build command: a mutant that does not compile counts as killed" text
             assertContains "3 mutants: 1 killed, 1 survived, 1 did not compile, exit 1" text
             assertNotContains "M1 killed:" text
+        , testCase "coloured: killed green, SURVIVED and the other bad verdicts red, a failed baseline red" $ do
+            let outcome =
+                    Ran $
+                        report
+                            [ MutantResult (mutantNamed "M1" ExpectKilled) Killed 40 (Just $ failed TestStep)
+                            , MutantResult (mutantNamed "M2" ExpectKilled) Survived 38 (Just $ pass TestStep)
+                            , MutantResult (mutantNamed "M3" ExpectKilled) NoCompile 12 (Just $ record BuildStep (Exited 1) 12)
+                            ]
+            assertColoured Green "killed" $ renderMutateOutcome outcome
+            assertColoured Red "SURVIVED" $ renderMutateOutcome outcome
+            assertColoured Red "NO COMPILE" $ renderMutateOutcome outcome
+            assertUncoloured "M1" $ renderMutateOutcome $ PlanRefused [(mutantNamed "M1" ExpectKilled, FileMissing)]
+            assertColoured Red "FAILED" $ renderMutateOutcome $ BaselineBroke Nothing (failed TestStep)
+        , testCase "JSON: never an escape, though the text painted has them (positive control)" $ do
+            let outcome = Ran $ report [MutantResult (mutantNamed "M2" ExpectKilled) Survived 38 (Just $ withTail ["\ESC[31mred\ESC[0m"] $ pass TestStep)]
+            assertContains "\ESC[" $ paint Coloured $ renderMutateOutcome outcome
+            assertNoEscape $ T.pack $ LBC.unpack $ Aeson.encode $ mutateOutcomeJson outcome
         , testCase "the text when the baseline fails: exit 3 and its output" $ do
-            let text = renderMutateOutcome $ BaselineBroke Nothing (failed TestStep)
+            let text = plainText $ renderMutateOutcome $ BaselineBroke Nothing (failed TestStep)
             assertContains "baseline FAILED at its test step" text
             assertContains "(exit 3)" text
             assertContains "  | out" text
         , testCase "the text when the plan is refused: every mutant named" $ do
-            let text = renderMutateOutcome $ PlanRefused [(mutantNamed "A" ExpectKilled, FromCount 2), (mutantNamed "B" ExpectKilled, FileMissing)]
+            let text = plainText $ renderMutateOutcome $ PlanRefused [(mutantNamed "A" ExpectKilled, FromCount 2), (mutantNamed "B" ExpectKilled, FileMissing)]
             assertContains "nothing ran (exit 2)" text
             assertContains "mutant A: lib.sh holds the from text 2 times" text
             assertContains "mutant B: lib.sh is not in the folder" text

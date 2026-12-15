@@ -48,11 +48,12 @@ import LarpTools.TestStore
     , readLimits
     )
 
+import LarpTools.Styled (Styled, plain, warnLine)
 import LarpTools.TestStore qualified as Store (StoredTest (..))
 
 
 -- | @upload@: the test build's zip in the host's test store, read back.
-stepUpload :: forall es. (Steps es) => PublishInput -> Run es [Text]
+stepUpload :: forall es. (Steps es) => PublishInput -> Run es [Styled]
 stepUpload input = do
     let s = input.settings
         store = testStore s
@@ -103,7 +104,7 @@ stepUpload input = do
             limits <- limitText store
             let sending = names.zipName <> " (" <> T.pack (show size) <> " bytes, SHA-256 " <> renderSha256 zipSha <> ")"
             pure $
-                [ case s.site.forge of
+                [ plain $ case s.site.forge of
                     Forgejo ->
                         "upload: dry run; without --dry-run it uploads "
                             <> sending
@@ -153,21 +154,22 @@ stepUpload input = do
             limits <- limitText store
             listed <- lift $ listTests store
             pure $
-                [ "upload: " <> what <> " (" <> T.pack (show size) <> " bytes) is " <> place
-                , "upload: read back without the token: SHA-256 " <> renderSha256 zipSha <> " matches the zip"
-                , "upload: download: " <> published.download
+                [ plain $ "upload: " <> what <> " (" <> T.pack (show size) <> " bytes) is " <> place
+                , plain $ "upload: read back without the token: SHA-256 " <> renderSha256 zipSha <> " matches the zip"
+                , plain $ "upload: download: " <> published.download
                 , sourceLine
                 ]
                     <> limits
                     <> [ case listed of
                             Right entries ->
-                                "upload: "
-                                    <> holder
-                                    <> " holds "
-                                    <> T.pack (show $ length entries)
-                                    <> " version(s): "
-                                    <> T.intercalate ", " [e.version.unPackageVersion | e <- entries :: [Store.StoredTest]]
-                            Left failure -> "upload: WARN: cannot list " <> holder <> "'s versions: " <> describeApiFailure failure
+                                plain $
+                                    "upload: "
+                                        <> holder
+                                        <> " holds "
+                                        <> T.pack (show $ length entries)
+                                        <> " version(s): "
+                                        <> T.intercalate ", " [e.version.unPackageVersion | e <- entries :: [Store.StoredTest]]
+                            Left failure -> warnLine "upload" $ "cannot list " <> holder <> "'s versions: " <> describeApiFailure failure
                        ]
 
 
@@ -175,7 +177,7 @@ stepUpload input = do
 -- Source link in @BUILD.txt@ needs it, and it is a warning: pushing is a
 -- person's call. On GitHub the pre-release's tag is made at the branch's
 -- tip, so it is a gate.
-sourceCheck :: (Steps es) => PublishSettings -> TesterOf -> State -> Run es Text
+sourceCheck :: (Steps es) => PublishSettings -> TesterOf -> State -> Run es Styled
 sourceCheck s tester state = do
     tip <- lift $ getBranchCommit s.site.fork tester.branch
     let branch = tester.branch.unBranchName
@@ -185,29 +187,29 @@ sourceCheck s tester state = do
     case tip of
         Left (NotFound _)
             | gate -> throwE $ Refused $ fork <> " has no branch " <> branch <> ": " <> push
-            | otherwise -> pure $ "upload: WARN: " <> fork <> " has no branch " <> branch <> ": BUILD.txt's Source link is dead until it is pushed"
+            | otherwise -> pure $ warnLine "upload" $ fork <> " has no branch " <> branch <> ": BUILD.txt's Source link is dead until it is pushed"
         Left failure
             | gate -> throwE $ Broken $ "cannot read " <> branch <> " on " <> fork <> ": " <> describeApiFailure failure
-            | otherwise -> pure $ "upload: WARN: cannot read " <> branch <> " on " <> fork <> " (" <> describeApiFailure failure <> "): check BUILD.txt's Source link by hand"
+            | otherwise -> pure $ warnLine "upload" $ "cannot read " <> branch <> " on " <> fork <> " (" <> describeApiFailure failure <> "): check BUILD.txt's Source link by hand"
         Right c
-            | c == state.played -> pure $ "upload: source: " <> branch <> " is on " <> fork <> " at the build's commit: " <> branchUrl s.site branch
+            | c == state.played -> pure $ plain $ "upload: source: " <> branch <> " is on " <> fork <> " at the build's commit: " <> branchUrl s.site branch
             | gate -> throwE $ Refused $ fork <> " has " <> branch <> " at " <> renderSha c <> ", not the build's " <> renderSha state.played <> ": " <> push
             | otherwise ->
                 pure $
-                    "upload: WARN: "
-                        <> fork
-                        <> " has "
-                        <> branch
-                        <> " at "
-                        <> renderSha c
-                        <> ", not the build's "
-                        <> renderSha state.played
-                        <> ": BUILD.txt's Source link shows other code until the build's commit is pushed"
+                    warnLine "upload" $
+                        fork
+                            <> " has "
+                            <> branch
+                            <> " at "
+                            <> renderSha c
+                            <> ", not the build's "
+                            <> renderSha state.played
+                            <> ": BUILD.txt's Source link shows other code until the build's commit is pushed"
 
 
 -- | The store's limits; a failed read is a warning.
-limitText :: (Steps es) => TestStore -> Run es [Text]
+limitText :: (Steps es) => TestStore -> Run es [Styled]
 limitText store =
     lift (readLimits store) >>= \case
-        Right l -> pure $ map ("upload: " <>) $ limitLines l
-        Left failure -> pure ["upload: WARN: cannot read the quota: " <> describeApiFailure failure]
+        Right l -> pure $ map (plain . ("upload: " <>)) $ limitLines l
+        Left failure -> pure [warnLine "upload" $ "cannot read the quota: " <> describeApiFailure failure]

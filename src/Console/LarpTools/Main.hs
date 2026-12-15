@@ -57,6 +57,6 @@ dispatch Invocation {common, command} = case command of
     ReviewDismiss options -> ReviewDismiss.run common options
     Publish options -> Publish.run common options
     Package action -> Package.run common action
-    LogRemoval options -> LogRemoval.run options
+    LogRemoval options -> LogRemoval.run common options
     ShaderInfo options -> ShaderInfo.run common options
     Mutate options -> Mutate.run common options

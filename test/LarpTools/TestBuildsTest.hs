@@ -21,6 +21,8 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Assert (assertContains, assertNotContains, assertPlainAscii)
+import LarpTools.Colour (PaletteColour (..))
+import LarpTools.ColourAssert (assertColoured, assertUncoloured)
 import LarpTools.Fake
     ( FakeCall (..)
     , StoredVersion (..)
@@ -49,6 +51,7 @@ import LarpTools.Forge.Release (Channel (..), Publication (..), Release (..), Re
 import LarpTools.Forge.Types (BranchName (..), Login (..), Owner (..), RepoName (..), RepoRef (..), Sha, Tag (..), apiPath, mkSha)
 import LarpTools.Forge.WriteFailure (WriteFailure (..))
 import LarpTools.Publish.Tester (testPackage)
+import LarpTools.Styled (plainText, styledLines)
 import LarpTools.TestBuilds (Listing (..), RemoveError (..), describeRemoveError, listTestBuilds, removeExitCode, removeTestBuild, renderListing)
 import LarpTools.TestStore (Deletion (..), Place (..), StoredTest (..), TestStore (..), parseTestTag, planDeletion, testTag)
 
@@ -72,7 +75,7 @@ registry =
                 (result, _, calls) = run world {quota = Right quota} $ listTestBuilds store
             listing <- either (assertFailure . show) pure result
             map (.version) listing.entries @?= [PackageVersion "b-0000000000bb", PackageVersion "a-0000000000aa"]
-            let shown = T.unlines $ renderListing listing
+            let shown = plainText $ styledLines $ renderListing listing
             assertPlainAscii shown
             assertContains "test builds: 2 in user01's registry (larp-test)\nb-0000000000bb  2026-12-10T00:00:00Z\na-0000000000aa  2026-12-09T00:00:00Z\n" shown
             assertContains "quota: packages use 1048576 bytes (1 MiB)\nquota: limit 5242880 bytes (5 MiB) (size:all)\n" shown
@@ -80,10 +83,12 @@ registry =
             calls @?= [ListedPackageVersions registryOwner testPackage, AskedQuota]
         , testCase "list: no versions; a host without quotas says so; an unreadable quota warns" $ do
             let (none, _, _) = run emptyWorld $ listTestBuilds store
-            either (assertFailure . show) (assertContains "test builds: none in user01's registry" . T.unlines . renderListing) none
-            either (assertFailure . show) (assertContains "keeps no quota" . T.unlines . renderListing) none
+            either (assertFailure . show) (assertContains "test builds: none in user01's registry" . plainText . styledLines . renderListing) none
+            either (assertFailure . show) (assertContains "keeps no quota" . plainText . styledLines . renderListing) none
             let (broken, _, _) = run world {quota = Left $ Unauthorized $ apiPath ["user", "quota"]} $ listTestBuilds store
-            either (assertFailure . show) (assertContains "WARN: cannot read the quota: /user/quota: 401" . T.unlines . renderListing) broken
+            either (assertFailure . show) (assertContains "WARN: cannot read the quota: /user/quota: 401" . plainText . styledLines . renderListing) broken
+            either (assertFailure . show) (assertColoured Yellow "WARN" . styledLines . renderListing) broken
+            either (assertFailure . show) (assertUncoloured "keeps no quota" . styledLines . renderListing) none
             let (failed, _, _) = run world {blockedBy = Just $ ServerError (apiPath ["packages", "user01"]) 500} $ listTestBuilds store
             either (const $ pure ()) (const $ assertFailure "expected the listing to fail") failed
         , testCase "rm: deleted and read back as gone; the other versions and the decoys stay" $ do
@@ -145,7 +150,7 @@ preReleases =
             let (result, _, calls) = run ghWorld $ listTestBuilds store
             listing <- either (assertFailure . show) pure result
             map (.version) listing.entries @?= [PackageVersion "view-age-a7fa48393950", PackageVersion "loader-0000000000bb"]
-            let shown = T.unlines $ renderListing listing
+            let shown = plainText $ styledLines $ renderListing listing
             assertPlainAscii shown
             assertContains "test builds: 2 in me/larp's pre-releases\nview-age-a7fa48393950  pre-release test-view-age-a7fa48393950\n" shown
             assertContains "up to 1000 per release, each under 2 GiB" shown

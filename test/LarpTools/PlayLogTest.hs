@@ -18,8 +18,10 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 
+import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
+import Data.ByteString.Lazy.Char8 qualified as LBC
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
@@ -27,10 +29,13 @@ import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as Vector
 
 import LarpTools.Assert (assertContains)
+import LarpTools.Colour (Colouring (..), PaletteColour (..), paint)
+import LarpTools.ColourAssert (assertColoured, assertNoEscape, assertUncoloured)
 import LarpTools.Fake (World (..), emptyWorld, runFake, runFilesFake)
 import LarpTools.Files (foldLines, runFilesIO)
 import LarpTools.PlayLog (LogRemovalError (..), RemovalInput (..), describeLogRemovalError, findRemovals, removalExitCode, removalsJson)
 import LarpTools.PlayLog.Render (renderRemovals, width)
+import LarpTools.Styled (plainText)
 
 
 tests :: TestTree
@@ -40,9 +45,9 @@ tests =
         [ testCase "the synthetic log's report, line for line" $ do
             removals <- found fixture
             want <- TE.decodeUtf8 <$> BS.readFile "test/fixtures/playlog-removal.txt"
-            same (renderRemovals removals) want
+            same (plainText $ renderRemovals removals) want
         , testCase "every line fits 80 columns, printable ASCII only" $ do
-            text <- renderRemovals <$> found fixture
+            text <- plainText . renderRemovals <$> found fixture
             case [l | l <- T.lines text, T.length l > width || T.any (\c -> not (isAscii c && isPrint c)) l] of
                 [] -> pure ()
                 bad -> assertFailure $ "too wide or not ASCII: " <> show bad
@@ -53,6 +58,15 @@ tests =
             ((removal >>= at "flights" >>= firstOf) >>= at "standing") @?= Just (String "stuck")
             (removal >>= at "failure" >>= at "copies") @?= Just (Number 2)
             (removal >>= at "stuck" >>= at "number") @?= Just (Number 501)
+        , testCase "coloured: the stuck submission magenta, its label and its marker; the words the same" $ do
+            report <- renderRemovals <$> found fixture
+            assertColoured Magenta "<- stuck" report
+            assertColoured Magenta "stuck:" report
+            assertUncoloured "removal" report
+        , testCase "the JSON: never an escape, though the report painted has them (positive control)" $ do
+            removals <- found fixture
+            assertContains "\ESC[35m" $ paint Coloured $ renderRemovals removals
+            assertNoEscape $ T.pack $ LBC.unpack $ Aeson.encode $ removalsJson fixture $ NE.fromList removals
         , testCase "a log without a removal: exit 3, said so" $
             withSystemTempDirectory "playlog" $ \dir -> do
                 let path = dir </> "play.log"

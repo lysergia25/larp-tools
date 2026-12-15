@@ -31,6 +31,7 @@ import Data.Text (Text)
 import Data.Time (UTCTime)
 import Numeric.Natural (Natural)
 
+import LarpTools.Colour.Choice (ColourChoice)
 import LarpTools.Cpu.CoreChoice (CoreChoice)
 import LarpTools.Forge.Package (PackageVersion)
 import LarpTools.Forge.Release (ReleaseId)
@@ -61,6 +62,8 @@ data Common = Common
     , selectedHost :: Maybe HostId
     -- ^ Instead of the config's default host.
     , verbosity :: Verbosity
+    , colour :: ColourChoice
+    -- ^ Whether the report on stdout is coloured.
     }
     deriving stock (Eq, Show)
 

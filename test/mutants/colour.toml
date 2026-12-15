@@ -1,0 +1,156 @@
+# Colour (docs/agents/cli.md, "Colour"): the decision over --color,
+# NO_COLOR and the terminal, the palette, painting, and each report's
+# marks. Each mutant breaks one guard the suite must catch. That --json,
+# -v logs and files are never painted is hlint's (.hlint.yaml: only the
+# printer calls paint), not the suite's, so it has no mutant here.
+# Run from anywhere: larp-tools mutate test/mutants/colour.toml
+folder = "../.."
+# a head start: the original's build folder, when it has one
+setup = [["sh", "-c", "cp -a \"$MUTATE_ORIGINAL/dist-newstyle\" . 2>/dev/null || true"]]
+build = ["nix", "develop", "--command", "cabal", "build", "all", "--enable-tests"]
+test = ["nix", "develop", "--command", "cabal", "test", "--test-option=--hide-successes"]
+test-one = ["nix", "develop", "--command", "cabal", "test", "--test-option=-p", "--test-option=/{test}/"]
+
+[[mutant]]
+id = "always-uncoloured"
+file = "src/LarpTools/Colour.hs"
+from = "ColourAlways -> Coloured"
+to = "ColourAlways -> Uncoloured"
+
+[[mutant]]
+id = "never-coloured"
+file = "src/LarpTools/Colour.hs"
+from = "ColourNever -> Uncoloured"
+to = "ColourNever -> Coloured"
+
+[[mutant]]
+id = "auto-ignores-terminal"
+file = "src/LarpTools/Colour.hs"
+from = "| terminal && maybe True T.null noColour -> Coloured"
+to = "| maybe True T.null noColour -> Coloured"
+
+[[mutant]]
+id = "auto-ignores-no-color"
+file = "src/LarpTools/Colour.hs"
+from = "| terminal && maybe True T.null noColour -> Coloured"
+to = "| terminal -> Coloured"
+
+[[mutant]]
+id = "empty-no-color-is-set"
+file = "src/LarpTools/Colour.hs"
+from = "| terminal && maybe True T.null noColour -> Coloured"
+to = "| terminal && null noColour -> Coloured"
+
+[[mutant]]
+id = "default-not-auto"
+file = "src/LarpTools/Cli/Internal/Node.hs"
+from = "Common Nothing Nothing Quiet ColourAuto"
+to = "Common Nothing Nothing Quiet ColourAlways"
+
+[[mutant]]
+id = "failure-yellow"
+file = "src/LarpTools/Colour.hs"
+from = "Failure -> Red"
+to = "Failure -> Yellow"
+
+[[mutant]]
+id = "warning-red"
+file = "src/LarpTools/Colour.hs"
+from = "Warning -> Yellow"
+to = "Warning -> Red"
+
+[[mutant]]
+id = "magenta-is-cyan"
+file = "src/LarpTools/Colour.hs"
+from = "Magenta -> 5"
+to = "Magenta -> 6"
+
+[[mutant]]
+id = "reset-everything"
+file = "src/LarpTools/Colour.hs"
+from = "defaultForeground = \"\\ESC[39m\""
+to = "defaultForeground = \"\\ESC[0m\""
+
+[[mutant]]
+id = "uncoloured-painted"
+file = "src/LarpTools/Colour.hs"
+from = "Uncoloured -> plainText"
+to = "Uncoloured -> paint Coloured"
+
+[[mutant]]
+id = "warn-unmarked"
+file = "src/LarpTools/Styled.hs"
+from = "emphasise Warning \"WARN\""
+to = "plain \"WARN\""
+
+[[mutant]]
+id = "cut-drops-mark"
+file = "src/LarpTools/Styled.hs"
+from = "(piece p.mark a, piece p.mark b <> Styled rest)"
+to = "(plain a, piece p.mark b <> Styled rest)"
+
+[[mutant]]
+id = "pieces-not-joined"
+file = "src/LarpTools/Styled.hs"
+from = "lastA.mark == firstB.mark"
+to = "lastA.mark == firstB.mark && False"
+
+[[mutant]]
+id = "fit-drops-marks"
+file = "src/LarpTools/Terminal.hs"
+from = "fitLine styled = go (mapStyled ascii styled)"
+to = "fitLine styled = go (plain $ T.map ascii raw)"
+
+[[mutant]]
+id = "doctor-skip-magenta"
+file = "src/LarpTools/Doctor.hs"
+from = "Skip _ -> Warning"
+to = "Skip _ -> Focus"
+
+[[mutant]]
+id = "watch-header-unmarked"
+file = "src/LarpTools/Watch.hs"
+from = "emphasise Focus (\"== #\" <> number t.number)"
+to = "plain (\"== #\" <> number t.number)"
+
+[[mutant]]
+id = "conflicts-unmarked"
+file = "src/LarpTools/Watch.hs"
+from = "emphasise Focus \"CONFLICTS\""
+to = "plain \"CONFLICTS\""
+
+[[mutant]]
+id = "mutate-verdicts-swapped"
+file = "src/LarpTools/Mutate/Render.hs"
+from = "if verdictKilled verdict then Success else Failure"
+to = "if verdictKilled verdict then Failure else Success"
+
+[[mutant]]
+id = "baseline-unmarked"
+file = "src/LarpTools/Mutate/Render.hs"
+from = "emphasise Failure \"FAILED\""
+to = "plain \"FAILED\""
+
+[[mutant]]
+id = "log-stuck-unmarked"
+file = "src/LarpTools/PlayLog/Render.hs"
+from = "emphasise Focus \"<- stuck\""
+to = "plain \"<- stuck\""
+
+[[mutant]]
+id = "stuck-label-unmarked"
+file = "src/LarpTools/PlayLog/Render.hs"
+from = "emphasise Focus label <> plain after"
+to = "plain label <> plain after"
+
+[[mutant]]
+id = "shader-changed-unmarked"
+file = "src/LarpTools/Shader/Render.hs"
+from = "changed = emphasise Focus \"CHANGED\""
+to = "changed = plain \"CHANGED\""
+
+[[mutant]]
+id = "summary-unmarked"
+file = "src/LarpTools/Shader/Render.hs"
+from = "programLines (emphasise Focus $ changeWord c) p"
+to = "programLines (plain $ changeWord c) p"

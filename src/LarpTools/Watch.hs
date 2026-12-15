@@ -134,6 +134,7 @@ import LarpTools.Forge.Types
     , shaHasPrefix
     , shortSha
     )
+import LarpTools.Styled (Emphasis (..), Styled, emphasise, plain, styledLines)
 import LarpTools.Watch.State (SeenKey (..), WatchState (..), isSeen, markSeen)
 import LarpTools.Watch.Wake (Wake (..))
 
@@ -696,20 +697,22 @@ mapAccumL' f s0 xs = swap $ mapAccumL (\s x -> swap $ f s x) s0 xs
 -- section per thread with news, or @nothing new since ...@; then, when any
 -- of our open pull requests' readiness changed, a @== merge readiness@
 -- section; then, when any may conflict, a @== merge conflicts@ section.
-renderWatch :: WatchReport -> Text
-renderWatch report = T.unlines $ threadLines <> readinessSection <> mergeSection
+-- A thread's @== #N@ and a @CONFLICTS@ are marked as what to look at.
+renderWatch :: WatchReport -> Styled
+renderWatch report = styledLines $ threadLines <> readinessSection <> mergeSection
   where
     threadLines
         | null report.threads =
-            [ "nothing new since "
-                <> time report.since
-                <> " (watched: "
-                <> T.unwords (map number report.watched)
-                <> ")"
+            [ plain $
+                "nothing new since "
+                    <> time report.since
+                    <> " (watched: "
+                    <> T.unwords (map number report.watched)
+                    <> ")"
             ]
-        | otherwise = concat [("== #" <> number t.number) : map item (toList t.items) | t <- report.threads]
+        | otherwise = concat [emphasise Focus ("== #" <> number t.number) : map (plain . item) (toList t.items) | t <- report.threads]
     readinessSection = case report.readiness of
-        Just ls@(_ : _) -> "== merge readiness" : map readinessLine ls
+        Just ls@(_ : _) -> "== merge readiness" : map (plain . readinessLine) ls
         _ -> []
     readinessLine r =
         "#"
@@ -726,15 +729,12 @@ renderWatch report = T.unlines $ threadLines <> readinessSection <> mergeSection
         | null report.merges = []
         | otherwise = "== merge conflicts" : map merge report.merges
     merge m =
-        "#"
-            <> number m.number
-            <> " "
+        plain ("#" <> number m.number <> " ")
             <> ( case m.mergeability of
-                    Conflicting -> "CONFLICTS with " <> m.base.unBranchName
+                    Conflicting -> emphasise Focus "CONFLICTS" <> plain (" with " <> m.base.unBranchName)
                     Unknown -> "mergeability unknown (ask again)"
                )
-            <> ": "
-            <> T.take 60 m.title
+            <> plain (": " <> T.take 60 m.title)
     item = \case
         NewComment a -> "comment " <> time a.at <> " " <> a.author.unLogin <> ": " <> oneLine 400 a.body
         NewReview state a ->

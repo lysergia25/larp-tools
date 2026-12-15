@@ -16,8 +16,10 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Test.Tasty.Hedgehog (testProperty)
 
+import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
+import Data.ByteString.Lazy.Char8 qualified as LBC
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -25,7 +27,9 @@ import Data.Vector qualified as Vector
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 
-import LarpTools.Assert (assertRight)
+import LarpTools.Assert (assertContains, assertRight)
+import LarpTools.Colour (Colouring (..), PaletteColour (..), paint)
+import LarpTools.ColourAssert (assertColoured, assertNoEscape, assertUncoloured)
 import LarpTools.Cpu (GameState (..))
 import LarpTools.Cpu.CoreChoice (CoreChoice (..))
 import LarpTools.Shader.Info (InfoInput (..), InfoReport, shaderInfo)
@@ -34,6 +38,7 @@ import LarpTools.Shader.Protocol (Count (..), LoopFact (..), Loops (..), Program
 import LarpTools.Shader.Render (infoJson, renderInfo, showCount)
 import LarpTools.Shader.Selection (Selection (..))
 import LarpTools.Shader.Settings (noOverrides, resolveSettings)
+import LarpTools.Styled (Emphasis (..), emphasise, pieces, plain, plainText)
 import LarpTools.Terminal (fitLine)
 
 
@@ -85,20 +90,37 @@ tests =
         "Shader.Render"
         [ testCase "programs by hash against a base: the golden report" $ do
             r <- report $ Programs $ hashOf "1111111111111111" :| map hashOf ["2222222222222222", "3333333333333333", "5555555555555555", "4444444444444444"]
-            golden "test/fixtures/shader-info-programs.txt" $ renderInfo r
+            golden "test/fixtures/shader-info-programs.txt" $ plainText $ renderInfo r
         , testCase "--all against a base: the golden summary" $
-            report AllPrograms >>= golden "test/fixtures/shader-info-all.txt" . renderInfo
+            report AllPrograms >>= golden "test/fixtures/shader-info-all.txt" . plainText . renderInfo
         , testCase "both reports: 80 columns of printable ASCII at most" $ do
-            texts <- mapM (fmap renderInfo . report) [AllPrograms, Programs $ hashOf "1111111111111111" :| []]
+            texts <- mapM (fmap (plainText . renderInfo) . report) [AllPrograms, Programs $ hashOf "1111111111111111" :| []]
             case [l | l <- concatMap T.lines texts, T.length l > 80 || T.any (\c -> not (isAscii c && isPrint c)) l] of
                 [] -> pure ()
                 bad -> assertFailure $ show bad
         , testProperty "any line fits: broken at spaces or at 80, non-ASCII made ?" $ property $ do
             line <- forAll $ Gen.text (Range.linear 0 400) $ Gen.frequency [(8, Gen.alphaNum), (2, pure ' '), (1, Gen.element ("é\t-:" :: String))]
-            let out = fitLine line
+            let out = map plainText $ fitLine $ plain line
             assert $ all (\l -> T.length l <= 80 && T.all (\c -> isAscii c && isPrint c) l) out
             -- nothing but spaces is lost
             assert $ T.filter (/= ' ') (T.concat out) == T.filter (/= ' ') (T.map (\c -> if isAscii c && isPrint c then c else '?') line)
+        , testProperty "a fitted line keeps its marks: the marked word is still marked, wherever it breaks" $ property $ do
+            before <- forAll $ Gen.text (Range.linear 0 120) $ Gen.frequency [(8, Gen.alphaNum), (2, pure ' ')]
+            after <- forAll $ Gen.text (Range.linear 0 120) $ Gen.frequency [(8, Gen.alphaNum), (2, pure ' ')]
+            let out = fitLine $ plain before <> emphasise Focus "CHANGED" <> plain after
+            assert $ T.isInfixOf "CHANGED" $ T.concat [t | l <- out, (Just Focus, t) <- pieces l]
+            assert $ null [() | l <- out, (Just _, t) <- pieces l, T.any (`notElem` ("CHANGED" :: String)) t]
+        , testCase "coloured: CHANGED, and each changed program of the summary, magenta; the words the same" $ do
+            programs <- renderInfo <$> report (Programs $ hashOf "1111111111111111" :| map hashOf ["2222222222222222", "3333333333333333"])
+            assertColoured Magenta "CHANGED" programs
+            assertUncoloured "unchanged" programs
+            summary <- renderInfo <$> report AllPrograms
+            assertColoured Magenta "changed" summary
+            assertUncoloured "against base: 2 changed" summary
+        , testCase "the JSON: never an escape, though the report painted has them (positive control)" $ do
+            r <- report $ Programs $ hashOf "2222222222222222" :| []
+            assertContains "\ESC[35m" $ paint Coloured $ renderInfo r
+            assertNoEscape $ T.pack $ LBC.unpack $ Aeson.encode $ infoJson r
         , testCase "counts as a person reads them" $ do
             map (showCount . (`Count` False)) [0, 99999, 100000, 16777216, 50339840, 68803371008, 99950000]
                 @?= ["0", "99999", "1.0e5", "1.7e7", "5.0e7", "6.9e10", "1.0e8"]

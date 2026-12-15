@@ -36,63 +36,70 @@ import LarpTools.Mutate.Verdict
     , outcomeExitCode
     , renderStepKind
     , renderVerdict
+    , verdictKilled
     , verdictsExitCode
     )
+import LarpTools.Styled (Emphasis (..), Styled, emphasise, justifyLeftStyled, plain, styledLines)
 import LarpTools.Terminal (fitLine)
 
 
 -- | The outcome as text, every line at most 80 columns of printable
--- ASCII.
-renderMutateOutcome :: Outcome -> Text
-renderMutateOutcome outcome = T.unlines $ concatMap fitLine $ case outcome of
+-- ASCII; each verdict marked, a kill as a pass and the rest as failures.
+renderMutateOutcome :: Outcome -> Styled
+renderMutateOutcome outcome = styledLines $ concatMap fitLine $ case outcome of
     PlanRefused refused ->
         "mutate: the plan is refused; nothing ran (exit 2)"
-            : concat [wrap "" (describeRefusal m r) | (m, r) <- refused]
+            : concat [map plain $ wrap "" (describeRefusal m r) | (m, r) <- refused]
     BaselineBroke kept record ->
-        [ "mutate: the baseline FAILED at its " <> renderStepKind record.step.kind <> " step, so no mutant ran (exit 3)"
-        , "  " <> renderArgv record.step.argv <> ": " <> describeExit record.result.exit
+        [ "mutate: the baseline " <> emphasise Failure "FAILED" <> plain (" at its " <> renderStepKind record.step.kind <> " step, so no mutant ran (exit 3)")
+        , plain $ "  " <> renderArgv record.step.argv <> ": " <> describeExit record.result.exit
         ]
-            <> map ("  | " <>) record.result.outputTail
+            <> map (plain . ("  | " <>)) record.result.outputTail
             <> [ "  the unmutated copy must pass first: fix the commands or the tests, then run again"
-               , case kept of
+               , plain $ case kept of
                     Just _ -> "  log: " <> T.pack record.result.logFile
                     Nothing -> "  (--keep keeps the copy and its logs)"
                ]
     Ran report -> reportLines report
 
 
-reportLines :: Report -> [Text]
+reportLines :: Report -> [Styled]
 reportLines r =
-    [ "mutate: " <> T.pack r.folder <> " (" <> (if r.gitCopies then "git worktrees" else "plain copies") <> ")"
-    , "where: " <> describePlacement r.placement
-    , "baseline passed in " <> secs r.baselineSeconds <> " s; " <> T.pack (show r.jobs) <> " at a time, at most " <> T.pack (show r.timeout) <> " s each"
-    ]
+    map
+        plain
+        [ "mutate: " <> T.pack r.folder <> " (" <> (if r.gitCopies then "git worktrees" else "plain copies") <> ")"
+        , "where: " <> describePlacement r.placement
+        , "baseline passed in " <> secs r.baselineSeconds <> " s; " <> T.pack (show r.jobs) <> " at a time, at most " <> T.pack (show r.timeout) <> " s each"
+        ]
         <> ["no build command: a mutant that does not compile counts as killed" | not r.hasBuild]
         <> [""]
         <> [row "ID" "RESULT" "SECS" "FILE"]
         <> map resultRow r.results
         <> concatMap details r.results
         <> [ ""
-           , summary r.results
+           , plain $ summary r.results
            ]
-        <> maybe [] (\dir -> ["kept: copies and logs in " <> T.pack dir <> " (remove worktrees with git worktree remove)"]) r.kept
+        <> maybe [] (\dir -> [plain $ "kept: copies and logs in " <> T.pack dir <> " (remove worktrees with git worktree remove)"]) r.kept
   where
     resultRow m =
         row
             (renderMutantId m.mutant.mutantId)
-            (renderVerdict m.verdict)
+            (verdictStyled m.verdict)
             (secs m.seconds)
             (T.pack $ sourcePath m.mutant.file)
     details m = case m.verdict of
         Killed -> []
         verdict ->
-            ["", renderMutantId m.mutant.mutantId <> " " <> renderVerdict verdict <> ": " <> why verdict m]
-                <> edit m.mutant
-                <> case verdict of
-                    Survived -> []
-                    _ -> maybe [] (map ("  | " <>) . (.result.outputTail)) m.decidedBy
+            ["", plain (renderMutantId m.mutant.mutantId <> " ") <> verdictStyled verdict <> plain (": " <> why verdict m)]
+                <> map plain (edit m.mutant)
+                <> map
+                    plain
+                    ( case verdict of
+                        Survived -> []
+                        _ -> maybe [] (map ("  | " <>) . (.result.outputTail)) m.decidedBy
+                    )
                 <> case (r.kept, m.decidedBy) of
-                    (Just _, Just record) -> ["  log: " <> T.pack record.result.logFile]
+                    (Just _, Just record) -> [plain $ "  log: " <> T.pack record.result.logFile]
                     _ -> []
     why verdict m = case verdict of
         Survived -> case m.mutant.expect of
@@ -110,10 +117,18 @@ reportLines r =
         [] -> ""
 
 
+-- | A verdict as the table and the details name it, marked: a kill as a
+-- pass, anything else as a failure.
+verdictStyled :: Verdict -> Styled
+verdictStyled verdict = emphasise (if verdictKilled verdict then Success else Failure) $ renderVerdict verdict
+
+
 -- | ID (24), result (10), seconds (6, right), file (the rest).
-row :: Text -> Text -> Text -> Text -> Text
+row :: Text -> Styled -> Text -> Text -> Styled
 row ident result seconds file =
-    T.justifyLeft 24 ' ' ident <> "  " <> T.justifyLeft 10 ' ' result <> "  " <> T.justifyRight 6 ' ' seconds <> "  " <> fitPath (80 - 46) file
+    plain (T.justifyLeft 24 ' ' ident <> "  ")
+        <> justifyLeftStyled 10 result
+        <> plain ("  " <> T.justifyRight 6 ' ' seconds <> "  " <> fitPath (80 - 46) file)
   where
     fitPath n p
         | T.length p <= n = p

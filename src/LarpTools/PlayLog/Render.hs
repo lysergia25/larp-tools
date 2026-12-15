@@ -54,6 +54,7 @@ import LarpTools.PlayLog.Removal
     , ZoneRow (..)
     )
 import LarpTools.PlayLog.Scan (LastFrame (..), StallReport (..))
+import LarpTools.Styled (Emphasis (..), Styled, emphasise, mapStyled, plain, stripEndStyled, styledLines)
 
 
 -- | The widest line.
@@ -61,25 +62,25 @@ width :: Int
 width = 80
 
 
--- | Every removal found in the log, one after another.
-renderRemovals :: [Removal] -> Text
+-- | Every removal found in the log, one after another; the stuck
+-- submission is marked as what to look at.
+renderRemovals :: [Removal] -> Styled
 renderRemovals removals =
-    T.unlines $ map ascii $ concat $ zipWith (removalLines $ length removals) [1 ..] removals
+    styledLines $ map (mapStyled ascii) $ concat $ zipWith (removalLines $ length removals) [1 ..] removals
 
 
 -- | One removal's lines.
-removalLines :: Int -> Int -> Removal -> [Text]
+removalLines :: Int -> Int -> Removal -> [Styled]
 removalLines total n r =
-    header
-        : failureLines r
-            <> submittingLines r
+    plain header
+        : map plain (failureLines r <> submittingLines r)
             <> blankThen (flightLines r)
             <> blankThen (maybe [] stuckLines r.stuck)
-            <> blankThen (frameLines r)
-            <> blankThen (stallLines r)
-            <> blankThen (maybe [] cardTimesLines r.cardTimes)
-            <> blankThen (noteLines "remark" r.remarks)
-            <> blankThen (noteLines "warning" r.warnings)
+            <> blankThen (map plain $ frameLines r)
+            <> blankThen (map plain $ stallLines r)
+            <> blankThen (map plain $ maybe [] cardTimesLines r.cardTimes)
+            <> blankThen (map plain $ noteLines "remark" r.remarks)
+            <> blankThen (map plain $ noteLines "warning" r.warnings)
             <> [""]
   where
     header =
@@ -137,50 +138,54 @@ submittingLines r = case r.submitting of
         CopyingBack -> "copying back what a submission wrote"
 
 
-flightLines :: Removal -> [Text]
+flightLines :: Removal -> [Styled]
 flightLines r
     | null r.flights = ["in flight: none said"]
     | otherwise =
-        ("in flight, oldest first: " <> tshow (length r.flights) <> " submissions")
+        plain ("in flight, oldest first: " <> tshow (length r.flights) <> " submissions")
             : "  submission  queue       fence      lists  programs"
             : map row r.flights
                 <> ["  (-: no line said its lists)" | any (null . (.lists)) r.flights]
   where
     row f =
-        T.stripEnd $
-            "  "
-                <> padR 12 (tshow f.number.unSubmissionNo)
-                <> padR 12 (fromMaybe "-" f.queue)
-                <> padL 9 (maybe "-" tshow f.fence)
-                <> padL 7 (maybe "-" tshow f.lists)
-                <> padL 10 (tshow f.programs)
+        stripEndStyled $
+            plain
+                ( "  "
+                    <> padR 12 (tshow f.number.unSubmissionNo)
+                    <> padR 12 (fromMaybe "-" f.queue)
+                    <> padL 9 (maybe "-" tshow f.fence)
+                    <> padL 7 (maybe "-" tshow f.lists)
+                    <> padL 10 (tshow f.programs)
+                )
                 <> case f.standing of
-                    StuckHere -> "  <- stuck"
+                    StuckHere -> "  " <> emphasise Focus "<- stuck"
                     Finished -> "  finished"
                     Later -> ""
 
 
-stuckLines :: Stuck -> [Text]
+stuckLines :: Stuck -> [Styled]
 stuckLines s =
-    wrapLabel
-        "stuck:    "
-        ( maybe "the submitting thread's own submission" (("submission " <>) . tshow . (.unSubmissionNo)) s.number
-            <> maybe "" (\q -> " (" <> q <> " queue" <> maybe "" ((", fence " <>) . tshow) s.fence <> ")") s.queue
-            <> ", "
-            <> tshow (length s.lists)
-            <> " lists; "
-            <> case s.chosenBy of
-                ByCounters -> "the oldest unfinished, by the counters"
-                OldestFlight -> "the oldest flight said (no counters name one)"
-                SubmittingThread -> "no flights were sent ahead"
-        )
-        <> concatMap listLines busy
-        <> [ T.stripEnd line'
-           | not (null idle)
-           , line' <- wrapWords "  lists binding nothing, noting nothing: " "    " $ T.unwords $ map (tshow . (.index)) idle
-           ]
-        <> [""]
-        <> programLines s
+    markLabel
+        "stuck:"
+        $ wrapLabel
+            "stuck:    "
+            ( maybe "the submitting thread's own submission" (("submission " <>) . tshow . (.unSubmissionNo)) s.number
+                <> maybe "" (\q -> " (" <> q <> " queue" <> maybe "" ((", fence " <>) . tshow) s.fence <> ")") s.queue
+                <> ", "
+                <> tshow (length s.lists)
+                <> " lists; "
+                <> case s.chosenBy of
+                    ByCounters -> "the oldest unfinished, by the counters"
+                    OldestFlight -> "the oldest flight said (no counters name one)"
+                    SubmittingThread -> "no flights were sent ahead"
+            )
+            <> concatMap listLines busy
+            <> [ T.stripEnd line'
+               | not (null idle)
+               , line' <- wrapWords "  lists binding nothing, noting nothing: " "    " $ T.unwords $ map (tshow . (.index)) idle
+               ]
+            <> [""]
+            <> programLines s
   where
     (busy, idle) = foldr (\l (b, i) -> if quiet l then (b, l : i) else (l : b, i)) ([], []) s.lists
     quiet l = null l.pipelines && null l.commands && maybe True (null . (.last)) l.lastNoted
@@ -330,10 +335,18 @@ cardTimesLines w =
 
 
 -- | A blank line, then the lines, when there are any.
-blankThen :: [Text] -> [Text]
+blankThen :: [Styled] -> [Styled]
 blankThen = \case
     [] -> []
     ls -> "" : ls
+
+
+-- | The lines, the first one's label marked as what to look at.
+markLabel :: Text -> [Text] -> [Styled]
+markLabel label = \case
+    first : rest
+        | Just after <- T.stripPrefix label first -> (emphasise Focus label <> plain after) : map plain rest
+    ls -> map plain ls
 
 
 noteLines :: Text -> [Text] -> [Text]
@@ -384,8 +397,8 @@ padR n = T.justifyLeft n ' '
 
 
 -- | Only printable ASCII: anything else (from the log) as @?@.
-ascii :: Text -> Text
-ascii = T.map (\c -> if isAscii c && isPrint c then c else '?')
+ascii :: Char -> Char
+ascii c = if isAscii c && isPrint c then c else '?'
 
 
 fixed :: Int -> Scientific -> Text

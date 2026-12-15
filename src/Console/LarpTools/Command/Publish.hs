@@ -17,9 +17,9 @@ import System.Directory (getCurrentDirectory)
 import System.FilePath ((</>))
 
 import Data.Text qualified as T
-import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (failCommand, usageError)
+import Console.LarpTools.Print (putStyled)
 import Console.LarpTools.Setup (HostRun (..), forHost, loadReleaseSpec)
 import Console.LarpTools.Stack (clientFor, hostToken, runForge)
 import LarpTools.Archive (runArchiveProcess)
@@ -35,6 +35,7 @@ import LarpTools.Log (Log)
 import LarpTools.Publish (PublishFlags (..), PublishInput (..), PublishSettings (..), describePublishError, publishExitCode, runPublish)
 import LarpTools.Publish.Markup (Site (..))
 import LarpTools.Repo (Pushes (..), runRepoProcess, runRepoWritesProcess)
+import LarpTools.Styled (styledLines)
 
 
 -- | Run a @publish@ step (or all) on the selected host.
@@ -110,5 +111,5 @@ run common options = do
             . packageWrites
             . refWrites
             $ runPublish input
-    T.putStr $ T.unlines printed
+    putStyled common $ styledLines printed
     for_ failure $ \e -> failCommand "publish" (describePublishError settings e) (publishExitCode e)

@@ -41,7 +41,8 @@ effect is `foldLines`; everything else is pure.
   bind them, the last frame line, the stalls, and of the card times the
   queues' totals, the twelve heaviest zones and the four that grew most
   in the last seven lines. `--json` prints the whole typed result
-  (`removalsJson`).
+  (`removalsJson`). With colour (cli.md, "Colour"; `--color`) the stuck
+  submission's `<- stuck` and `stuck:` are magenta; JSON never is.
 - Exits (`removalExitCode`): 0 found, 1 the log could not be read, 2
   usage (`--config` and `--host` are refused), 3 no device removal found.
 - Tests: `test/fixtures/playlog-removal.log` is synthetic (larp's line
@@ -121,7 +122,9 @@ forge; the config is optional (`[shader]` file and repo, `[cpu]`).
   hash a block (translation, names, the change against the base,
   replacement, rules, loops with their chain products, the budget);
   `--all` a table by stage, the ten worst nests and the changes.
-  `--json` prints the whole report.
+  With colour (`--color`) a `CHANGED` against the base, and each changed
+  program's row in the summary, is magenta. `--json` prints the whole
+  report, never coloured.
 - Exits: 0 done, 1 a revision, build, run or protocol failure (or
   settings not taken), 2 usage or config, 3 a hash is in no container.
 - Needs `git`, `cargo` (rustup, for larp's toolchain), `taskset` and
@@ -172,7 +175,9 @@ the config is optional (`[cpu]`).
   says so), timed out (with the step), refused, broken (copy, edit or
   setup failed, or a program could not start).
 - Output (`.Render`): a table and, per mutant not killed, why, its edit and
-  the end of its output; at most 80 columns of printable ASCII. `--json`
+  the end of its output; at most 80 columns of printable ASCII. With
+  colour (`--color`) `killed` is green, `SURVIVED` and the other bad
+  verdicts and a `FAILED` baseline red. `--json`, never coloured,
   prints the whole outcome (logs named only with `--keep`). Progress lines
   go to stderr.
 - Exits (`outcomeExitCode`, a function of the verdicts alone): 0 every

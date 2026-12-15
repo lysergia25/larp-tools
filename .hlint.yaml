@@ -18,3 +18,9 @@
 # killed loop given time to tick) are the suite's own.
 - functions:
     - {name: threadDelay, within: [LarpTools.Forge.Http, Console.LarpTools.Command.Watch, LarpTools.MutateTest]}
+
+# Colour is added at print time, never by a renderer, a JSON encoder or a
+# file writer (docs/agents/cli.md, "Colour"): only the printer paints a
+# report; the tests paint to check what the printer would print.
+- functions:
+    - {name: paint, within: [LarpTools.Colour, Console.LarpTools.Print, LarpTools.ColourAssert, LarpTools.ColourTest, LarpTools.Mutate.VerdictTest, LarpTools.PlayLogTest, LarpTools.Shader.RenderTest]}

@@ -109,6 +109,7 @@ library
       Console.LarpTools.Command.Watch
       Console.LarpTools.Exit
       Console.LarpTools.Main
+      Console.LarpTools.Print
       Console.LarpTools.Setup
       Console.LarpTools.Stack
       LarpTools.Archive
@@ -121,6 +122,8 @@ library
       LarpTools.Cli.Releases
       LarpTools.Cli.Threads
       LarpTools.Cli.Types
+      LarpTools.Colour
+      LarpTools.Colour.Choice
       LarpTools.Comment
       LarpTools.Config
       LarpTools.Config.Token
@@ -233,6 +236,7 @@ library
       LarpTools.Shader.Render
       LarpTools.Shader.Selection
       LarpTools.Shader.Settings
+      LarpTools.Styled
       LarpTools.Terminal
       LarpTools.TestBuilds
       LarpTools.TestStore
@@ -303,6 +307,8 @@ test-suite larp-tools-test
       LarpTools.Assert
       LarpTools.Build
       LarpTools.CliTest
+      LarpTools.ColourAssert
+      LarpTools.ColourTest
       LarpTools.CommentTest
       LarpTools.Config.TokenTest
       LarpTools.ConfigTest

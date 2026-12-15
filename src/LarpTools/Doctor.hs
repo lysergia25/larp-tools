@@ -41,6 +41,7 @@ import LarpTools.Forge.Types
     , repoGitUrl
     )
 import LarpTools.Git (Git, GitFailure, describeGitFailure, remoteHead)
+import LarpTools.Styled (Emphasis (..), Styled, emphasise, justifyLeftStyled, plain, styledLines)
 
 
 -- | What the doctor starts from: the config file, the host it checks, and
@@ -158,17 +159,21 @@ checks report =
         Right () -> Pass $ "none: the API answered " <> renderUserAgent host.userAgent
 
 
--- | The checks as aligned lines: @OK@, @FAIL@ or @SKIP@, the check's name,
--- and what it found.
-renderDoctor :: DoctorReport -> Text
-renderDoctor = T.unlines . map line . checks
+-- | The checks as aligned lines: @OK@, @FAIL@ or @SKIP@ (marked as a
+-- pass, a failure or a warning), the check's name, and what it found.
+renderDoctor :: DoctorReport -> Styled
+renderDoctor = styledLines . map line . checks
   where
     line check =
         let (mark, detail) = case check.outcome of
                 Pass d -> ("OK", d)
                 Fail d -> ("FAIL", d)
                 Skip d -> ("SKIP", d)
-         in T.justifyLeft 6 ' ' mark <> T.justifyLeft 11 ' ' check.name <> detail
+         in justifyLeftStyled 6 (emphasise (outcomeEmphasis check.outcome) mark) <> plain (T.justifyLeft 11 ' ' check.name <> detail)
+    outcomeEmphasis = \case
+        Pass _ -> Success
+        Fail _ -> Failure
+        Skip _ -> Warning
 
 
 -- | No check failed; skips are not failures.

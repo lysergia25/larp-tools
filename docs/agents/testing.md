@@ -54,6 +54,15 @@
   already breaks is a `lawCase` marked expected to fail, by name and
   why, or for the ban a module named in its `within` list; mend the code
   and the mark must come off.
+- Colour (`cli.md`, "Colour") is checked where each report is: with
+  colour forced on (`paint Coloured`), the marked word is in its colour
+  and taking the escapes out gives exactly the plain report
+  (`assertColoured`, `test/LarpTools/ColourAssert.hs`); `ColourTest`
+  holds the decision as a table over `--color`, `NO_COLOR` and the
+  terminal. JSON and the files a run writes are checked to have no
+  escape, beside a painted report that has one; only the printer calls
+  `paint` (a function ban in `.hlint.yaml`). `test/mutants/colour.toml`
+  flips the guards.
 - Test each case a producer can emit through its consumer too, not only
   at the producer.
 - One example per decision the code makes; more examples than decisions

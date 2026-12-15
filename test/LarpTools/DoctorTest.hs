@@ -14,6 +14,8 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 
 import LarpTools.Assert (assertContains, assertPlainAscii, assertRight)
+import LarpTools.Colour (PaletteColour (..))
+import LarpTools.ColourAssert (assertColoured, assertUncoloured)
 import LarpTools.Config (Config (..), HostConfig (..), Repos (..), parseConfig, selectHost)
 import LarpTools.Config.Token (EnvVar (..), TokenError (..), TokenFound (..), TokenOrigin (..))
 import LarpTools.Doctor
@@ -32,6 +34,7 @@ import LarpTools.Doctor
 import LarpTools.Fake (FakeCall (..), World (..), emptyWorld, runFake, runGitFake, runServerFake)
 import LarpTools.Forge.Error (ApiFailure (..))
 import LarpTools.Forge.Types (HostId (..), Login (..), ServerVersion (..), apiPath, mkSha, repoGitUrl)
+import LarpTools.Styled (plainText)
 
 
 tests :: TestTree
@@ -60,7 +63,7 @@ tests =
                     assertContains "will not imitate a browser" text
                     assertContains "Git works" text
                 other -> assertFailure $ "expected the challenge to fail, got " <> show other
-            assertContains "FAIL  challenge" $ renderDoctor report
+            assertContains "FAIL  challenge" $ plainText $ renderDoctor report
         , testCase "another API failure is not reported as a challenge" $ do
             input <- doctorInput found
             (report, _) <- runDoctor (healthy {version = Left $ ServerError (apiPath ["version"]) 502}) input
@@ -81,6 +84,14 @@ tests =
             skipUser missing up @?= Just UserSkippedNoToken
             skipUser found down @?= Just UserSkippedApiDown
             skipUser missing down @?= Just UserSkippedNoToken
+        , testCase "coloured: OK green, FAIL red, SKIP yellow; the words the same" $ do
+            input <- doctorInput found
+            (passing, _) <- runDoctor healthy input
+            assertColoured Green "OK" $ renderDoctor passing
+            (challenged, _) <- runDoctor (healthy {blockedBy = Just $ ChallengeBlocked $ HostId "h"}) input
+            assertColoured Red "FAIL" $ renderDoctor challenged
+            assertColoured Yellow "SKIP" $ renderDoctor challenged
+            assertUncoloured "challenge" $ renderDoctor challenged
         , testCase "git failing while the API answers fails only the git check" $ do
             input <- doctorInput found
             (report, _) <- runDoctor (healthy {remoteHeads = Map.empty}) input
@@ -109,7 +120,7 @@ healthy =
 runDoctor :: World -> DoctorInput -> IO (DoctorReport, [FakeCall])
 runDoctor world input = do
     let (report, _, calls) = runPureEff $ runFake world $ runGitFake $ runServerFake $ doctor input
-    assertPlainAscii $ renderDoctor report
+    assertPlainAscii $ plainText $ renderDoctor report
     pure (report, calls)
 
 

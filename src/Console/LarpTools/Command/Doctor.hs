@@ -12,6 +12,7 @@ import System.Exit (ExitCode (..), exitWith)
 
 import Data.Text.IO qualified as T
 
+import Console.LarpTools.Print (putStyled)
 import Console.LarpTools.Setup (HostRun (..), forHost)
 import Console.LarpTools.Stack (clientFor, hostToken, runForge)
 import LarpTools.Cli.Types (Common, DoctorScope (..))
@@ -32,7 +33,7 @@ run common scope = do
     passed <- for hosts $ \host -> do
         when several $ T.putStrLn $ "== " <> host.hostId.unHostId
         report <- checkHost setting host
-        T.putStr $ renderDoctor report
+        putStyled common $ renderDoctor report
         pure $ doctorPassed report
     exitWith $ if and passed then ExitSuccess else ExitFailure 1
 

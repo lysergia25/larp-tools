@@ -92,5 +92,5 @@ to = "setCreateGroup False $"
 [[mutant]]
 id = "text-not-fitted"
 file = "src/LarpTools/Mutate/Render.hs"
-from = "T.unlines $ concatMap fitLine $ case outcome of"
-to = "T.unlines $ concatMap pure $ case outcome of"
+from = "styledLines $ concatMap fitLine $ case outcome of"
+to = "styledLines $ concatMap pure $ case outcome of"

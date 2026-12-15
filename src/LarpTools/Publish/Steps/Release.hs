@@ -12,7 +12,6 @@ import Control.Monad.Trans.Except (ExceptT (..), throwE)
 import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Maybe (isJust)
-import Data.Text (Text)
 import System.FilePath ((</>))
 
 import Data.Map.Strict qualified as Map
@@ -36,11 +35,12 @@ import LarpTools.Publish.Types (PublishFlags (..), PublishInput (..), PublishSet
 import LarpTools.Release.Publish (CreateInput (..), Outcome (..), UpdateInput (..), Wanted (..), releaseCreate, releaseUpdate, renderReleaseOutcome)
 import LarpTools.Release.Spec (ReleaseSpec (..))
 import LarpTools.Repo (isAncestorOf, resolveCommit, treesMatchOutside)
+import LarpTools.Styled (Styled, plain, warnLine)
 import LarpTools.TestStore (StoredTest (..), TestStore (..), buildName, deleteTest, deletionPlan, describeDeletion, listTests)
 
 
 -- | @release@: @release create@ (or @update@), in process.
-stepRelease :: (Steps es) => PublishInput -> Run es [Text]
+stepRelease :: (Steps es) => PublishInput -> Run es [Styled]
 stepRelease input = do
     let s = input.settings
     state <- loadState input
@@ -76,23 +76,24 @@ stepRelease input = do
             if input.flags.dryRun
                 then
                     (<>)
-                        [ "release: dry run; "
-                            <> names.snapshot.unBranchName
-                            <> " on "
-                            <> renderRepoRef s.site.fork
-                            <> ": "
-                            <> maybe "not there yet (push first)" renderSha branch
-                            <> "; without --dry-run it creates the release "
-                            <> names.tag.unTag
-                            <> " ("
-                            <> names.title
-                            <> ") at "
-                            <> names.snapshot.unBranchName
-                            <> " ("
-                            <> renderSha inputs.commit
-                            <> "), uploads "
-                            <> names.zipName
-                            <> " and reads it back against notes.md and the zip"
+                        [ plain $
+                            "release: dry run; "
+                                <> names.snapshot.unBranchName
+                                <> " on "
+                                <> renderRepoRef s.site.fork
+                                <> ": "
+                                <> maybe "not there yet (push first)" renderSha branch
+                                <> "; without --dry-run it creates the release "
+                                <> names.tag.unTag
+                                <> " ("
+                                <> names.title
+                                <> ") at "
+                                <> names.snapshot.unBranchName
+                                <> " ("
+                                <> renderSha inputs.commit
+                                <> "), uploads "
+                                <> names.zipName
+                                <> " and reads it back against notes.md and the zip"
                         ]
                         <$> pruneTests s state.played True
                 else do
@@ -122,21 +123,22 @@ stepRelease input = do
             if input.flags.dryRun
                 then
                     (<>)
-                        [ "release: dry run; --update of release "
-                            <> showId u.releaseId
-                            <> " (tag "
-                            <> names.tag.unTag
-                            <> " stays at "
-                            <> renderSha u.tagCommit
-                            <> "); "
-                            <> names.snapshot.unBranchName
-                            <> " on "
-                            <> renderRepoRef s.site.fork
-                            <> ": "
-                            <> maybe "nothing" renderSha branch
-                            <> "; without --dry-run it uploads "
-                            <> names.zipName
-                            <> ", deletes the old assets, replaces title and body, and reads it back"
+                        [ plain $
+                            "release: dry run; --update of release "
+                                <> showId u.releaseId
+                                <> " (tag "
+                                <> names.tag.unTag
+                                <> " stays at "
+                                <> renderSha u.tagCommit
+                                <> "); "
+                                <> names.snapshot.unBranchName
+                                <> " on "
+                                <> renderRepoRef s.site.fork
+                                <> ": "
+                                <> maybe "nothing" renderSha branch
+                                <> "; without --dry-run it uploads "
+                                <> names.zipName
+                                <> ", deletes the old assets, replaces title and body, and reads it back"
                         ]
                         <$> pruneTests s state.played True
                 else do
@@ -177,7 +179,7 @@ stepRelease input = do
                 Verified r -> r.releaseId
         writeState s state {inputs = Just inputs {packaged = Just packaged {released = Just rid}}}
         pruned <- pruneTests s state.played False
-        pure $ ("release: " <> renderReleaseOutcome s.baseUrl s.site.fork outcome) : pruned
+        pure $ plain ("release: " <> renderReleaseOutcome s.baseUrl s.site.fork outcome) : pruned
 
 
 -- | After a release (or, dry, before one): the test builds whose commit
@@ -186,22 +188,22 @@ stepRelease input = do
 -- "LarpTools.TestStore"); the rest are listed with why they stay.
 -- Nothing here fails the release: a failed listing or delete is a
 -- warning.
-pruneTests :: (Steps es) => PublishSettings -> Sha -> Bool -> Run es [Text]
+pruneTests :: (Steps es) => PublishSettings -> Sha -> Bool -> Run es [Styled]
 pruneTests s played dry =
     lift (listTests store) >>= \case
-        Left failure -> pure ["release: WARN: cannot list the test builds: " <> describeApiFailure failure <> "; prune them by hand (larp-tools package list)"]
+        Left failure -> pure [warnLine "release" $ "cannot list the test builds: " <> describeApiFailure failure <> "; prune them by hand (larp-tools package list)"]
         Right [] -> pure ["release: test builds: none"]
         Right entries -> do
             found <- lift $ forM entries $ \e -> (e.version,) <$> ancestry e.version
             let plan = planPrune found
                 byVersion = Map.fromList [(e.version, e) | e <- entries]
-                kept = ["release: test build " <> buildName store.forge v <> " stays: " <> why | (v, why) <- plan.keeps]
+                kept = [plain $ "release: test build " <> buildName store.forge v <> " stays: " <> why | (v, why) <- plan.keeps]
                 doomed = [e | v <- plan.deletes, Just e <- [Map.lookup v byVersion]]
             if dry
                 then do
                     plans <- lift $ forM doomed $ \e -> (e,) <$> deletionPlan store e
                     pure $
-                        [ case planned of
+                        [ plain $ case planned of
                             Right d -> "release: dry run; it deletes the test build " <> T.intercalate ", " (buildName store.forge e.version : describeDeletion d) <> " (its commit is in this play)"
                             Left failure -> "release: dry run; it deletes the test build " <> buildName store.forge e.version <> " (cannot read what it has: " <> describeApiFailure failure <> ")"
                         | (e, planned) <- plans
@@ -213,16 +215,17 @@ pruneTests s played dry =
                         concat
                             [ case result of
                                 Right done ->
-                                    ("release: deleted the test build " <> buildName store.forge e.version <> " (its commit is in this play)")
-                                        : ["release: " <> line | line <- drop 1 done]
+                                    plain ("release: deleted the test build " <> buildName store.forge e.version <> " (its commit is in this play)")
+                                        : [plain $ "release: " <> line | line <- drop 1 done]
                                 Left failure ->
-                                    [ "release: WARN: cannot delete the test build "
-                                        <> buildName store.forge e.version
-                                        <> ": "
-                                        <> describeApiFailure failure
-                                        <> "; remove it by hand (larp-tools package rm "
-                                        <> e.version.unPackageVersion
-                                        <> ")"
+                                    [ warnLine "release" $
+                                        "cannot delete the test build "
+                                            <> buildName store.forge e.version
+                                            <> ": "
+                                            <> describeApiFailure failure
+                                            <> "; remove it by hand (larp-tools package rm "
+                                            <> e.version.unPackageVersion
+                                            <> ")"
                                     ]
                             | (e, result) <- deleted
                             ]

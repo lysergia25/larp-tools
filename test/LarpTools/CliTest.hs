@@ -55,6 +55,7 @@ import LarpTools.Cli.Types
 
 -- (qualified, so its fields are in scope for record dots without clashing)
 import LarpTools.Cli.Types qualified as Cli
+import LarpTools.Colour.Choice (ColourChoice (..), renderColourChoice)
 import LarpTools.Cpu.CoreChoice (CoreChoice (..), parseCpuSet, renderCoreChoice)
 import LarpTools.Forge.Package (PackageVersion (..))
 import LarpTools.Forge.Release (ReleaseId (..))
@@ -128,6 +129,11 @@ lawTests =
         let parses' argv = argv `elem` [["post", "7"], ["list"], ["rm", "v"], ["rm", "v", "--dry-run"]]
         [(argv, dryRunProblems parses' writes argv) | (argv, writes) <- [(["post", "7"], True), (["list"], False), (["rm", "v"], True)]]
             @?= [(["post", "7"], ["writes to the forge but takes no --dry-run"]), (["list"], []), (["rm", "v"], [])]
+    , testCase "every command's help offers --color with its three values" $
+        [path | path <- programCommands, not $ maybe False ("--color=auto|always|never" `T.isInfixOf`) (helpOf path)] @?= []
+    , testCase "--color takes auto, always or never and says so" $
+        either (Just . T.pack) (const Nothing) (parseArgs ["doctor", "--color=sometimes"])
+            @?= Just "doctor: --color: auto, always or never, not sometimes"
     , testGroup
         "a command's help says what its exit codes mean"
         [ lawCase (unwords path) (lookup path knownWithoutExits) $ pure $ exitProblems (helpOf . (init path <>) . pure) (fromMaybe "" $ helpOf path)
@@ -275,6 +281,7 @@ data Expected = Expected
     { configFile :: Maybe FilePath
     , selectedHost :: Maybe HostId
     , verbosity :: Verbosity
+    , colour :: ColourChoice
     , command :: Command
     }
     deriving stock (Show)
@@ -282,7 +289,7 @@ data Expected = Expected
 
 -- | The invocation the parser makes.
 toInvocation :: Expected -> Invocation
-toInvocation e = Invocation (Common e.configFile e.selectedHost e.verbosity) e.command
+toInvocation e = Invocation (Common e.configFile e.selectedHost e.verbosity e.colour) e.command
 
 
 -- | One row: the arguments parse to exactly this invocation.
@@ -305,6 +312,10 @@ table =
     , (["doctor", "-a", "--all-hosts=no"], plain $ Doctor SelectedHost)
     , (["doctor", "--verb", "--all"], (plain $ Doctor AllHosts) {verbosity = Verbose})
     , (["doc", "--verbose=false"], plain $ Doctor SelectedHost)
+    , (["doctor", "--color=always"], (plain $ Doctor SelectedHost) {colour = ColourAlways})
+    , (["doctor", "--color", "never", "-v"], (plain $ Doctor SelectedHost) {colour = ColourNever, verbosity = Verbose})
+    , (["doctor", "--col=auto"], plain $ Doctor SelectedHost)
+    , (["log", "removal", "p.log", "--color=always", "--json"], (plain $ LogRemoval $ LogRemovalOptions "p.log" True 30) {colour = ColourAlways})
     , (["watch"], plain $ Watch $ WatchOptions Nothing Nothing Nothing [])
     ,
         ( ["watch", "--wait", "300", "--watchlist", "w.txt", "--since", "2026-12-08T11:05:00+01:00", "1783", "12"]
@@ -402,8 +413,8 @@ table =
     , (["mut", "-j", "2", "p.toml", "--cores=0-3"], plain $ Mutate $ MutateOptions "p.toml" (Just $ TheseCpus $ known "cpus" $ parseCpuSet "0-3") (Just 2) Nothing False False)
     ]
   where
-    plain = Expected Nothing Nothing Quiet
-    shared = Expected (Just "x.toml") (Just $ HostId "k") Verbose
+    plain = Expected Nothing Nothing Quiet ColourAuto
+    shared = Expected (Just "x.toml") (Just $ HostId "k") Verbose ColourAuto
     releaseFlags = ["--tag", "t", "--title", "T", "--body", "n.md", "--zip", "z.zip", "--commit", sha]
     releaseOptions = ReleaseOptions (Tag "t") "T" "n.md" "z.zip" (full sha) Nothing
     stamp = known "stamp" $ mkStamp "20261210T053921Z"
@@ -611,7 +622,8 @@ invocations = do
         Mutate _ -> pure Nothing
         _ -> Gen.maybe $ HostId <$> word
     verbosity <- Gen.element [Quiet, Verbose]
-    pure Expected {configFile, selectedHost, verbosity, command}
+    colour <- Gen.element [ColourAuto, ColourAlways, ColourNever]
+    pure Expected {configFile, selectedHost, verbosity, colour, command}
 
 
 commands :: Gen Command
@@ -864,6 +876,7 @@ render invocation = case invocation.command of
         opt "--config" invocation.configFile
             <> opt "--host" (T.unpack . (.unHostId) <$> invocation.selectedHost)
             <> ["--verbose" | invocation.verbosity == Verbose]
+            <> ["--color=" <> T.unpack (renderColourChoice invocation.colour) | invocation.colour /= ColourAuto]
     opt flag = maybe [] (\v -> [flag, v])
     number = show . (.unForgeNumber)
     branch = T.unpack . (.unBranchName)

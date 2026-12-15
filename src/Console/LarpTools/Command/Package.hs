@@ -13,6 +13,7 @@ import Effectful (Eff, IOE, (:>))
 import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (failCommand)
+import Console.LarpTools.Print (putStyled)
 import Console.LarpTools.Setup (HostRun (..), forHost)
 import Console.LarpTools.Stack (readClient, runForge, writeClient)
 import LarpTools.Cli.Types (Common, PackageAction (..))
@@ -22,10 +23,9 @@ import LarpTools.Forge.Effect.RefWrites (RefWrites, runRefWritesHttp, runRefWrit
 import LarpTools.Forge.Effect.ReleaseWrites (ReleaseWrites, runReleaseWritesHttp, runReleaseWritesRefused)
 import LarpTools.Forge.Error (describeApiFailure)
 import LarpTools.Log (Log)
+import LarpTools.Styled (styledLines)
 import LarpTools.TestBuilds (describeRemoveError, listTestBuilds, removeExitCode, removeTestBuild, renderListing)
 import LarpTools.TestStore (TestStore (..))
-
-import Data.Text qualified as T
 
 
 -- | Run a @package@ command on the selected host.
@@ -40,7 +40,7 @@ run common action = do
             result <- runForge setting.verbosity host client $ listTestBuilds store
             case result of
                 Left failure -> failCommand "package list" (describeApiFailure failure) 1
-                Right listing -> T.putStr $ T.unlines $ renderListing listing
+                Right listing -> putStyled common $ styledLines $ renderListing listing
         PackageRemove version dryRun -> do
             client <- writeClient "package rm" dryRun host
             let writes :: (IOE :> es, Log :> es) => Eff (RefWrites : ReleaseWrites : PackageWrites : es) a -> Eff es a

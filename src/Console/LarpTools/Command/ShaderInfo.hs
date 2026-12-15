@@ -13,9 +13,9 @@ import Paths_larp_tools (getDataFileName)
 import System.Directory (XdgDirectory (XdgCache), getCurrentDirectory, getXdgDirectory)
 
 import Data.ByteString.Lazy.Char8 qualified as LBC
-import Data.Text.IO qualified as T
 
 import Console.LarpTools.Exit (exitWithCode, failCommand, usageError)
+import Console.LarpTools.Print (putStyled)
 import Console.LarpTools.Setup (optionalConfig)
 import LarpTools.Cli.Types (Common, ShaderInfoOptions (..))
 import LarpTools.Config (Config (..), CpuConfig (..), ShaderConfig (..))
@@ -54,5 +54,5 @@ run common options = do
         Right report -> do
             if options.json
                 then LBC.putStrLn $ encodePretty $ infoJson report
-                else T.putStr $ renderInfo report
+                else putStyled common $ renderInfo report
             exitWithCode $ reportExitCode report

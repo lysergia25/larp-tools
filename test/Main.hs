@@ -3,6 +3,7 @@ module Main (main) where
 import Test.Tasty (defaultMain, testGroup)
 
 import LarpTools.CliTest qualified
+import LarpTools.ColourTest qualified
 import LarpTools.CommentTest qualified
 import LarpTools.Config.TokenTest qualified
 import LarpTools.ConfigTest qualified
@@ -63,6 +64,7 @@ main =
             , LarpTools.InputTest.tests
             , LarpTools.Config.TokenTest.tests
             , LarpTools.CliTest.tests
+            , LarpTools.ColourTest.tests
             , LarpTools.Forge.WireTest.tests
             , LarpTools.Forge.Http.StatusTest.tests
             , LarpTools.Forge.Http.RetryTest.tests

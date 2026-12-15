@@ -93,6 +93,14 @@ what checks it:
   `requirePrivacyTerms` in `Config`); a helper two commands share gets a
   module of its own (`LarpTools.Body`, `LarpTools.Terminal`), never an
   import of one command by another.
+- Colour is one shared path (cli.md, "Colour"): a renderer returns a
+  `LarpTools.Styled` report, its words with typed marks (`Failure`,
+  `Warning`, `Success`, `Focus`); `LarpTools.Colour` decides from
+  `--color`, `NO_COLOR` and the terminal and paints the marks in the
+  terminal's palette; the runner prints with
+  `Console.LarpTools.Print.putStyled`. Only that printer paints
+  (`.hlint.yaml` fences `paint`), so JSON, logs and files never carry an
+  escape.
 - An implementation detail several modules of X share goes in
   `X.Internal` (or `X.Internal.*`), which only X and X's own modules
   import. `.hlint.yaml` fences each one (the flake's hlint check enforces

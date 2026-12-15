@@ -37,6 +37,7 @@ import LarpTools.Forge.Release (Release (..))
 import LarpTools.Forge.Types (Owner (..), RepoRef (..), Tag (..), renderRepoRef)
 import LarpTools.Forge.WriteFailure (WriteFailure (..), classifyWrite, describeWriteFailure, writeExitCode)
 import LarpTools.Publish.Tester (testPackage)
+import LarpTools.Styled (Styled, plain, warnLine)
 import LarpTools.TestStore
     ( Limits
     , Place (..)
@@ -74,14 +75,16 @@ listTestBuilds store =
 
 
 -- | One line per build (@VERSION  CREATED@, or @VERSION  pre-release TAG@
--- on GitHub), then the limits.
-renderListing :: Listing -> [Text]
+-- on GitHub), then the limits; a quota that cannot be read is a warning.
+renderListing :: Listing -> [Styled]
 renderListing l =
-    ( case l.entries of
-        [] -> ["test builds: none in " <> place]
-        es -> ["test builds: " <> T.pack (show $ length es) <> " in " <> place] <> map entry es
-    )
-        <> either (\failure -> ["WARN: cannot read the quota: " <> describeApiFailure failure]) limitLines l.limits
+    map
+        plain
+        ( case l.entries of
+            [] -> ["test builds: none in " <> place]
+            es -> ["test builds: " <> T.pack (show $ length es) <> " in " <> place] <> map entry es
+        )
+        <> either (\failure -> [warnLine "" $ "cannot read the quota: " <> describeApiFailure failure]) (map plain . limitLines) l.limits
   where
     place = case l.store.forge of
         Forgejo -> l.store.fork.owner.unOwner <> "'s registry (" <> testPackage.unPackageName <> ")"

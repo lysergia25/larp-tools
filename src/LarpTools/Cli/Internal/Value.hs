@@ -25,6 +25,7 @@ module LarpTools.Cli.Internal.Value
     , coreChoice
     , assetKind
     , wake
+    , colourChoice
 
       -- * Flags and arguments
     , valued
@@ -47,6 +48,7 @@ import Text.Read (readMaybe)
 
 import Data.Text qualified as T
 
+import LarpTools.Colour.Choice (ColourChoice, parseColourChoice)
 import LarpTools.Cpu.CoreChoice (CoreChoice, parseCoreChoice)
 import LarpTools.Forge.Review (ReviewEvent, parseReviewEvent)
 import LarpTools.Forge.Types
@@ -152,6 +154,11 @@ assetKind = first T.unpack . parseAssetKind . T.pack
 
 wake :: Parse Wake
 wake = first T.unpack . parseWake . T.pack
+
+
+-- | @auto@, @always@ or @never@ (@--color@).
+colourChoice :: Parse ColourChoice
+colourChoice = first T.unpack . parseColourChoice . T.pack
 
 
 -- | A flag taking a value (names: the long one first), parsed into its

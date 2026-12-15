@@ -38,6 +38,13 @@ command is written for one of them first.
   verdict, a moved head, a conflict).
 - Never in tester output, `--json`, `-v` request logs or anything written to a file. The ASCII
   check applies to the text with colour stripped.
+- Where it applies: `doctor`'s `OK`, `FAIL` and `SKIP` (yellow); `watch`'s `== #N` headers and
+  `CONFLICTS`; `mutate`'s verdicts (`killed` green, `SURVIVED` and the other bad verdicts red) and
+  a failed baseline; `log removal`'s stuck submission; `shader info`'s `CHANGED` and changed rows
+  against `--base`; the `WARN` of `package list` and `publish`.
+- Built once: a renderer returns `LarpTools.Styled` (words with typed marks), `LarpTools.Colour`
+  holds the decision and the palette, and the runner prints with
+  `Console.LarpTools.Print.putStyled`, the only caller of `paint`.
 
 ## For developers
 
