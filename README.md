@@ -122,3 +122,7 @@ nix profile upgrade larp-tools
 checks (`nix flake check`); its "Read before you act" table points to the topic files in
 `docs/agents/` (the architecture, the commands, the tests, the A/B tools). The A/B tools have
 their own READMEs in `rust/translate-ab/` and `rust/pipeline-ab/`.
+
+## License
+
+GPL-3.0-or-later, the same as larp. The full text is in `LICENSE`.

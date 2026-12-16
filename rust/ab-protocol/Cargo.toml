@@ -2,6 +2,7 @@
 name = "ab-protocol"
 description = "The lines translate-native prints and translate-ab reads: printer and parser in one crate."
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 publish.workspace = true
 

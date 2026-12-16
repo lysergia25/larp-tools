@@ -4,6 +4,10 @@ name:
     larp-tools
 version:
     0.1.0
+license:
+    GPL-3.0-or-later
+license-file:
+    LICENSE
 synopsis:
     A Forgejo client and the A/B tools for working on larp.
 description: |

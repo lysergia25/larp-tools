@@ -2,6 +2,7 @@
 name = "pipeline-ab"
 description = "How a change affects warm starts (pipeline creation from blobs), base vs head."
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 publish.workspace = true
 

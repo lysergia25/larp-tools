@@ -1,4 +1,4 @@
-cabal-version: 1.18
+cabal-version: 2.2
 
 -- This file has been generated from package.yaml by hpack version 0.39.6.
 --
@@ -13,6 +13,8 @@ description:    @larp-tools@ talks to the Forgejo host that serves larp, with ty
 category:       Development
 author:         lysergia25
 maintainer:     lysergia25
+license:        GPL-3.0-or-later
+license-file:   LICENSE
 build-type:     Simple
 extra-source-files:
     config.example.toml
@@ -245,6 +247,8 @@ library
       LarpTools.Watch.Wake
   other-modules:
       Paths_larp_tools
+  autogen-modules:
+      Paths_larp_tools
   hs-source-dirs:
       src
   default-extensions:
@@ -287,6 +291,8 @@ library
 executable larp-tools
   main-is: Main.hs
   other-modules:
+      Paths_larp_tools
+  autogen-modules:
       Paths_larp_tools
   hs-source-dirs:
       app
@@ -362,6 +368,8 @@ test-suite larp-tools-test
       LarpTools.TestBuildsTest
       LarpTools.WatchTest
       ModuleRulesTest
+      Paths_larp_tools
+  autogen-modules:
       Paths_larp_tools
   hs-source-dirs:
       test

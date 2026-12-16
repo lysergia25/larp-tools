@@ -2,6 +2,7 @@
 name = "translate-ab"
 description = "Which shader programs a change translates differently, base vs head."
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 publish.workspace = true
 
